@@ -4,48 +4,52 @@
 
   # Obsidian Music Player 🎵✨
 
-  **A stunning, modern, and perfectly crafted Android music player built with Jetpack Compose.**
+  **A next-generation, glassmorphic Android music powerhouse with Spotify Canvas, 10-Band Jadoo DSP, and physics-driven fluidity.**
 
   <p align="center">
     <a href="https://t.me/obsidianmusichelp">
       <img src="https://img.shields.io/badge/Telegram-Join%20Chat-2CA5E0?style=for-the-badge&logo=telegram" alt="Join Telegram" />
     </a>
-    <img src="https://img.shields.io/badge/Kotlin-100%25-7F52FF?style=for-the-badge&logo=kotlin" alt="Kotlin" />
-    <img src="https://img.shields.io/badge/Jetpack_Compose-UI-4285F4?style=for-the-badge&logo=android" alt="Jetpack Compose" />
-    <img src="https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android" alt="Platform: Android" />
+    <img src="https://img.shields.io/badge/vibin'%20with-ai%20agent-7B2CBF?style=for-the-badge&logo=sparkles&logoColor=white" alt="vibin' with ai agent" />
+    <img src="https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=android" alt="Jetpack Compose" />
+    <img src="https://img.shields.io/badge/Platform-Android_8.0+-3DDC84?style=for-the-badge&logo=android" alt="Platform: Android" />
   </p>
 
 </div>
 
 ---
 
-Obsidian Music is a beautifully crafted, feature-rich audio player for Android. Designed with absolute attention to detail, it leverages the latest Android technologies like **Jetpack Compose** and **Media3 (ExoPlayer)** to deliver a flawlessly smooth, immersive, and premium listening experience.
+Obsidian Music is a high-performance, precision-crafted audio streaming and playback powerhouse for Android. Combining **100% Jetpack Compose**, custom **Liquid Glass shaders**, **Spotify Canvas video loops**, and our custom **Jadoo DSP 10-Band Equalizer**, Obsidian redefines the modern Android music experience with zero-jank 120 FPS fluidity and audiophile-grade playback.
 
 ---
 
-> [!WARNING]
-> **Beta Notice:** This is our initial release! While there are no major critical bugs, you might encounter some minor glitches as we continuously polish and improve the app over time.
+> [!TIP]
+> **Obsidian v3.0 Release:** Built from the ground up for high-fidelity playback, multi-source resolution (YTMusic + Spotify), automated crossfading, and deep listening analytics.
 >
-> 💬 **Have a feature request or found a bug?** [Join our Telegram Channel](https://t.me/obsidianmusichelp) to report issues, suggest features, and chat with the community!
+> 💬 **Have feedback, bug reports, or feature requests?** [Join our Telegram Community](https://t.me/obsidianmusichelp) to share ideas, test early builds, and chat with music lovers!
 
 ---
 
 ## ✨ Features
 
-- 🎨 **Gorgeous Compose UI:** A fluid, fully reactive user interface built 100% in Jetpack Compose using Material 3 design principles.
-- 🌌 **Immersive Player Mode:** Edge-to-edge full-screen playback that gracefully hides the status bar and navigation elements for a distraction-free experience.
-- 💬 **Real-Time Synced Lyrics:** Sing along with perfectly timed, word-by-word synced lyrics that flow seamlessly with the music.
-- 🔔 **Native Media3 Notifications:** Flawless system integration! Features a perfectly tinted Android 13+ lock screen widget and Samsung dynamic Media Pill support, complete with custom `Like` and `Repeat` actions.
-- ❤️ **Liked Songs & Playlists:** Build your ultimate library. Tap the heart to instantly save tracks to your library, and manage your own custom playlists with sleek, modern popups.
-- ⏱️ **Sleep Timer:** Drift off to sleep with a customizable built-in sleep timer.
-- 🚀 **Seamless Background Playback:** Powered by ExoPlayer and `MediaSessionService` for uninterrupted, battery-efficient background listening.
+- 🌌 **Spotify Canvas & Dynamic Visuals:** Looping video canvases, adaptive lensing shaders with dark-canvas protection, wordmark wave title animations, and flicker-free song switches.
+- 🎛️ **Jadoo DSP Studio Audio Engine:** 10-band parametric equalizer, precision Bass Boost, 3D Spatial Virtualizer, and crackle-free Automix crossfading.
+- 🔍 **Smart Multilingual Search:** Bitchord parity track matching across YouTube Music and Spotify, multi-artist & remix fuzzy deduplication, and regional transliteration (Devanagari/Hindi, Punjabi, Bhojpuri, and South Asian languages).
+- 🌊 **Jelly-Fluid Motion System:** iOS-inspired soft spring physics (`AnimationTokens`), text entrance blur-ins (`16dp → 0dp`), tactile squish press feedback, and shared-element sheet morphs.
+- 💬 **Real-Time Synced Lyrics:** Ultra-accurate, word-by-word synchronized lyrics with interactive line seeking and dynamic highlighting.
+- 🏠 **Continuous Discovery & Dynamic Home:** Custom swirling canvas loader, infinite streaming shelves powered by Continuation tokens, Quick Picks, and Personalized Radio stations.
+- 📚 **Comprehensive Library & Listening Analytics:** Date-grouped playback history (*Today, Yesterday, Earlier this week*), offline downloads, custom glassmorphic playlists, and profile analytics for top artists and genres.
+- 🔔 **Samsung Pill & Native Media3 Integration:** Full Samsung dynamic Media Pill support, Android 13+ themed lock screen media sessions with Like/Repeat controls, and a 4x1 frosted blur home screen widget.
+- 🔄 **OneUI In-App Updater:** Integrated 3-section updater displaying live release changelogs, APK sizes, and direct downloads.
+
+---
 
 ## 📸 Screenshots
 
 <div align="center">
   <table>
     <tr>
-      <td align="center"><b>Immersive Player</b></td>
+      <td align="center"><b>Immersive Player & Canvas</b></td>
       <td align="center"><b>Synced Lyrics</b></td>
       <td align="center"><b>Live Notification Pill</b></td>
     </tr>
@@ -57,14 +61,26 @@ Obsidian Music is a beautifully crafted, feature-rich audio player for Android. 
   </table>
 </div>
 
+---
+
+## 🛠️ Architecture & Under the Hood
+
+- **UI Framework:** 100% Jetpack Compose, Material 3, Custom Liquid Glass Shaders & Springs
+- **Audio Pipeline:** AndroidX Media3 / ExoPlayer, Custom 10-Band Equalizer (`JadooDspManager`), Automix Crossfader
+- **Data & Cache:** Room Database, Encrypted Preferences, Offline Track Management
+- **Design System:** Obsidian Jelly-Fluid Motion tokens, Glassmorphic Dialogs, Progressive Blurs
+- **Compilation & Performance:** R8 Full-Mode optimized, zero memory leaks, RenderThread-isolated animations
+
+---
+
 ## 🤝 Community & Support
 
-Join our Telegram community for updates, feature requests, and to chat with other users!
+Join our official Telegram community for fast support, update drops, and feature discussions:
 
 👉 **[Join Obsidian Telegram](https://t.me/obsidianmusichelp)**
 
 ---
 
 <div align="center">
-  <sub>Built with ❤️ by an Android enthusiast.</sub>
+  <sub>Built with ❤️ and vibin' with ai agent.</sub>
 </div>
