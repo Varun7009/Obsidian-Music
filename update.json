@@ -1,26 +1,34 @@
 {
-  "versionCode": 13,
-  "versionName": "3.0.3",
-  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/v3.0.3/ObsidianMusic.apk",
-  "size": "74.8 MB",
-  "releaseDate": "12 November 2026",
+  "versionCode": 14,
+  "versionName": "3.5.0",
+  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.0/ObsidianMusic.apk",
+  "size": "77.6 MB",
+  "releaseDate": "1 December 2026",
   "bannerUrl": "https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/Banner/Update.png",
   "changelog": [
     {
-      "title": "Dolby Atmos Audio & Glowing Badge",
-      "description": "Full-screen player features an authentic Dolby Atmos Double-D badge with an ambient animated glow, with adaptive hardware and addon audio detection."
+      "title": "Landscape Mode",
+      "description": "Added a dedicated landscape player with smooth transitions, proper Canvas/Apple Loop scaling, and a clean blurred backdrop."
     },
     {
-      "title": "120 FPS Canvas-to-Lyrics Fluidity",
-      "description": "Transition animation from full-screen Spotify Canvas to lyrics runs at locked 60/120 FPS using zero-recomposition Draw-phase execution and continuous Skia GPU blur."
+      "title": "Smoother Mini Player Morph",
+      "description": "Refined the pill/circle mini player to full-screen player transition with cleaner gestures, crossfades, and zero blur artifacts."
     },
     {
-      "title": "Zero-Glitch Interactive Player Drag",
-      "description": "Smooth vertical drag gesture between miniplayer and full player with zero layout glitches, persistent miniplayer album art, and instant album navigation."
+      "title": "Bit-Perfect & 24-Bit Hi-Res Lossless",
+      "description": "Added Bit-Perfect mode, prioritized 24-bit Hi-Res streams, enabled next-track pre-warming, and eliminated mid-track upgrade glitches."
     },
     {
-      "title": "Resilient Artwork Pipeline",
-      "description": "Multi-tier artwork fallback architecture ensuring album, artist, and folder hero backgrounds and thumbnails remain crisp without disappearing."
+      "title": "Redesigned Home Widgets",
+      "description": "Updated the 2x2 widget layout and unified resizable card widgets with frosted multi-stop blur and cleaner controls."
+    },
+    {
+      "title": "AutoMix & Playback Reliability",
+      "description": "Upgraded AutoMix transitions with clean DJ filter sweeps, removed echo artifacts, and improved track-end transition reliability."
+    },
+    {
+      "title": "Addons, Downloads, Sync & Crash Fixes",
+      "description": "Fixed addon redirect/search health checks, offline downloads & sync progress, Android 7–12 crashes, background notification crashes, and idle render churn."
     }
   ],
   "additionalNotes": "To get the best from Obsidian, please keep your device up to date and regularly check for software updates."
