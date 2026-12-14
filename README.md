@@ -13,7 +13,7 @@
     <img src="https://img.shields.io/badge/vibin'%20with-ai%20agent-7B2CBF?style=for-the-badge&logo=sparkles&logoColor=white" alt="vibin' with ai agent" />
     <img src="https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=android" alt="Jetpack Compose" />
     <img src="https://img.shields.io/badge/Platform-Android_8.0+-3DDC84?style=for-the-badge&logo=android" alt="Platform: Android" />
-    <a href="https://buymeacoffee.com/varunpanchv">
+    <a href="https://buymeacoffee.com/varun7009">
       <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" />
     </a>
   </p>
@@ -81,8 +81,8 @@ Obsidian Music is a high-performance, precision-crafted audio streaming and play
 If Obsidian Music makes your listening better, consider fueling development with a coffee. Every bit helps keep updates coming!
 
 <div align="center">
-  <a href="https://buymeacoffee.com/varunpanchv">
-    <img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=&slug=varunpanchv&button_colour=FFDD00&font_colour=000000&font_family=Comic&outline_colour=000000&coffee_colour=ffffff" alt="Buy Me a Coffee" height="50" />
+  <a href="https://buymeacoffee.com/varun7009">
+    <img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=&slug=varun7009&button_colour=FFDD00&font_colour=000000&font_family=Comic&outline_colour=000000&coffee_colour=ffffff" alt="Buy Me a Coffee" height="50" />
   </a>
 </div>
 
@@ -97,5 +97,5 @@ Join our official Telegram community for fast support, update drops, and feature
 ---
 
 <div align="center">
-  <sub>Built with ❤️ and vibin' with ai agent. · <a href="https://buymeacoffee.com/varunpanchv">Buy me a coffee ☕</a></sub>
+  <sub>Built with ❤️ and vibin' with ai agent. · <a href="https://buymeacoffee.com/varun7009">Buy me a coffee ☕</a></sub>
 </div>
