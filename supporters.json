@@ -1,1 +1,9 @@
-
+{
+  "supporters": [
+    {
+      "name": "Manish",
+      "avatarUrl": "https://cdn.buymeacoffee.com/uploads/profile_pictures/default/v2/80BEAF/MA.png",
+      "coffees": 5
+    }
+  ]
+}
