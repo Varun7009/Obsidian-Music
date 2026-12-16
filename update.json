@@ -1,30 +1,30 @@
 {
-  "versionCode": 15,
-  "versionName": "3.5.1",
-  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/v3.5.1/ObsidianMusic-v3.5.1.apk",
-  "size": "78.1 MB",
-  "releaseDate": "5 December 2026",
+  "versionCode": 16,
+  "versionName": "3.5.2",
+  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.2/ObsidinaMusic-v3.5.2.apk",
+  "size": "78.4 MB",
+  "releaseDate": "16 December 2026",
   "bannerUrl": "https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/Banner/Update.png",
   "changelog": [
     {
-      "title": "Smoother Animations & New Lyrics Style",
-      "description": "Refined UI and player animations and added a new lyrics style for a cleaner listening experience."
+      "title": "Built-In Native Lossless Support",
+      "description": "Lossless audio playback is now natively supported inside Obsidian with no external addon setup required."
     },
     {
-      "title": "New Music Transition Effects",
-      "description": "Added customizable music change transitions in Settings → Appearance so you can switch between Sketch Wave and Classic."
+      "title": "New 3D Shatter Transition Effect",
+      "description": "Added the new Shatter music transition effect in Settings along with smoother, fluid track-change animations."
     },
     {
-      "title": "Advanced Equalizer Options",
-      "description": "Expanded equalizer controls for finer audio tuning."
+      "title": "Refined Visuals & UI Polish",
+      "description": "Updated Settings and player details with cleaner dark styling and sharper 4K artwork."
     },
     {
-      "title": "Downloads & Quality Upgrade Fixes",
-      "description": "Fixed download metadata, artwork, and tag embedding issues, and resolved the music quality upgrade issue."
+      "title": "Smoother Animations & Optimization",
+      "description": "Tuned morph animations, cover art loading, and UI rendering across screens for a faster, smoother experience."
     },
     {
-      "title": "Stability & Crash Fixes",
-      "description": "Fixed animated cover art threading and memory crashes along with general bug fixes and stability improvements."
+      "title": "Crash, Playback & Skipping Fixes",
+      "description": "Fixed unexpected playback drops, rapid-skip cover transition glitches, app crashes, and overall stability."
     }
   ],
   "additionalNotes": "To get the best from Obsidian, please keep your device up to date and regularly check for software updates."
