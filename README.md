@@ -2,7 +2,7 @@
 
   <img src="Preview/obsidian.png" alt="Obsidian Logo" width="120"/>
 
-  # Obsidian Music Player 🎵✨
+  # Obsidian Music Player
 
   **A next-generation, glassmorphic Android music powerhouse with Spotify Canvas, 10-Band Jadoo DSP, and physics-driven fluidity.**
 
@@ -33,7 +33,7 @@ Obsidian Music is a high-performance, precision-crafted audio streaming and play
 
 ---
 
-## ✨ Features
+## Features
 
 - 🌌 **Spotify Canvas & Dynamic Visuals:** Looping video canvases, adaptive lensing shaders with dark-canvas protection, wordmark wave title animations, and flicker-free song switches.
 - 🎛️ **Jadoo DSP Studio Audio Engine:** 10-band parametric equalizer, precision Bass Boost, 3D Spatial Virtualizer, and crackle-free Automix crossfading.
