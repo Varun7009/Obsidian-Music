@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Obsidian Music</string>
+    <string name="widget_name_mini">Now playing 2×2</string>
+    <string name="widget_name_strip">Now playing 4×1</string>
+    <string name="widget_name_classic">Now playing 4×2</string>
+    <string name="widget_name_vertical">Now playing 2×4</string>
+    <string name="widget_name_deluxe">Now playing 4×4</string>
+</resources>

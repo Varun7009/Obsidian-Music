@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- enforceNavigationBarContrast / enforceStatusBarContrast require API 29+ -->
+    <style name="Theme.Obsidian" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+    </style>
+</resources>

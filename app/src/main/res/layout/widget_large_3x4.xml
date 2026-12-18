@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg_frosted"
+    android:clipToOutline="true">
+
+    <!-- Full-Bleed Artwork with Multi-Stop Blur strictly behind bottom elements -->
+    <ImageView
+        android:id="@+id/widget_art_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop"
+        android:src="@drawable/widget_art_preview_black"
+        android:contentDescription="Artwork" />
+
+    <!-- Hairline glass rim -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_4x2_frame_stroke" />
+
+    <!-- Foreground Content over Bottom Multi-Stop Blur -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:gravity="bottom|center_horizontal"
+        android:padding="16dp">
+
+        <!-- Clickable Area across upper image to open App -->
+        <FrameLayout
+            android:id="@+id/widget_click_area"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <!-- Song Title & Artist -->
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="-0.01"
+            android:text="Song title"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:shadowColor="#99000000"
+            android:shadowDx="0"
+            android:shadowDy="2"
+            android:shadowRadius="8" />
+
+        <TextView
+            android:id="@+id/widget_artist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:fontFamily="sans-serif"
+            android:text="Artist"
+            android:textColor="#E0FFFFFF"
+            android:textSize="13sp"
+            android:shadowColor="#80000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="6" />
+
+        <!-- Frosted Glass Controls Capsule -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:background="@drawable/widget_controls_pill"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="6dp">
+
+            <ImageButton
+                android:id="@+id/widget_btn_prev"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/widget_button_ripple"
+                android:contentDescription="Previous"
+                android:scaleType="fitCenter"
+                android:padding="6dp"
+                android:alpha="0.92"
+                android:src="@drawable/ic_player_prev" />
+
+            <FrameLayout
+                android:layout_width="12dp"
+                android:layout_height="1dp" />
+
+            <ImageButton
+                android:id="@+id/widget_btn_play_pause"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/widget_4x2_play_glass"
+                android:contentDescription="Play or Pause"
+                android:scaleType="fitCenter"
+                android:padding="10dp"
+                android:src="@drawable/ic_player_play" />
+
+            <FrameLayout
+                android:layout_width="12dp"
+                android:layout_height="1dp" />
+
+            <ImageButton
+                android:id="@+id/widget_btn_next"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/widget_button_ripple"
+                android:contentDescription="Next"
+                android:scaleType="fitCenter"
+                android:padding="6dp"
+                android:alpha="0.92"
+                android:src="@drawable/ic_player_next" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

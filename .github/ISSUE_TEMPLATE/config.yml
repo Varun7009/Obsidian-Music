@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Community Support (Telegram)
+    url: https://t.me/obsidianmusichelp
+    about: Ask questions, get troubleshooting help, and chat with the community
+  - name: Security Policy
+    url: https://github.com/Varun7009/Obsidian-Music/security/policy
+    about: Report security vulnerabilities privately instead of opening a public issue

@@ -1,31 +1,27 @@
 {
-  "versionCode": 16,
-  "versionName": "3.5.2",
-  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.2/ObsidinaMusic-v3.5.2.apk",
-  "size": "78.4 MB",
-  "releaseDate": "16 December 2026",
+  "versionCode": 17,
+  "versionName": "3.5.3",
+  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.3/ObsidianMusic-v3.5.3.apk",
+  "size": "78.5 MB",
+  "releaseDate": "18 December 2026",
   "bannerUrl": "https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/Banner/Update.png",
   "changelog": [
     {
-      "title": "Built-In Native Lossless Support",
-      "description": "Lossless audio playback is now natively supported inside Obsidian with no external addon setup required."
+      "title": "Hotfix Release Overview",
+      "description": "Addresses playback reliability issues, adds local diagnostic log downloads for easier troubleshooting, and improves overall app stability and smoothness."
     },
     {
-      "title": "New 3D Shatter Transition Effect",
-      "description": "Added the new Shatter music transition effect in Settings along with smoother, fluid track-change animations."
+      "title": "Playback & Music Player Fixes",
+      "description": "Fixed playback issues affecting track stability and audio continuity in the music player, and improved playback handling to reduce unexpected interruptions and glitches."
     },
     {
-      "title": "Refined Visuals & UI Polish",
-      "description": "Updated Settings and player details with cleaner dark styling and sharper 4K artwork."
+      "title": "Local Diagnostic Logs Download",
+      "description": "Added the ability to download diagnostic logs directly to local device storage so you can easily inspect or attach them when reporting bugs."
     },
     {
-      "title": "Smoother Animations & Optimization",
-      "description": "Tuned morph animations, cover art loading, and UI rendering across screens for a faster, smoother experience."
-    },
-    {
-      "title": "Crash, Playback & Skipping Fixes",
-      "description": "Fixed unexpected playback drops, rapid-skip cover transition glitches, app crashes, and overall stability."
+      "title": "Stability & Smoothness",
+      "description": "Improved overall app stability to prevent unexpected crashes, and tuned UI responsiveness and transitions for a smoother playback and browsing experience."
     }
   ],
-  "additionalNotes": "To get the best from Obsidian, please keep your device up to date and regularly check for software updates."
+  "additionalNotes": "If you run into any playback or app issues, please download your local logs and share them in our Telegram group (t.me/obsidianmusichelp) or open an issue on GitHub (github.com/Varun7009/Obsidian-Music/issues)."
 }

@@ -1,0 +1,7 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Adaptive icon background — near-black to match the custom icon design -->
+    <color name="ic_launcher_background">#0a0a0a</color>
+    <!-- Splash/window background — prevents white flash before Compose renders -->
+    <color name="splash_background">#0E0E10</color>
+</resources>

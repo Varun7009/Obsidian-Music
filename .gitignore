@@ -1,0 +1,36 @@
+# Gradle & Build outputs
+.gradle/
+build/
+*/build/
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+
+# Local configuration & signing secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# Kotlin & Native CMake/NDK build cache
+.kotlin/
+.externalNativeBuild/
+.cxx/
+*/.cxx/
+
+# IDE & OS files
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.navigation/
+captures/
+*.hprof
+.DS_Store
+Thumbs.db
+
+# Logs & Built Packages
+*.log
+*.apk
+*.aab
+*.exe

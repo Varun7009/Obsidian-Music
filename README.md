@@ -1,101 +1,111 @@
 <div align="center">
+  <img src="app/src/main/res/drawable/ic_notification.png" alt="Obsidian Music Logo" width="120"/>
 
-  <img src="Preview/obsidian.png" alt="Obsidian Logo" width="120"/>
-
-  # Obsidian Music Player
-
-  **A next-generation, glassmorphic Android music powerhouse with Spotify Canvas, 10-Band Jadoo DSP, and physics-driven fluidity.**
+  # Obsidian Music
 
   <p align="center">
+    <strong>A modern Android music player built with Kotlin, Jetpack Compose, Media3, and custom audio DSP.</strong>
+  </p>
+
+  <p align="center">
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-GPLv3-blue.svg?style=for-the-badge" alt="GNU GPL v3.0" />
+    </a>
+    <a href="https://github.com/Varun7009/Obsidian-Music/releases">
+      <img src="https://img.shields.io/github/v/release/Varun7009/Obsidian-Music?style=for-the-badge&labelColor=0d1117" alt="Latest release" />
+    </a>
     <a href="https://t.me/obsidianmusichelp">
       <img src="https://img.shields.io/badge/Telegram-Join%20Chat-2CA5E0?style=for-the-badge&logo=telegram" alt="Join Telegram" />
     </a>
-    <img src="https://img.shields.io/badge/vibin'%20with-ai%20agent-7B2CBF?style=for-the-badge&logo=sparkles&logoColor=white" alt="vibin' with ai agent" />
-    <img src="https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?style=for-the-badge&logo=android" alt="Jetpack Compose" />
-    <img src="https://img.shields.io/badge/Platform-Android_8.0+-3DDC84?style=for-the-badge&logo=android" alt="Platform: Android" />
-    <a href="https://buymeacoffee.com/varun7009">
-      <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" />
-    </a>
+    <img src="https://img.shields.io/badge/Kotlin-2.0.20-7F52FF?style=for-the-badge&logo=kotlin" alt="Kotlin" />
+    <img src="https://img.shields.io/badge/Jetpack_Compose-UI-4285F4?style=for-the-badge&logo=android" alt="Jetpack Compose" />
   </p>
 
+  [**Download**](#download) · [**Features**](#features) · [**Tech Stack**](#tech-stack) · [**Building**](#building-from-source) · [**Contributing**](#contributing) · [**Support**](#support) · [**Disclaimer**](#disclaimer) · [**License**](#license)
 </div>
 
----
-
-Obsidian Music is a high-performance, precision-crafted audio streaming and playback powerhouse for Android. Combining **100% Jetpack Compose**, custom **Liquid Glass shaders**, **Spotify Canvas video loops**, and our custom **Jadoo DSP 10-Band Equalizer**, Obsidian redefines the modern Android music experience with zero-jank 120 FPS fluidity and audiophile-grade playback.
-
----
-
-> [!TIP]
-> **Obsidian v3.0 Release:** Built from the ground up for high-fidelity playback, multi-source resolution (YTMusic + Spotify), automated crossfading, and deep listening analytics.
->
-> 💬 **Have feedback, bug reports, or feature requests?** [Join our Telegram Community](https://t.me/obsidianmusichelp) to share ideas, test early builds, and chat with music lovers!
+> [!IMPORTANT]
+> Obsidian Music is an independent third-party audio player and client. It is not affiliated with, endorsed by, or connected to YouTube, Google, Spotify, or any third-party service in any way. Use it at your own discretion.
 
 ---
 
-## Features
+> **Community & Support:** Have a feature request or found a bug? [Join our Telegram group](https://t.me/obsidianmusichelp) or open an issue on [GitHub](https://github.com/Varun7009/Obsidian-Music/issues).
 
-- 🌌 **Spotify Canvas & Dynamic Visuals:** Looping video canvases, adaptive lensing shaders with dark-canvas protection, wordmark wave title animations, and flicker-free song switches.
-- 🎛️ **Jadoo DSP Studio Audio Engine:** 10-band parametric equalizer, precision Bass Boost, 3D Spatial Virtualizer, and crackle-free Automix crossfading.
-- 🔍 **Smart Multilingual Search:** Bitchord parity track matching across YouTube Music and Spotify, multi-artist & remix fuzzy deduplication, and regional transliteration (Devanagari/Hindi, Punjabi, Bhojpuri, and South Asian languages).
-- 🌊 **Jelly-Fluid Motion System:** iOS-inspired soft spring physics (`AnimationTokens`), text entrance blur-ins (`16dp → 0dp`), tactile squish press feedback, and shared-element sheet morphs.
-- 💬 **Real-Time Synced Lyrics:** Ultra-accurate, word-by-word synchronized lyrics with interactive line seeking and dynamic highlighting.
-- 🏠 **Continuous Discovery & Dynamic Home:** Custom swirling canvas loader, infinite streaming shelves powered by Continuation tokens, Quick Picks, and Personalized Radio stations.
-- 📚 **Comprehensive Library & Listening Analytics:** Date-grouped playback history (*Today, Yesterday, Earlier this week*), offline downloads, custom glassmorphic playlists, and profile analytics for top artists and genres.
-- 🔔 **Samsung Pill & Native Media3 Integration:** Full Samsung dynamic Media Pill support, Android 13+ themed lock screen media sessions with Like/Repeat controls, and a 4x1 frosted blur home screen widget.
-- 🔄 **OneUI In-App Updater:** Integrated 3-section updater displaying live release changelogs, APK sizes, and direct downloads.
+**Obsidian Music** is a feature-rich Android audio player combining local lossless playback (including native `libFLAC` decoding), streaming support, fluid synced lyrics with shader-driven visuals, and a custom Material 3 Compose UI.
 
----
+## <a id="features"></a>Features
 
-## 📸 Screenshots
+- **Modern Compose UI:** Reactive interface built with Jetpack Compose and Material 3.
+- **Immersive Player & Fluid Visuals:** Full-screen player with real-time dynamic warp visuals, frosted glass blur surfaces, animated canvas art, and physics-driven transitions.
+- **Real-Time Synced Lyrics:** Line- and word-level synced lyrics with multiple visual styles, translation support, and multiple lyric providers.
+- **Custom Audio DSP:** Powered by **Media3 (ExoPlayer)**, native **libFLAC** decoding, precision audio sink, crossfade/automix transitions, and **JadOO DSP** audio processing.
+- **Native System Integration:** Media3 `MediaSessionService` background playback, lock-screen media controls, home-screen widgets, and sleep timer.
+- **Library & Import Support:** Local folder scanning, playlists, liked tracks, offline downloads with embedded metadata tags, and playlist/track import backed by Room Database.
 
-<div align="center">
-  <table>
-    <tr>
-      <td align="center"><b>Immersive Player & Canvas</b></td>
-      <td align="center"><b>Synced Lyrics</b></td>
-      <td align="center"><b>Live Notification Pill</b></td>
-    </tr>
-    <tr>
-      <td align="center"><img src="Preview/Player.jpg" width="250" alt="Immersive Player Screen"/></td>
-      <td align="center"><img src="Preview/Lyrics.jpg" width="250" alt="Synced Lyrics Screen"/></td>
-      <td align="center"><img src="Preview/Pill.jpg" width="250" alt="Live Notification Pill Screen"/></td>
-    </tr>
-  </table>
-</div>
+## <a id="download"></a>Download
 
----
+- **Latest Release (`v3.5.3`):** [Download ObsidianMusic-v3.5.3.apk](https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.3/ObsidianMusic-v3.5.3.apk) (78.5 MB)
+- **All Releases:** [GitHub Releases](https://github.com/Varun7009/Obsidian-Music/releases)
 
-## 🛠️ Architecture & Under the Hood
+> Sideloading requires enabling *"Install unknown apps"* for the browser or file manager you download the APK with.
 
-- **UI Framework:** 100% Jetpack Compose, Material 3, Custom Liquid Glass Shaders & Springs
-- **Audio Pipeline:** AndroidX Media3 / ExoPlayer, Custom 10-Band Equalizer (`JadooDspManager`), Automix Crossfader
-- **Data & Cache:** Room Database, Encrypted Preferences, Offline Track Management
-- **Design System:** Obsidian Jelly-Fluid Motion tokens, Glassmorphic Dialogs, Progressive Blurs
-- **Compilation & Performance:** R8 Full-Mode optimized, zero memory leaks, RenderThread-isolated animations
+## <a id="tech-stack"></a>Tech Stack
 
----
+- **Language & Build:** Kotlin (`2.0.20`), Android Gradle Plugin (`8.9.1`), KSP
+- **UI:** Jetpack Compose, Material 3, Haze, Cupertino Compose
+- **Playback & Audio:** AndroidX Media3 (`ExoPlayer`, `HLS`, `DASH`, `Session`), native `libFLAC` (C/C++ via NDK & CMake)
+- **Architecture & DI:** MVVM, Coroutines & Flow, Dagger Hilt
+- **Networking & Storage:** OkHttp, Coil, Room Database, WorkManager
 
-## ☕ Support the Project
+## <a id="building-from-source"></a>Building from Source
 
-If Obsidian Music makes your listening better, consider fueling development with a coffee. Every bit helps keep updates coming!
+### Prerequisites
+- **JDK:** 17
+- **Android Studio** (or Android SDK CLI tools)
+- **Android SDK:** `compileSdk 36` (`minSdk 24`, `targetSdk 35`)
+- **NDK:** `27.0.12077973`
+- **CMake:** `3.22.1`
 
-<div align="center">
-  <a href="https://buymeacoffee.com/varun7009">
-    <img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=&slug=varun7009&button_colour=FFDD00&font_colour=000000&font_family=Comic&outline_colour=000000&coffee_colour=ffffff" alt="Buy Me a Coffee" height="50" />
-  </a>
-</div>
+### Steps
 
----
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/Varun7009/Obsidian-Music.git
+   cd Obsidian-Music
+   ```
+2. Open the project in **Android Studio** (or set `ANDROID_HOME` in your environment).
+3. Build a debug APK (release signing via `keystore.properties` is optional—see [keystore.properties.example](keystore.properties.example)—and falls back to debug signing when absent):
+   ```bash
+   ./gradlew assembleDebug
+   ```
+4. Run unit tests:
+   ```bash
+   ./gradlew testDebugUnitTest
+   ```
+5. Install directly from Android Studio (**Run**) or via `adb install`.
 
-## 🤝 Community & Support
+## <a id="contributing"></a>Contributing
 
-Join our official Telegram community for fast support, update drops, and feature discussions:
+Contributions are welcome! Please review our [Contributing Guide](CONTRIBUTING.md), [Code of Conduct](CODE_OF_CONDUCT.md), and [Security Policy](SECURITY.md) before submitting a Pull Request.
 
-👉 **[Join Obsidian Telegram](https://t.me/obsidianmusichelp)**
+[**Contributing Guide**](CONTRIBUTING.md) · [**Code of Conduct**](CODE_OF_CONDUCT.md) · [**Maintainers**](MAINTAINERS.md) · [**Security Policy**](SECURITY.md) · [**Third-Party Licenses**](THIRD_PARTY_LICENSES.md)
 
----
+## <a id="support"></a>Support
 
-<div align="center">
-  <sub>Built with ❤️ and vibin' with ai agent. · <a href="https://buymeacoffee.com/varun7009">Buy me a coffee ☕</a></sub>
-</div>
+- **Buy Me a Coffee:** [buymeacoffee.com/varun7009](https://buymeacoffee.com/varun7009)
+- **GitHub:** [Varun7009/Obsidian-Music](https://github.com/Varun7009/Obsidian-Music)
+- **Telegram:** [Join Obsidian Telegram](https://t.me/obsidianmusichelp)
+
+## <a id="disclaimer"></a>Disclaimer & Legal Notice
+
+Obsidian Music is an independent, community-driven audio player and client. It is **not** affiliated with Google LLC, YouTube, Spotify, or any of their parent companies.
+
+- **No Media Hosting:** Obsidian Music does not host, upload, or store copyrighted media files. It operates strictly as a local player and client interface to user-accessible or public APIs.
+- **User Responsibility:** Users are responsible for ensuring their use of external streaming or metadata services complies with applicable local laws and service terms.
+- **Copyleft:** Obsidian Music is free software under the GPLv3. Any redistribution of binaries must also provide the Corresponding Source under the same license.
+
+## <a id="license"></a>License
+
+Obsidian Music is free software released under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for the full license text.
+
+Third-party libraries, native codecs (`libFLAC`), extractors, shaders, typography assets, and audio DSP credits are documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

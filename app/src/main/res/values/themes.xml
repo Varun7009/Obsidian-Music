@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+        Base theme: android:Theme.DeviceDefault.NoActionBar — always available in AOSP,
+        no AppCompat required. Works perfectly for pure Jetpack Compose apps.
+        windowBackground #0E0E10 eliminates the white flash before Compose's first frame.
+        API-gated attributes (windowLightNavigationBar 27+, enforce*Contrast 29+) live in
+        the values-v27 / values-v29 resource folders.
+    -->
+    <style name="Theme.Obsidian" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/splash_background</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:statusBarColor">@color/splash_background</item>
+        <item name="android:navigationBarColor">@color/splash_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+</resources>

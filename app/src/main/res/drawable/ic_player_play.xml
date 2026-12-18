@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Play icon - clean rounded triangle -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M6.483,21.466C6.703,21.466 6.915,21.431 7.118,21.359C7.321,21.288 7.546,21.181 7.792,21.038L20.578,13.609C21.016,13.356 21.337,13.111 21.541,12.874C21.745,12.637 21.846,12.351 21.846,12.015C21.846,11.683 21.745,11.398 21.541,11.159C21.337,10.92 21.016,10.674 20.578,10.421L7.792,3C7.546,2.858 7.321,2.75 7.118,2.676C6.915,2.603 6.703,2.566 6.483,2.566C6.059,2.566 5.706,2.719 5.425,3.024C5.144,3.329 5,3.72 5,4.196L5,19.836C5,20.312 5.144,20.703 5.425,21.008C5.706,21.313 6.059,21.466 6.483,21.466Z" />
+</vector>
