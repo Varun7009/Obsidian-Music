@@ -1,4 +1,4 @@
-﻿package com.varun.obsidian.core.audio
+package com.varun.obsidian.core.audio
 
 import androidx.media3.common.C
 
@@ -42,7 +42,9 @@ internal object AudioOutputPolicy {
         requestedMode: OutputPcmMode,
         routeKind: AudioRouting.Kind,
         advertisesPcmFloat: Boolean,
+        isAndroidAutoActive: Boolean = false,
     ): Boolean {
+        if (isAndroidAutoActive) return false
         if (requestedMode != OutputPcmMode.FLOAT_32) return false
         if (routeKind == AudioRouting.Kind.PHONE) return false
         return advertisesPcmFloat
@@ -64,9 +66,10 @@ internal object AudioOutputPolicy {
         routeKind: AudioRouting.Kind,
         routeSupports24Bit: Boolean,
         routeSupportsFloat: Boolean,
+        isAndroidAutoActive: Boolean = false,
     ): PcmEncoding? {
         inputEncoding ?: return null
-        if (inputEncoding == PcmEncoding.PCM_16BIT || routeKind == AudioRouting.Kind.PHONE) {
+        if (isAndroidAutoActive || inputEncoding == PcmEncoding.PCM_16BIT || routeKind == AudioRouting.Kind.PHONE) {
             return PcmEncoding.PCM_16BIT
         }
         return when (inputEncoding) {
