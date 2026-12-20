@@ -77,8 +77,8 @@ class RoomAutoLibraryDataSource @Inject constructor(
     override suspend fun hasLocalStoragePermission(): Boolean =
         LocalFolderScanner.hasStoragePermission(context)
 
-    private var cachedFolders: List<LocalFolderItem>? = null
-    private var cachedFoldersAtMs: Long = 0L
+    @Volatile private var cachedFolders: List<LocalFolderItem>? = null
+    @Volatile private var cachedFoldersAtMs: Long = 0L
 
     override suspend fun getLocalFolders(): List<LocalFolderItem> {
         val now = System.currentTimeMillis()
@@ -245,7 +245,7 @@ class AutoBrowseTree(
             }
             is ParsedAutoId.Playlist -> {
                 dataSource.getPlaylistById(parsed.playlistId)?.let { playlist ->
-                    val art = playlist.customCoverUri ?: playlist.coverArtUrl
+                    val art = playlist.customCoverUri?.takeIf { it.isNotBlank() } ?: playlist.coverArtUrl
                     browsableFolder(
                         mediaId = AutoMediaIds.playlist(playlist.id),
                         title = playlist.name,
@@ -384,7 +384,7 @@ class AutoBrowseTree(
                     .thenByDescending { it.id }
             )
         return playlists.map { playlist ->
-            val rawArt = playlist.customCoverUri ?: playlist.coverArtUrl
+            val rawArt = playlist.customCoverUri?.takeIf { it.isNotBlank() } ?: playlist.coverArtUrl
             val artUri = artworkResolver.trackArtworkUri(rawArt) ?: artworkResolver.folderIconUri()
             browsableFolder(
                 mediaId = AutoMediaIds.playlist(playlist.id),

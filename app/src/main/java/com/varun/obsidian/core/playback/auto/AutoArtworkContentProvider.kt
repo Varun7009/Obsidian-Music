@@ -8,7 +8,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import android.os.Binder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import androidx.core.graphics.drawable.toBitmap
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -22,6 +24,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 sealed class ArtworkRequest {
     data class Remote(val url: String) : ArtworkRequest()
@@ -129,7 +132,17 @@ class AutoArtworkContentProvider : ContentProvider() {
         private const val MAX_IMAGE_DIM = 512
         private const val REMOTE_TIMEOUT_MS = 4_000L
         private const val JPEG_QUALITY = 88
+
+        private val ALLOWED_CALLERS = setOf(
+            "com.google.android.projection.gearhead",
+            "com.google.android.gms",
+            "com.android.systemui",
+            "com.google.android.googlequicksearchbox",
+        )
     }
+
+    private val keyLocks = ConcurrentHashMap<String, Any>()
+    private val evictLock = Any()
 
     override fun onCreate(): Boolean = true
 
@@ -172,32 +185,46 @@ class AutoArtworkContentProvider : ContentProvider() {
         }
         val appContext = context?.applicationContext
             ?: throw FileNotFoundException("Provider context unavailable")
+        verifyCallerAuthorized(appContext)
+
         val request = AutoArtworkUris.parseArtworkRequest(uri.pathSegments)
             ?: throw FileNotFoundException("Invalid artwork URI: $uri")
 
         val artDir = File(appContext.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
-        val cacheFile = File(artDir, "${sha256Hex(request.toString())}.jpg")
-        if (cacheFile.exists() && cacheFile.length() > 0L) {
-            cacheFile.setLastModified(System.currentTimeMillis())
+        val cacheKey = sha256Hex(request.toString())
+        val cacheFile = File(artDir, "$cacheKey.jpg")
+        val keyLock = keyLocks.computeIfAbsent(cacheKey) { Any() }
+
+        synchronized(keyLock) {
+            if (cacheFile.exists() && cacheFile.length() > 0L) {
+                cacheFile.setLastModified(System.currentTimeMillis())
+                return ParcelFileDescriptor.open(cacheFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+
+            val bitmap: Bitmap? = when (request) {
+                is ArtworkRequest.Remote -> loadRemoteBitmap(appContext, request.url)
+                is ArtworkRequest.Local -> loadLocalBitmap(appContext, request.target)
+            }
+
+            if (bitmap == null) {
+                throw FileNotFoundException("Artwork not found for $uri")
+            }
+
+            writeBitmapToCache(bitmap, cacheFile)
+            evictCacheIfNeeded(artDir)
+
+            if (!cacheFile.exists() || cacheFile.length() == 0L) {
+                throw FileNotFoundException("Failed to cache artwork for $uri")
+            }
             return ParcelFileDescriptor.open(cacheFile, ParcelFileDescriptor.MODE_READ_ONLY)
         }
+    }
 
-        val bitmap: Bitmap? = when (request) {
-            is ArtworkRequest.Remote -> loadRemoteBitmap(appContext, request.url)
-            is ArtworkRequest.Local -> loadLocalBitmap(appContext, request.target)
-        }
-
-        if (bitmap == null) {
-            throw FileNotFoundException("Artwork not found for $uri")
-        }
-
-        writeBitmapToCache(bitmap, cacheFile)
-        evictCacheIfNeeded(artDir)
-
-        if (!cacheFile.exists() || cacheFile.length() == 0L) {
-            throw FileNotFoundException("Failed to cache artwork for $uri")
-        }
-        return ParcelFileDescriptor.open(cacheFile, ParcelFileDescriptor.MODE_READ_ONLY)
+    private fun verifyCallerAuthorized(appContext: Context) {
+        if (Binder.getCallingUid() == Process.myUid()) return
+        val caller = callingPackage
+        if (caller == appContext.packageName || caller in ALLOWED_CALLERS) return
+        throw SecurityException("Unauthorized caller: $caller")
     }
 
     private fun loadRemoteBitmap(context: Context, rawUrl: String): Bitmap? = runBlocking(Dispatchers.IO) {
@@ -227,23 +254,25 @@ class AutoArtworkContentProvider : ContentProvider() {
     private fun loadLocalBitmap(context: Context, target: String): Bitmap? {
         if (target.startsWith("content://", ignoreCase = true)) {
             val contentUri = Uri.parse(target)
-            if (contentUri.authority == AutoArtworkUris.authority(context)) return null
-            // First try direct image stream (e.g., MediaStore albumart URI)
-            runCatching {
+            if (contentUri.authority.equals(AutoArtworkUris.authority(context), ignoreCase = true)) return null
+            // First try direct image stream (e.g., MediaStore albumart URI), closing bounds stream first.
+            val sampleSize = runCatching {
                 context.contentResolver.openInputStream(contentUri)?.use { input ->
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeStream(input, null, bounds)
                     if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                        val opts = BitmapFactory.Options().apply {
-                            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight)
-                        }
-                        context.contentResolver.openInputStream(contentUri)?.use { decodeStream ->
-                            BitmapFactory.decodeStream(decodeStream, null, opts)?.let {
-                                return downscaleIfNeeded(it)
-                            }
-                        }
-                    }
+                        calculateInSampleSize(bounds.outWidth, bounds.outHeight)
+                    } else null
                 }
+            }.getOrNull()
+            if (sampleSize != null) {
+                val decoded = runCatching {
+                    context.contentResolver.openInputStream(contentUri)?.use { decodeStream ->
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                        BitmapFactory.decodeStream(decodeStream, null, opts)
+                    }
+                }.getOrNull()
+                if (decoded != null) return downscaleIfNeeded(decoded)
             }
             // Fallback: embedded audio artwork via MediaMetadataRetriever
             return ArtworkUtils.extractLocalAudioArtworkBitmap(context, target, MAX_IMAGE_DIM)
@@ -303,7 +332,7 @@ class AutoArtworkContentProvider : ContentProvider() {
         }
     }
 
-    private fun evictCacheIfNeeded(dir: File) {
+    private fun evictCacheIfNeeded(dir: File) = synchronized(evictLock) {
         val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
         var totalBytes = files.sumOf { it.length() }
         if (totalBytes <= MAX_CACHE_BYTES) return

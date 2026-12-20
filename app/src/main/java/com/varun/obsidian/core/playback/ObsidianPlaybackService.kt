@@ -1898,6 +1898,9 @@ class ObsidianPlaybackService : MediaLibraryService() {
 
         // ── Shared Player Listener ────────────────────────────────────────────
         playerListener = object : Player.Listener {
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                updateLikeButton()
+            }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 activeUpgradeJob?.cancel(null)
                 inFlightUpgradeId = null
@@ -2582,8 +2585,11 @@ class ObsidianPlaybackService : MediaLibraryService() {
 
                 override fun onAutoConnectionChanged(connected: Boolean) {
                     mainToastHandler.post {
+                        if (connected) {
+                            clearHardwareBitPerfectMixer()
+                        }
                         applySpatialAudio()
-                        requestOutputReconfiguration()
+                        requestOutputReconfiguration(forceRebuild = true)
                     }
                 }
             },

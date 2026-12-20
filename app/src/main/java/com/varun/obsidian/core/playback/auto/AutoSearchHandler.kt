@@ -93,7 +93,8 @@ class AutoSearchHandler(
             return@withContext cached.mediaItems
         }
 
-        val offlineResults = searchLocalLibrary(normalized)
+        val downloads = dataSource.getCompletedDownloads()
+        val offlineResults = searchLocalLibrary(normalized, downloads)
         val onlineResults = withTimeoutOrNull(onlineTimeoutMs) {
             runCatching { onlineSearcher.search(query.trim()) }.getOrDefault(emptyList())
         }.orEmpty()
@@ -107,7 +108,7 @@ class AutoSearchHandler(
         }
 
         val finalResults = merged.values.take(MAX_RESULTS)
-        val downloadsById = dataSource.getCompletedDownloads().associateBy { it.videoId }
+        val downloadsById = downloads.associateBy { it.videoId }
 
         val mediaItems = finalResults.map { res ->
             val dl = downloadsById[res.videoId]
@@ -168,7 +169,10 @@ class AutoSearchHandler(
         }?.searchResults
     }
 
-    private suspend fun searchLocalLibrary(normalizedQuery: String): List<SearchResult> {
+    private suspend fun searchLocalLibrary(
+        normalizedQuery: String,
+        downloads: List<com.varun.obsidian.core.data.local.DownloadEntity>,
+    ): List<SearchResult> {
         val results = mutableListOf<SearchResult>()
         val tokens = normalizedQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
         fun matches(vararg fields: String): Boolean {
@@ -177,7 +181,7 @@ class AutoSearchHandler(
         }
 
         // 1. Completed downloads
-        for (dl in dataSource.getCompletedDownloads()) {
+        for (dl in downloads) {
             if (matches(dl.title, dl.artist)) {
                 results.add(
                     SearchResult(
