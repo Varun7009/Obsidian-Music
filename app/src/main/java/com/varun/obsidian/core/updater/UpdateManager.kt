@@ -148,8 +148,9 @@ class UpdateManager @Inject constructor(
     val isChecking: StateFlow<Boolean> = _isChecking.asStateFlow()
 
     fun getDownloadedApkFile(): File {
-        val cacheDir = context.externalCacheDir ?: context.cacheDir
-        return File(cacheDir, "update.apk")
+        // Internal storage: other apps must not be able to swap the APK after it is verified.
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        return File(updatesDir, "update.apk")
     }
 
     fun isDownloadedApkReady(targetVersionCode: Int, expectedSha: String? = null): Boolean {
@@ -157,18 +158,19 @@ class UpdateManager @Inject constructor(
         if (!apkFile.exists() || apkFile.length() <= 0) return false
         val recordedCode = prefs.getInt(KEY_DOWNLOADED_APK_VERSION_CODE, -1)
         if (recordedCode != targetVersionCode) return false
-        if (!expectedSha.isNullOrBlank()) {
-            val actualSha = sha256OfFile(apkFile) ?: return false
-            if (!actualSha.equals(expectedSha.trim(), ignoreCase = true)) {
-                apkFile.delete()
-                return false
-            }
+        val requiredSha = UpdateVerification.normalizeSha256(expectedSha) ?: return false
+        val actualSha = sha256OfFile(apkFile) ?: return false
+        if (actualSha != requiredSha) {
+            apkFile.delete()
+            return false
         }
         return true
     }
 
     fun cleanupInstalledApk(currentVersionCode: Int) {
         try {
+            // Older versions staged the APK in external cache.
+            context.externalCacheDir?.let { File(it, "update.apk").delete() }
             val downloadedCode = prefs.getInt(KEY_DOWNLOADED_APK_VERSION_CODE, -1)
             if (downloadedCode != -1 && currentVersionCode >= downloadedCode) {
                 val apkFile = getDownloadedApkFile()
@@ -279,11 +281,19 @@ class UpdateManager @Inject constructor(
     suspend fun downloadAndInstallUpdate(updateInfo: UpdateInfo) {
         withContext(Dispatchers.IO) {
             try {
+                if (!UpdateVerification.isTrustedDownloadUrl(updateInfo.downloadUrl)) {
+                    _updateState.value = UpdateState.Error("Update is not from the official release page")
+                    return@withContext
+                }
+                val expectedSha = UpdateVerification.normalizeSha256(updateInfo.sha256)
+                if (expectedSha == null) {
+                    _updateState.value = UpdateState.Error("Update is missing a valid checksum")
+                    return@withContext
+                }
                 _updateState.value = UpdateState.Downloading(0f)
 
                 val request = Request.Builder().url(updateInfo.downloadUrl).build()
                 val apkFile = getDownloadedApkFile()
-                val expectedSha = updateInfo.sha256?.trim()?.lowercase()
                 val stage = File.createTempFile("obsidian-update-", ".apk", apkFile.parentFile)
                 try {
                     val call = okHttpClient.newCall(request)
@@ -318,14 +328,28 @@ class UpdateManager @Inject constructor(
                         }
                         check(copied > 0L && (expectedLength < 0L || copied == expectedLength))
                     }
-                    if (expectedSha != null && sha256OfFile(stage) != expectedSha) {
+                    if (sha256OfFile(stage) != expectedSha) {
                         _updateState.value = UpdateState.Error("Update file failed integrity verification")
                         return@withContext
                     }
-                    @Suppress("DEPRECATION")
-                    val archive = context.packageManager.getPackageArchiveInfo(stage.absolutePath, 0)
+                    // GET_SIGNATURES is used for both packages because GET_SIGNING_CERTIFICATES needs API 28
+                    // and is unreliable for archives there. Android's installer still makes the final check.
+                    @Suppress("DEPRECATION", "PackageManagerGetSignatures")
+                    val archive = context.packageManager.getPackageArchiveInfo(
+                        stage.absolutePath,
+                        PackageManager.GET_SIGNATURES
+                    )
                     check(archive != null && archive.packageName == context.packageName &&
                         androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(archive) == updateInfo.versionCode.toLong())
+                    @Suppress("DEPRECATION", "PackageManagerGetSignatures")
+                    val installed = context.packageManager.getPackageInfo(
+                        context.packageName,
+                        PackageManager.GET_SIGNATURES
+                    )
+                    if (!UpdateVerification.signersMatch(signerDigests(installed), signerDigests(archive))) {
+                        _updateState.value = UpdateState.Error("Update signature does not match the installed app")
+                        return@withContext
+                    }
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     check(stage.renameTo(apkFile))
                 } finally {
@@ -335,7 +359,7 @@ class UpdateManager @Inject constructor(
                 // Persist downloaded APK version and SHA for cross-navigation and cross-session persistence
                 prefs.edit()
                     .putInt(KEY_DOWNLOADED_APK_VERSION_CODE, updateInfo.versionCode)
-                    .putString(KEY_DOWNLOADED_APK_SHA256, expectedSha ?: "")
+                    .putString(KEY_DOWNLOADED_APK_SHA256, expectedSha)
                     .apply()
 
                 _updateState.value = UpdateState.Downloaded(updateInfo, apkFile)
@@ -351,6 +375,15 @@ class UpdateManager @Inject constructor(
     fun installDownloadedApk() {
         val ready = _updateState.value as? UpdateState.Downloaded ?: return
         installApk(ready.file)
+    }
+
+    private fun signerDigests(info: android.content.pm.PackageInfo): Set<String> {
+        @Suppress("DEPRECATION")
+        val signatures = info.signatures ?: return emptySet()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return signatures.mapNotNull { signature ->
+            signature?.let { digest.digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }
+        }.toSet()
     }
 
     private fun sha256OfFile(file: File): String? {
@@ -406,19 +439,6 @@ class UpdateManager @Inject constructor(
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            }
-            val resInfoList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.queryIntentActivities(
-                    intent,
-                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            }
-            for (resolveInfo in resInfoList) {
-                val pkg = resolveInfo.activityInfo.packageName
-                context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(intent)
         } catch (e: Exception) {
