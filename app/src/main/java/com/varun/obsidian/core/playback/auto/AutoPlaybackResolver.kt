@@ -1,12 +1,15 @@
 package com.varun.obsidian.core.playback.auto
 
 import android.content.Context
+import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession.MediaItemsWithStartPosition
 import com.varun.obsidian.core.data.local.DownloadEntity
 import com.varun.obsidian.core.data.repository.AudioStreamRepository
+import com.varun.obsidian.core.data.repository.DownloadRepository
 import com.varun.obsidian.core.music.MusicService
 import com.varun.obsidian.core.music.SearchResult
 import com.varun.obsidian.core.playback.QueueCheckpoint
@@ -17,7 +20,6 @@ import com.varun.obsidian.core.playback.withQueueEntryId
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,7 +34,12 @@ class AutoPlaybackResolver @Inject constructor(
     private val dataSource: RoomAutoLibraryDataSource,
     private val musicService: MusicService,
     private val queueManager: QueueManager,
+    private val downloadRepository: DownloadRepository,
 ) {
+    data class ResumptionResult(
+        val itemsWithStartPosition: MediaItemsWithStartPosition,
+        val repeatMode: Int,
+    )
     suspend fun resolveMediaItems(
         mediaItems: List<MediaItem>,
         requestedStartIndex: Int,
@@ -49,23 +56,29 @@ class AutoPlaybackResolver @Inject constructor(
             if (resolvedSingle != null) {
                 return@withContext resolvedSingle
             }
+            if (AutoMediaIds.isAutoId(single.mediaId)) {
+                return@withContext MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
+            }
         }
 
-        // Multiple items or non-auto items: build/enrich preserving order.
+        // Multiple items or non-auto items: build/enrich preserving order, skipping non-playable containers.
         val downloadsById = dataSource.getCompletedDownloads().associateBy { it.videoId }
-        val built = mediaItems.map { item ->
-            val rawId = extractRawTrackId(item.mediaId)
+        val built = mediaItems.mapNotNull { item ->
+            val rawId = extractRawTrackId(item.mediaId) ?: return@mapNotNull null
             val dl = downloadsById[rawId]
             val result = SearchResult(
                 videoId = rawId,
                 title = item.mediaMetadata.title?.toString().orEmpty(),
                 uploader = item.mediaMetadata.artist?.toString().orEmpty(),
-                thumbnailUrl = item.mediaMetadata.artworkUri?.toString().orEmpty(),
+                thumbnailUrl = unwrapAutoArtworkUri(item.mediaMetadata.artworkUri?.toString()),
                 type = item.mediaMetadata.extras?.getString("type") ?: "song",
                 albumName = item.mediaMetadata.albumTitle?.toString(),
             )
             musicService.buildMediaItem(result, preferLocalDownload = hasValidLocalFile(dl))
                 .withQueueEntryId()
+        }
+        if (built.isEmpty()) {
+            return@withContext MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
         }
         val safeIndex = requestedStartIndex.coerceIn(0, (built.size - 1).coerceAtLeast(0))
         syncQueueManager(
@@ -279,7 +292,7 @@ class AutoPlaybackResolver @Inject constructor(
                 videoId = trackId,
                 title = item.mediaMetadata.title?.toString().orEmpty(),
                 uploader = item.mediaMetadata.artist?.toString().orEmpty(),
-                thumbnailUrl = item.mediaMetadata.artworkUri?.toString().orEmpty(),
+                thumbnailUrl = unwrapAutoArtworkUri(item.mediaMetadata.artworkUri?.toString()),
             )
             else -> return null
         }
@@ -292,14 +305,19 @@ class AutoPlaybackResolver @Inject constructor(
         return MediaItemsWithStartPosition(built, 0, C.TIME_UNSET)
     }
 
-    suspend fun resolvePlaybackResumption(): MediaItemsWithStartPosition? = withContext(Dispatchers.IO) {
+    suspend fun resolvePlaybackResumption(): ResumptionResult? = withContext(Dispatchers.IO) {
         val restored = QueueCheckpoint(context).read(musicService)
         if (restored != null && restored.items.isNotEmpty()) {
-            queueManager.setContext(restored.context, restored.shuffled, restored.source)
-            return@withContext MediaItemsWithStartPosition(
-                restored.items,
-                restored.index.coerceIn(0, restored.items.lastIndex),
-                restored.position,
+            withContext(Dispatchers.Main.immediate) {
+                queueManager.setContext(restored.context, restored.shuffled, restored.source)
+            }
+            return@withContext ResumptionResult(
+                itemsWithStartPosition = MediaItemsWithStartPosition(
+                    restored.items,
+                    restored.index.coerceIn(0, restored.items.lastIndex),
+                    restored.position,
+                ),
+                repeatMode = restored.repeat,
             )
         }
 
@@ -313,7 +331,10 @@ class AutoPlaybackResolver @Inject constructor(
                 ).withQueueEntryId()
             }
             syncQueueManager(QueueSourceType.HOME_FEED, "resumption_history", built, 0)
-            return@withContext MediaItemsWithStartPosition(built, 0, C.TIME_UNSET)
+            return@withContext ResumptionResult(
+                itemsWithStartPosition = MediaItemsWithStartPosition(built, 0, C.TIME_UNSET),
+                repeatMode = Player.REPEAT_MODE_OFF,
+            )
         }
 
         val downloadFallback = dataSource.getCompletedDownloads().take(20)
@@ -325,13 +346,16 @@ class AutoPlaybackResolver @Inject constructor(
                 ).withQueueEntryId()
             }
             syncQueueManager(QueueSourceType.PLAYLIST, "resumption_downloads", built, 0)
-            return@withContext MediaItemsWithStartPosition(built, 0, C.TIME_UNSET)
+            return@withContext ResumptionResult(
+                itemsWithStartPosition = MediaItemsWithStartPosition(built, 0, C.TIME_UNSET),
+                repeatMode = Player.REPEAT_MODE_OFF,
+            )
         }
 
         null
     }
 
-    private fun syncQueueManager(
+    private suspend fun syncQueueManager(
         sourceType: QueueSourceType,
         sourceId: String?,
         items: List<MediaItem>,
@@ -345,10 +369,12 @@ class AutoPlaybackResolver @Inject constructor(
             startIndex = startIndex.coerceIn(0, items.lastIndex),
             isVideo = false,
         )
-        queueManager.setContext(ctx, shuffle = false, source = items)
+        withContext(Dispatchers.Main.immediate) {
+            queueManager.setContext(ctx, shuffle = false, source = items)
+        }
     }
 
-    private fun extractRawTrackId(mediaId: String): String {
+    private fun extractRawTrackId(mediaId: String): String? {
         return when (val parsed = AutoMediaIds.parse(mediaId)) {
             is ParsedAutoId.PlayHome -> parsed.videoId
             is ParsedAutoId.PlayPlaylist -> parsed.videoId
@@ -357,12 +383,27 @@ class AutoPlaybackResolver @Inject constructor(
             is ParsedAutoId.PlayHistory -> parsed.videoId
             is ParsedAutoId.PlaySearch -> parsed.videoId
             is ParsedAutoId.RawTrack -> parsed.rawId
-            else -> mediaId
+            else -> null
         }
+    }
+
+    private fun unwrapAutoArtworkUri(rawUri: String?): String {
+        if (rawUri.isNullOrBlank()) return ""
+        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return rawUri
+        if (uri.scheme.equals("content", ignoreCase = true) &&
+            uri.authority.equals(AutoArtworkUris.authority(context), ignoreCase = true)
+        ) {
+            return when (val req = AutoArtworkUris.parseArtworkRequest(uri.pathSegments)) {
+                is ArtworkRequest.Remote -> req.url
+                is ArtworkRequest.Local -> req.target
+                null -> ""
+            }
+        }
+        return rawUri
     }
 
     private fun hasValidLocalFile(dl: DownloadEntity?): Boolean {
         val path = dl?.localFilePath ?: return false
-        return File(path).exists()
+        return downloadRepository.resolveValidLocalUri(path) != null
     }
 }

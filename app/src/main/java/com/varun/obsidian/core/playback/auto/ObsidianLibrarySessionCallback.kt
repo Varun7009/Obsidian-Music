@@ -20,8 +20,11 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.varun.obsidian.R
+import com.varun.obsidian.core.playback.EXTRA_RAPID_PREVIOUS
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * [MediaLibrarySession.Callback] bridging Android Auto browse/search/resumption with
@@ -159,7 +162,7 @@ class ObsidianLibrarySessionCallback(
             }
             sessionCommands.cancelXfadeCmd.customAction -> host.onCancelCrossfade()
             sessionCommands.skipPrevXfadeCmd.customAction -> {
-                val isRapidPrevious = args.getBoolean("EXTRA_RAPID_PREVIOUS", false)
+                val isRapidPrevious = args.getBoolean(EXTRA_RAPID_PREVIOUS, false)
                 host.onSkipPreviousCrossfade(isRapidPrevious)
             }
             sessionCommands.skipNextXfadeCmd.customAction -> host.onSkipNextCrossfade()
@@ -316,10 +319,15 @@ class ObsidianLibrarySessionCallback(
     override fun onPlaybackResumption(
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo,
+        isForPlayback: Boolean,
     ): ListenableFuture<MediaItemsWithStartPosition> {
         return futureFrom {
-            playbackResolver.resolvePlaybackResumption()
+            val resumption = playbackResolver.resolvePlaybackResumption()
                 ?: throw IllegalStateException("No resumable playback queue available")
+            withContext(Dispatchers.Main.immediate) {
+                mediaSession.player.repeatMode = resumption.repeatMode
+            }
+            resumption.itemsWithStartPosition
         }
     }
 
