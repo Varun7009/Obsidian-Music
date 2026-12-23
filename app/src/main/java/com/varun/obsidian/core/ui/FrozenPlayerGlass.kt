@@ -1,5 +1,7 @@
 package com.varun.obsidian.core.ui
 
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.theme.LocalMiniPlayerDetailTint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -119,8 +121,10 @@ private suspend fun copyGlassWindow(window: Window, region: Rect, size: IntSize)
 internal fun Modifier.frozenPlayerGlassSurface(
     strength: () -> Float,
     imageOpacity: Float,
+    lightSurface: () -> Boolean = { false },
 ): Modifier = composed {
     val holder = LocalFrozenPlayerGlass.current
+    val lightTint = LocalMiniPlayerDetailTint.current.takeUnless { it == Color.Unspecified } ?: ObsidianChrome.lightBase
     var origin by remember { mutableStateOf(Offset.Zero) }
     onGloballyPositioned { origin = it.positionInRoot() }
         .drawWithCache {
@@ -129,25 +133,27 @@ internal fun Modifier.frozenPlayerGlassSurface(
                 0.58f to Color(0xFF27303D),
                 1f to Color(0xFF151921),
             )
+            val paleFallback = Brush.verticalGradient(0f to lightTint, 1f to androidx.compose.ui.graphics.lerp(lightTint, Color.Black, 0.035f))
             onDrawWithContent {
+                val isLight = lightSurface()
                 val t = strength().coerceIn(0f, 1f)
-                drawRect(Color.Black)
+                drawRect(if (isLight) lightTint else Color.Black)
                 if (t > 0.001f) {
-                    drawRect(brush = fallback, alpha = 0.78f * t)
+                    drawRect(brush = if (isLight) paleFallback else fallback, alpha = 0.78f * t)
                     holder?.frame?.let { frame ->
                         clipRect {
                             drawImage(
                                 image = frame.image,
                                 dstOffset = (frame.origin - origin).round(),
                                 dstSize = frame.dimensions,
-                                alpha = imageOpacity * t,
+                                alpha = imageOpacity * t * if (isLight) 0.28f else 1f,
                                 filterQuality = FilterQuality.Low,
                             )
                         }
                     }
                     val rim = 1.dp.toPx()
                     if (size.height < 90.dp.toPx()) {
-                        drawLine(Color.White.copy(alpha = 0.08f * t), Offset(0f, rim), Offset(size.width, rim), rim)
+                        drawLine((if (isLight) Color.Black else Color.White).copy(alpha = 0.08f * t), Offset(0f, rim), Offset(size.width, rim), rim)
                     }
                 }
                 drawContent()

@@ -29,8 +29,8 @@ android {
         applicationId = "com.varun.obsidian"
         minSdk = 24
         targetSdk = 35
-        versionCode = 17
-        versionName = "3.5.3"
+        versionCode = 18
+        versionName = "3.5.4"
         manifestPlaceholders["appAuthRedirectScheme"] = "obsidian"
 
         // Native FLAC codec (app/src/main/cpp) — Lossless quality tier.

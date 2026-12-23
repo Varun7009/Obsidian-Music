@@ -1,5 +1,13 @@
 package com.varun.obsidian
 
+import com.varun.obsidian.core.data.local.AppThemeMode
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.foundation.isSystemInDarkTheme
+import android.content.res.Configuration
+import com.varun.obsidian.theme.LocalMiniPlayerDetailTint
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.theme.ObsidianArtworkTheme
+
 import com.varun.obsidian.core.ui.backdropSource
 import com.varun.obsidian.core.utils.ObsidianLog
 import android.Manifest
@@ -44,8 +52,21 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.material.icons.rounded.LibraryMusic
+import com.varun.obsidian.theme.ObsidianLayout
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.theme.LocalClassicMiniPlayerDock
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.features.player.DockScrollIntent
+import com.varun.obsidian.features.player.dockEntryMode
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -141,6 +162,7 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
         }
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -153,11 +175,23 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val systemDarkAtStart = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        ObsidianChrome.lightMode = !userPreferencesManager.themeMode.usesDarkColors(systemDarkAtStart)
         setContent {
-            ObsidianTheme {
+            val themeMode by userPreferencesManager.themeModeFlow.collectAsStateWithLifecycle()
+            val darkTheme = themeMode.usesDarkColors(
+                systemDark = if (themeMode == AppThemeMode.FOLLOW_SYSTEM) isSystemInDarkTheme() else false
+            )
+            // Compatibility color readers and Material share the same resolved value in this composition.
+            val resolvedLight = !darkTheme
+            Snapshot.withoutReadObservation {
+                if (ObsidianChrome.lightMode != resolvedLight) ObsidianChrome.lightMode = resolvedLight
+            }
+            ObsidianTheme(darkTheme = darkTheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF000000)
+                    color = MaterialTheme.obsidian.bgCanvas
                 ) {
                     ObsidianApp(playbackController, appViewModel, userAccountManager, userPreferencesManager, updateManager, jadooDspManager)
                 }
@@ -221,6 +255,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         playbackController.playerUiVisible = true
+        com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.onAppForegrounded()
     }
 
     override fun onStop() {
@@ -302,7 +337,7 @@ fun ObsidianApp(
         listOf(
             BottomNavItem("Home", Icons.Rounded.Home, "home"),
             BottomNavItem("Search", Icons.Rounded.Search, "search"),
-            BottomNavItem("Library", Icons.Rounded.LibraryBooks, "library"),
+            BottomNavItem("Library", Icons.Rounded.LibraryMusic, "library"),
             BottomNavItem("Profile", Icons.Rounded.Person, "profile")
         )
     }
@@ -335,6 +370,20 @@ fun ObsidianApp(
         immersiveWindow?.let { androidx.core.view.WindowCompat.getInsetsController(it, decorView ?: mainView) }?.apply {
             systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+    }
+
+    val isArtworkRoute = listOf("artist/", "album/", "playlist/", "remote_playlist/", "category/")
+        .any { currentRoute.startsWith(it) }
+    var artworkDockTint by remember { mutableStateOf<Pair<String, Color>?>(null) }
+    val activeArtworkDockTint = artworkDockTint?.takeIf { it.first == navBackStackEntry?.id }?.second ?: Color.Unspecified
+    val lightSystemBarIconsBackground by remember(currentRoute) {
+        androidx.compose.runtime.derivedStateOf {
+            ObsidianChrome.lightMode && !isArtworkRoute && currentRoute != "splash" && currentRoute != "onboarding" && morphController.currentProgress < 0.55f
+        }
+    }
+    androidx.compose.runtime.SideEffect {
+        immersiveController?.isAppearanceLightStatusBars = lightSystemBarIconsBackground
+        immersiveController?.isAppearanceLightNavigationBars = lightSystemBarIconsBackground || (ObsidianChrome.lightMode && isArtworkRoute && morphController.currentProgress < 0.55f)
     }
 
     LaunchedEffect(isPlayerOpen, isSecondaryScreen, currentRoute) {
@@ -420,25 +469,81 @@ fun ObsidianApp(
             sharedSketchSession.reset()
         }
     }
-    var isMusicExpanded by remember(hasTrack) { mutableStateOf(false) }
     val isAbout = currentRoute == "about" || currentRoute == "sources"
     val showBottomNav = ((currentRoute in bottomNavRoutes) || (isSecondaryScreen && hasTrack)) && !isAbout
+    val tabsPresent = showBottomNav && currentRoute in bottomNavRoutes && !isSelectionModeActive
+    val miniPresent = showBottomNav && hasTrack && !isSelectionModeActive
+    val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val classicDock by userPreferencesManager.classicMiniPlayerDockFlow.collectAsStateWithLifecycle()
+    var classicExpanded by remember(classicDock, hasTrack) { mutableStateOf(false) }
+    var scrollCompact by remember(classicDock, hasTrack, currentRoute) { mutableStateOf(false) }
+    val dockDensity = androidx.compose.ui.platform.LocalDensity.current
+    val observeScroll = !classicDock && tabsPresent && miniPresent && !isHistoryDrawerOpen
+    val dockScroll = remember(observeScroll, currentRoute, dockDensity) {
+        val reducer = with(dockDensity) { DockScrollIntent(36.dp.toPx(), 24.dp.toPx()) }
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (observeScroll && source == NestedScrollSource.UserInput && !morphController.isVisible) {
+                    reducer.update(consumed.x, consumed.y, available.y, scrollCompact)?.let { scrollCompact = it }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val bottomChromeClearance by animateDpAsState(
+        ObsidianLayout.chromeClearance(navigationBottom, tabsPresent, miniPresent, classicDock, scrollCompact),
+        animationSpec = if (reducedEffects) androidx.compose.animation.core.snap() else spring(
+            dampingRatio = 0.84f,
+            stiffness = 260f,
+        ),
+        label = "dock_content_clearance"
+    )
+    var discoverOpen by remember { mutableStateOf(false) }
+    var afterDiscoverFullTrack by remember {
+        mutableStateOf<com.varun.obsidian.features.home.domain.model.HomeTrack?>(null)
+    }
+    val discoveryViewModel: com.varun.obsidian.features.discovery.DiscoveryViewModel =
+        androidx.hilt.navigation.compose.hiltViewModel()
+    LaunchedEffect(discoverOpen, afterDiscoverFullTrack) {
+        val requested = afterDiscoverFullTrack
+        if (!discoverOpen && requested != null) {
+            playbackController.setDiscoveryAudioOwned(false)
+            afterDiscoverFullTrack = null
+            discoveryViewModel.play(requested) {
+                android.widget.Toast.makeText(context, "Could not start this song", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val discoverForeground by lifecycleOwner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(discoverOpen, discoverForeground) {
+        if (discoverOpen) {
+            playbackController.setDiscoveryAudioOwned(
+                discoverForeground.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+            )
+        }
+    }
+    DisposableEffect(playbackController) {
+        onDispose { playbackController.setDiscoveryAudioOwned(false) }
+    }
+    val discoverAvailable = tabsPresent && !isHistoryDrawerOpen && !isPlayerOpen
+    LaunchedEffect(discoverAvailable, currentRoute) {
+        if (!discoverAvailable) {
+            discoverOpen = false
+            playbackController.setDiscoveryAudioOwned(false)
+        }
+    }
+    fun currentDockEntry() = dockEntryMode(classicDock, tabsPresent, classicExpanded, scrollCompact)
     val hazeState = remember { HazeState() }
     val frozenPlayerGlass = remember(currentRoute, hasTrack) { FrozenPlayerGlass() }
     val canPreparePlayerGlass by remember(hasTrack, morphController) {
         androidx.compose.runtime.derivedStateOf { hasTrack && !morphController.isVisible }
     }
 
-    LaunchedEffect(isPlayerMaximizedByVm, hasTrack, isSecondaryScreen, isMusicExpanded) {
+    LaunchedEffect(isPlayerMaximizedByVm, hasTrack) {
         if (isPlayerMaximizedByVm && hasTrack) {
             if (isHistoryDrawerOpen) isHistoryDrawerOpen = false
             appViewModel.setPlayerMaximized(false)
-            val mode = when {
-                isSecondaryScreen -> MiniPlayerEntryMode.PILL_FULL_WIDTH
-                isMusicExpanded -> MiniPlayerEntryMode.PILL_WITH_TABS
-                else -> MiniPlayerEntryMode.CIRCLE
-            }
-            morphController.expand(coroutineScope, mode)
+            morphController.expand(coroutineScope, currentDockEntry())
         } else if (!hasTrack && morphController.isVisible) {
             morphController.snapCollapsed(coroutineScope)
         }
@@ -446,7 +551,7 @@ fun ObsidianApp(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        containerColor = Color(0xFF000000)
+        containerColor = MaterialTheme.obsidian.bgCanvas
     ) { innerPadding ->
         // Edge-to-edge app: children manage their own insets, but Scaffold's padding is
         // still applied so gesture-nav areas are never drawn under.
@@ -454,6 +559,9 @@ fun ObsidianApp(
             CompositionLocalProvider(
                 LocalHazeState provides hazeState,
                 LocalFrozenPlayerGlass provides frozenPlayerGlass,
+                LocalBottomChromeClearance provides bottomChromeClearance,
+                LocalClassicMiniPlayerDock provides classicDock,
+                LocalMiniPlayerDetailTint provides activeArtworkDockTint,
                 com.varun.obsidian.features.player.LocalFullPlayerCoveredState provides isFullPlayerCoveredState,
             ) {
                 // 1. Main Navigation Layer (scales down 1.0 -> 0.94 and dims smoothly as player expands)
@@ -462,6 +570,7 @@ fun ObsidianApp(
                 startDestination = "home",
                 modifier = Modifier
                     .fillMaxSize()
+                    .nestedScroll(dockScroll)
                     .semantics {
                         if (isFullPlayerCoveredState.value) hideFromAccessibility()
                     }
@@ -493,6 +602,7 @@ fun ObsidianApp(
                     route = "home"
                 ) {
                     HomeScreen(
+                        onDiscoverRefresh = discoveryViewModel::homeRefreshed,
                         hazeState = hazeState,
                         onTrackLoadingChanged = { loading -> isLoadingTrack = loading },
                         onArtistNavigate = { browseId -> navController.safeNavigate("artist/$browseId") },
@@ -543,20 +653,25 @@ fun ObsidianApp(
                     val params = backStackEntry.arguments?.getString("params")?.let { str ->
                         android.net.Uri.decode(str).takeIf { it.isNotBlank() }
                     }
-                    CategoryScreen(
-                        categoryName = categoryName,
-                        browseId = browseId,
-                        params = params,
-                        onBackClick = { navController.popBackStack() },
-                        onTrackPlay = { loading -> isLoadingTrack = loading },
-                        onArtistNavigate = { bId -> navController.safeNavigate("artist/$bId") },
-                        onAlbumNavigate = { bId -> navController.safeNavigate("album/$bId") },
-                        onPlaylistNavigate = { bId -> navController.safeNavigate("remote_playlist/$bId") }
-                    )
+                    ObsidianArtworkTheme(onLightTint = { tint ->
+                        if (navController.currentBackStackEntry?.id == backStackEntry.id) artworkDockTint = backStackEntry.id to tint
+                    }) {
+                        CategoryScreen(
+                            categoryName = categoryName,
+                            browseId = browseId,
+                            params = params,
+                            onBackClick = { navController.popBackStack() },
+                            onTrackPlay = { loading -> isLoadingTrack = loading },
+                            onArtistNavigate = { bId -> navController.safeNavigate("artist/$bId") },
+                            onAlbumNavigate = { bId -> navController.safeNavigate("album/$bId") },
+                            onPlaylistNavigate = { bId -> navController.safeNavigate("remote_playlist/$bId") }
+                        )
+                    }
                 }
                 composable("library") {
                     LibraryScreen(
                         onNavigateToLikedSongs = { navController.safeNavigate("liked_songs") },
+                        onNavigateToArtist = { id -> navController.safeNavigate("artist/${android.net.Uri.encode(id)}") },
                         onNavigateToPlaylist = { playlistId -> navController.safeNavigate("playlist/$playlistId") },
                         onNavigateToHistory = { navController.safeNavigate("history") }
                     ) 
@@ -587,13 +702,17 @@ fun ObsidianApp(
                 composable(
                     route = "playlist/{playlistId}",
                     arguments = listOf(androidx.navigation.navArgument("playlistId") { type = androidx.navigation.NavType.LongType })
-                ) {
-                    com.varun.obsidian.features.library.PlaylistScreen(
-                        onNavigateBack = { navController.popBackStack() },
-                        playbackController = playbackController,
-                        isSelectionModeActive = isSelectionModeActive,
-                        onSelectionModeChange = { active -> appViewModel.setSelectionModeActive(active) }
-                    )
+                ) { backStackEntry ->
+                    ObsidianArtworkTheme(onLightTint = { tint ->
+                        if (navController.currentBackStackEntry?.id == backStackEntry.id) artworkDockTint = backStackEntry.id to tint
+                    }) {
+                        com.varun.obsidian.features.library.PlaylistScreen(
+                            onNavigateBack = { navController.popBackStack() },
+                            playbackController = playbackController,
+                            isSelectionModeActive = isSelectionModeActive,
+                            onSelectionModeChange = { active -> appViewModel.setSelectionModeActive(active) }
+                        )
+                    }
                 }
                 composable("profile") { 
                     ProfileScreen(
@@ -634,32 +753,44 @@ fun ObsidianApp(
                     route = "remote_playlist/{browseId}"
                 ) { backStackEntry ->
                     val browseId = backStackEntry.arguments?.getString("browseId") ?: ""
-                    com.varun.obsidian.features.playlist.RemotePlaylistScreen(
-                        browseId = browseId,
-                        onNavigateBack = { navController.popBackStack() }
-                    )
+                    ObsidianArtworkTheme(onLightTint = { tint ->
+                        if (navController.currentBackStackEntry?.id == backStackEntry.id) artworkDockTint = backStackEntry.id to tint
+                    }) {
+                        com.varun.obsidian.features.playlist.RemotePlaylistScreen(
+                            browseId = browseId,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
                 }
                 composable(
                     route = "artist/{browseId}"
                 ) { backStackEntry ->
                     val browseId = backStackEntry.arguments?.getString("browseId") ?: ""
-                    com.varun.obsidian.features.artist.ArtistScreen(
-                        browseId = browseId,
-                        onNavigateBack = { navController.popBackStack() },
-                        onAlbumNavigate = { albumId -> navController.navigate("album/$albumId") }
-                    )
+                    ObsidianArtworkTheme(onLightTint = { tint ->
+                        if (navController.currentBackStackEntry?.id == backStackEntry.id) artworkDockTint = backStackEntry.id to tint
+                    }) {
+                        com.varun.obsidian.features.artist.ArtistScreen(
+                            browseId = browseId,
+                            onNavigateBack = { navController.popBackStack() },
+                            onAlbumNavigate = { albumId -> navController.navigate("album/$albumId") }
+                        )
+                    }
                 }
                 composable(
                     route = "album/{browseId}"
                 ) { backStackEntry ->
                     val browseId = backStackEntry.arguments?.getString("browseId") ?: ""
-                    com.varun.obsidian.features.album.AlbumScreen(
-                        browseId = browseId,
-                        onNavigateBack = { navController.popBackStack() },
-                        onArtistClick = { artistName ->
-                            navController.navigate("artist/${android.net.Uri.encode(artistName)}")
-                        }
-                    )
+                    ObsidianArtworkTheme(onLightTint = { tint ->
+                        if (navController.currentBackStackEntry?.id == backStackEntry.id) artworkDockTint = backStackEntry.id to tint
+                    }) {
+                        com.varun.obsidian.features.album.AlbumScreen(
+                            browseId = browseId,
+                            onNavigateBack = { navController.popBackStack() },
+                            onArtistClick = { artistName ->
+                                navController.navigate("artist/${android.net.Uri.encode(artistName)}")
+                            }
+                        )
+                    }
                 }
             }
 
@@ -674,7 +805,7 @@ fun ObsidianApp(
                         density = density.density,
                         isLandscape = config.screenWidthDp > config.screenHeightDp
                     )
-                    var playerContainerBounds by remember(config.screenWidthDp, config.screenHeightDp) { mutableStateOf<Rect?>(null) }
+                    var playerContainerBounds by remember(config.screenWidthDp, config.screenHeightDp, classicDock, currentRoute) { mutableStateOf<Rect?>(null) }
 
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showBottomNav && !isSelectionModeActive,
@@ -691,31 +822,28 @@ fun ObsidianApp(
                             hasTrack = hasTrack,
                             isLoadingTrack = isLoadingTrack,
                             hazeState = hazeState,
-                            isMusicExpanded = isMusicExpanded,
-                            onMusicExpandedChange = { isMusicExpanded = it },
+                            classic = classicDock,
+                            classicExpanded = classicExpanded,
+                            onClassicExpandedChange = { classicExpanded = it },
+                            compactOnScroll = scrollCompact,
+                            reduceDockMotion = reducedEffects,
+
                             onPlayerContainerBoundsChanged = { playerContainerBounds = it },
                             isMorphOverlayActiveProvider = { morphController.isVisible },
                             expansionProgressProvider = { morphController.currentProgress },
                             sharedSketchSession = sharedSketchSession,
                             isSketchTransitionEnabled = isSketchTransitionEnabled,
                             trackTransitionStyle = trackTransitionStyle,
-                            onCloseDrawer = { isHistoryDrawerOpen = false },
                             onPlayPause = { playbackController.togglePlayPause() },
                             onNext = { playbackController.skipToNext() },
                             onPrevious = { playbackController.skipToPrevious() },
                             onExpandPlayer = {
                                 if (isHistoryDrawerOpen) isHistoryDrawerOpen = false
-                                val mode = if (isSecondaryScreen) MiniPlayerEntryMode.PILL_FULL_WIDTH else MiniPlayerEntryMode.PILL_WITH_TABS
-                                morphController.expand(coroutineScope, mode)
+                                morphController.expand(coroutineScope, currentDockEntry())
                             },
-                            onStartDragPlayer = { initialDelta, isCircleEntry ->
+                            onStartDragPlayer = { initialDelta, fromCircle ->
                                 if (isHistoryDrawerOpen) isHistoryDrawerOpen = false
-                                val mode = when {
-                                    isCircleEntry && !isSecondaryScreen -> MiniPlayerEntryMode.CIRCLE
-                                    isSecondaryScreen -> MiniPlayerEntryMode.PILL_FULL_WIDTH
-                                    else -> MiniPlayerEntryMode.PILL_WITH_TABS
-                                }
-                                morphController.startDrag(mode, fromExpanded = false)
+                                morphController.startDrag(if (fromCircle) MiniPlayerEntryMode.CIRCLE else currentDockEntry(), fromExpanded = false)
                                 morphController.dragByDelta(initialDelta, dragTravelPx)
                             },
                             onDragPlayer = { totalDelta ->
@@ -746,6 +874,38 @@ fun ObsidianApp(
                         )
                     }
 
+                    if (discoverAvailable) {
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
+                        ) {
+                            com.varun.obsidian.features.discovery.DiscoveryEdgeHandle(
+                                modifier = Modifier.align(Alignment.BottomEnd)
+                                    .padding(bottom = (bottomChromeClearance - 16.dp).coerceAtLeast(0.dp)),
+                                onOpen = {
+                                    playbackController.setDiscoveryAudioOwned(true)
+                                    discoverOpen = true
+                                },
+                            )
+                        }
+                    }
+                    if (discoverOpen && discoverAvailable) {
+                        com.varun.obsidian.features.discovery.DiscoveryReel(
+                            discoveryViewModel, reducedEffects,
+                            onArtistOpen = { artistId ->
+                                playbackController.setDiscoveryAudioOwned(false)
+                                discoverOpen = false
+                                navController.safeNavigate("artist/${android.net.Uri.encode(artistId)}")
+                            },
+                            onPlayFull = { track ->
+                                afterDiscoverFullTrack = track
+                                discoverOpen = false
+                            },
+                        ) {
+                            playbackController.setDiscoveryAudioOwned(false)
+                            discoverOpen = false
+                        }
+                    }
+
                     val isPlayerVisibleForBack by remember {
                         androidx.compose.runtime.derivedStateOf { morphController.isVisible }
                     }
@@ -772,8 +932,11 @@ fun ObsidianApp(
                         sleepTimerRemainingMsFlow = playbackController.sleepTimerRemainingMs,
                         hasTrack = hasTrack,
                         isLoadingTrack = isLoadingTrack,
-                        isMusicExpanded = isMusicExpanded,
-                        isSecondaryScreen = isSecondaryScreen,
+
+                        isSecondaryScreen = !tabsPresent,
+                        classicDock = classicDock,
+                        classicExpanded = classicExpanded,
+                        scrollCompact = scrollCompact,
                         measuredStartRectProvider = { playerContainerBounds },
                         sharedSketchSession = sharedSketchSession,
                         onPlayPause = { playbackController.togglePlayPause() },
@@ -803,6 +966,18 @@ fun ObsidianApp(
                         onMoveQueueItem = { from, to -> playbackController.moveQueueItem(from, to) },
                         onRemoveQueueItem = { index -> playbackController.removeQueueItem(index) }
                     )
+
+                    val showMonochromeVerifyPrompt by com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager
+                        .interactivePromptVisible
+                        .collectAsStateWithLifecycle()
+                    if (showMonochromeVerifyPrompt) {
+                        com.varun.obsidian.features.profile.MonochromeVerificationDialog(
+                            onVerified = { playbackController.reloadCurrentQuality() },
+                            onDismiss = {
+                                com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.dismissInteractivePrompt()
+                            },
+                        )
+                    }
                 }
             }
         }

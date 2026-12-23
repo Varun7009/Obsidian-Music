@@ -1,5 +1,7 @@
 package com.varun.obsidian.features.auth
 
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.core.components.LightModalStyle
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.webkit.CookieManager
@@ -103,7 +105,7 @@ fun YouTubeLoginDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF000000))
+                .background(ObsidianChrome.neutral(Color.Black, LightModalStyle.surface))
                 .systemBarsPadding()
                 .imePadding()
         ) {
@@ -121,13 +123,13 @@ fun YouTubeLoginDialog(
                             text = "Sign in to YouTube",
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                             )
                         )
                         Text(
                             text = "Sync your music, playlists, and recommendations",
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = Color(0xFF8E95A5)
+                                color = ObsidianChrome.neutral(Color(0xFF8E95A5), LightModalStyle.supporting)
                             )
                         )
                     }
@@ -138,20 +140,20 @@ fun YouTubeLoginDialog(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF161820))
-                            .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
+                            .background(ObsidianChrome.neutral(Color(0xFF161820), LightModalStyle.disabled))
+                            .border(1.dp, ObsidianChrome.neutral(Color.White.copy(alpha = 0.08f), LightModalStyle.border), CircleShape)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close",
-                            tint = Color.White,
+                            tint = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
                 HorizontalDivider(
-                    color = Color.White.copy(alpha = 0.08f),
+                    color = ObsidianChrome.neutral(Color.White.copy(alpha = 0.08f), LightModalStyle.border),
                     thickness = 1.dp
                 )
 

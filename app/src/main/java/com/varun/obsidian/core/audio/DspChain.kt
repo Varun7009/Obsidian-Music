@@ -6,13 +6,14 @@ import com.varun.obsidian.BuildConfig
 /**
  * Composite DSP chain executing custom audio processors in their canonical sequence:
  *
- * AudioBlock(Float32) -> SpatialAudioProcessor -> TransitionFilterProcessor -> LoudnessProcessor -> AudioBlock(Float32)
+ * AudioBlock(Float32) -> SpatialAudioProcessor -> Spatial8dReverbProcessor -> TransitionFilterProcessor -> LoudnessProcessor -> AudioBlock(Float32)
  *
  * Operates purely on in-place Float32 audio blocks without intermediate fixed-point quantization,
  * preserving full dynamic range and headroom.
  */
 class DspChain(
     val spatial: SpatialAudioProcessor = SpatialAudioProcessor(),
+    val spatial8dReverb: Spatial8dReverbProcessor = Spatial8dReverbProcessor(),
     val transition: TransitionFilterProcessor = TransitionFilterProcessor(),
     val loudness: LoudnessProcessor = LoudnessProcessor(),
 ) : FloatAudioProcessor {
@@ -23,6 +24,7 @@ class DspChain(
     override fun configure(sampleRate: Int, channelCount: Int) {
         this.currentSampleRate = sampleRate
         spatial.configure(sampleRate, channelCount)
+        spatial8dReverb.configure(sampleRate, channelCount)
         transition.configure(sampleRate, channelCount)
         loudness.configure(sampleRate, channelCount)
     }
@@ -43,10 +45,11 @@ class DspChain(
                     val frames = block.frameCount
                     val sr = currentSampleRate
                     val spatialOn = spatial.enabled
+                    val fx8dRev = spatial8dReverb.isProcessing
                     val transitionOn = transition.isFiltering
                     Log.d(
                         TAG,
-                        "process() #$count frames=$frames sr=$sr spatial=$spatialOn transition=$transitionOn",
+                        "process() #$count frames=$frames sr=$sr spatial=$spatialOn fx8dRev=$fx8dRev transition=$transitionOn",
                     )
                 } catch (_: Throwable) {
                 }
@@ -54,12 +57,14 @@ class DspChain(
         }
 
         spatial.process(block)
+        spatial8dReverb.process(block)
         transition.process(block)
         loudness.process(block)
     }
 
     override fun flush() {
         spatial.flush()
+        spatial8dReverb.flush()
         transition.flush()
         loudness.flush()
     }
@@ -67,6 +72,7 @@ class DspChain(
     override fun reset() {
         processCounter = 0L
         spatial.reset()
+        spatial8dReverb.reset()
         transition.reset()
         loudness.reset()
     }

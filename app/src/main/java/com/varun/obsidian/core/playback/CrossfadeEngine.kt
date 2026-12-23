@@ -41,6 +41,8 @@ class CrossfadeEngine(
     private val onRoleSwapped: ((newActive: ExoPlayer, oldActive: ExoPlayer) -> Unit)? = null,
     private val standbyProvider: (() -> ExoPlayer)? = null,
     private val onReplayManifest: ((player: Player, item: MediaItem, uri: android.net.Uri?, positionMs: Long, required: ManifestTypeRequired?) -> Boolean)? = null,
+    private val onSessionPlayerSwitch: ((Player) -> Unit)? = null,
+    private val onCacheOriginMismatch: ((player: Player, item: MediaItem, uri: android.net.Uri?, mismatch: CacheOriginMismatchReopen) -> Boolean)? = null,
 ) {
     private class Render(
         val style: TransitionStyle = TransitionStyle.EQUAL_POWER,
@@ -303,8 +305,13 @@ class CrossfadeEngine(
             if (httpStatus == 401 &&
                 com.varun.obsidian.core.sources.monochrome.MonochromeSource.isMonochromeHostUrl(lastServedUrl ?: failedUriString)
             ) {
-                com.varun.obsidian.core.sources.SourceResolver.preferencesManager?.clearMonochromeSession()
-                com.varun.obsidian.core.sources.monochrome.MonochromeSource.markSessionRequired()
+                val failedToken = com.varun.obsidian.core.sources.monochrome.MonochromeSource
+                    .extractSessionTokenFromUrl(lastServedUrl ?: failedUriString)
+                com.varun.obsidian.core.sources.monochrome.MonochromeSource.invalidateSessionIfCurrent(
+                    prefs = com.varun.obsidian.core.sources.SourceResolver.preferencesManager,
+                    failedToken = failedToken,
+                    reason = "crossfade_http_401",
+                )
             }
             val manifestRequest = findCausalException<ManifestTypeRequired>(error)
             if (!isHotSwapping &&
@@ -314,6 +321,16 @@ class CrossfadeEngine(
                 onReplayManifest?.invoke(standbyPlayer!!, failedStandbyItem, failedUri, 0L, manifestRequest) == true
             ) {
                 Log.d(TAG, "Switching standby to the manifest source for $failedId")
+                return
+            }
+            val originMismatch = findCausalException<CacheOriginMismatchReopen>(error)
+            if (!isHotSwapping &&
+                originMismatch != null &&
+                standbyPlayer != null &&
+                failedStandbyItem != null &&
+                onCacheOriginMismatch?.invoke(standbyPlayer!!, failedStandbyItem, failedUri, originMismatch) == true
+            ) {
+                Log.d(TAG, "Reopening standby $failedId into isolated cache bucket")
                 return
             }
             if (isHotSwapping) {
@@ -1824,7 +1841,11 @@ class CrossfadeEngine(
         oldActive.setHandleAudioBecomingNoisy(false)
 
         onRoleSwapped?.invoke(oldStandby, oldActive)
-        session.setPlayer(oldStandby)
+        if (onSessionPlayerSwitch != null) {
+            onSessionPlayerSwitch.invoke(oldStandby)
+        } else {
+            session.setPlayer(oldStandby)
+        }
 
         // Truncate outgoing player queue at current item to prevent ExoPlayer auto-advancing
         // or triggering end-of-media pause on the incoming track (Obsidian line 1434 parity)
@@ -2262,7 +2283,11 @@ class CrossfadeEngine(
                 oldStandby.play()
             }
 
-            session.setPlayer(oldStandby)
+            if (onSessionPlayerSwitch != null) {
+                onSessionPlayerSwitch.invoke(oldStandby)
+            } else {
+                session.setPlayer(oldStandby)
+            }
             onRoleSwapped?.invoke(oldStandby, oldActive)
 
             oldActive.playWhenReady = false

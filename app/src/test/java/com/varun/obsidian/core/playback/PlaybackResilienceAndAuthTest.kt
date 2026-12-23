@@ -539,4 +539,112 @@ class PlaybackResilienceAndAuthTest {
         )
         assertEquals("Your YouTube session expired. Sign in to YouTube again.", expiredSessionMsg)
     }
+
+    @Test
+    fun anonymousVisionOsHedge_rescuesSlowPrimaryWithoutSendingCookies_andSkipsWhenFast() {
+        val hedgeStarted = CountDownLatch(1)
+        val releaseSlowPrimary = CountDownLatch(1)
+        val hedgeUsedCookie = AtomicReference<Boolean?>(null)
+        val visionCalls = AtomicInteger(0)
+
+        try {
+            YouTubeInnertubeResolver.anonymousHedgeOverride = true
+            YouTubeInnertubeResolver.hedgeDelayMsOverride = 60L
+            YouTubeInnertubeResolver.sessionProvider = {
+                YouTubeInnertubeResolver.AuthSession(
+                    cookie = "SAPISID=valid_cookie",
+                    visitorData = "v-auth",
+                    sapisidHashFor = { "SAPISIDHASH 1_abc" },
+                )
+            }
+            YouTubeInnertubeResolver.playerExecutorOverride = object : YouTubeInnertubeResolver.PlayerExecutor {
+                override fun execute(
+                    clientKey: String,
+                    supportsCookie: Boolean,
+                    requiresPoToken: Boolean,
+                    videoId: String,
+                    visitorData: String?,
+                    country: String,
+                    useCookie: Boolean,
+                ): YouTubeInnertubeResolver.PlayerOutcome {
+                    if (clientKey == "VISIONOS" && !useCookie) {
+                        visionCalls.incrementAndGet()
+                        hedgeUsedCookie.set(useCookie)
+                        hedgeStarted.countDown()
+                        return YouTubeInnertubeResolver.PlayerOutcome.Success(
+                            YouTubeInnertubeResolver.ExtractionResult(
+                                "Rescued",
+                                "Artist",
+                                200,
+                                listOf(
+                                    YouTubeInnertubeResolver.ExtractedCandidate(
+                                        "https://rr1.googlevideo.com/videoplayback?c=VISIONOS&itag=251",
+                                        StreamFormat("opus", 160),
+                                    )
+                                ),
+                            )
+                        )
+                    }
+                    releaseSlowPrimary.await(2, TimeUnit.SECONDS)
+                    return YouTubeInnertubeResolver.PlayerOutcome.Failed
+                }
+            }
+
+            val rescued = YouTubeInnertubeResolver.resolve("hhhhhhhhhh8", region = "US")
+            assertTrue("Hedge should fire when primary stalls past delay", hedgeStarted.await(1, TimeUnit.SECONDS))
+            releaseSlowPrimary.countDown()
+            assertNotNull(rescued)
+            assertEquals("Rescued", rescued?.title)
+            assertEquals(false, hedgeUsedCookie.get())
+            assertEquals(1, visionCalls.get())
+
+            // Fast primary must never trigger the anonymous VISIONOS hedge.
+            visionCalls.set(0)
+            YouTubeInnertubeResolver.playerExecutorOverride = object : YouTubeInnertubeResolver.PlayerExecutor {
+                override fun execute(
+                    clientKey: String,
+                    supportsCookie: Boolean,
+                    requiresPoToken: Boolean,
+                    videoId: String,
+                    visitorData: String?,
+                    country: String,
+                    useCookie: Boolean,
+                ): YouTubeInnertubeResolver.PlayerOutcome {
+                    if (clientKey == "VISIONOS" && !useCookie) visionCalls.incrementAndGet()
+                    return YouTubeInnertubeResolver.PlayerOutcome.Success(
+                        YouTubeInnertubeResolver.ExtractionResult(
+                            "Fast",
+                            "Artist",
+                            200,
+                            listOf(
+                                YouTubeInnertubeResolver.ExtractedCandidate(
+                                    "https://rr1.googlevideo.com/videoplayback?c=ANDROID_MUSIC&itag=251",
+                                    StreamFormat("opus", 160),
+                                )
+                            ),
+                        )
+                    )
+                }
+            }
+            val fast = YouTubeInnertubeResolver.resolve("iiiiiiiiii9", region = "US")
+            assertEquals("Fast", fast?.title)
+            assertEquals(0, visionCalls.get())
+        } finally {
+            releaseSlowPrimary.countDown()
+            YouTubeInnertubeResolver.anonymousHedgeOverride = null
+            YouTubeInnertubeResolver.hedgeDelayMsOverride = null
+        }
+    }
+
+    @Test
+    fun shouldQuietlySkipOnTrackError_skipsPerTrackFailuresButStopsWhenOfflineOrAuthExpired() {
+        assertTrue(shouldQuietlySkipOnTrackError(true, false, null, 0))
+        assertTrue(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, 1))
+        assertTrue(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.EXTRACT_COOLDOWN, 2))
+        assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, 3))
+        assertFalse(shouldQuietlySkipOnTrackError(true, true, null, 0))
+        assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.SESSION_EXPIRED, 0))
+        assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.RATE_LIMITED, 0))
+        assertFalse(shouldQuietlySkipOnTrackError(false, false, null, 0))
+    }
 }

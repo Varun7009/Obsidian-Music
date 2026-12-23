@@ -1,5 +1,8 @@
 package com.varun.obsidian.features.equalizer
 
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.theme.ObsidianChrome
+
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -137,7 +140,7 @@ fun EqualizerScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF000000))
+            .background(MaterialTheme.obsidian.bgCanvas)
             .animatedStatusBarsPadding()
             .landscapeSafeHorizontalPadding()
     ) {
@@ -168,7 +171,7 @@ fun EqualizerScreen(
             )
 
             val contentAlpha by animateFloatAsState(
-                targetValue = if (controlsInteractive) 1f else 0.42f,
+                targetValue = if (controlsInteractive) 1f else if (ObsidianChrome.lightMode) 0.91f else 0.42f,
                 animationSpec = tween(durationMillis = 250),
                 label = "contentAlpha"
             )
@@ -196,8 +199,8 @@ fun EqualizerScreen(
                             .fillMaxWidth()
                             .height(176.dp)
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF0D0E12))
-                            .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
+                            .background(ObsidianChrome.neutral(Color(0xFF0D0E12), MaterialTheme.obsidian.bgSurfaceElevated))
+                            .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
                         InteractiveCurve(
@@ -232,12 +235,12 @@ fun EqualizerScreen(
                         Text(
                             text = "Dynamic Bass (DBFB)",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-                            color = Color.White
+                            color = ObsidianChrome.ink
                         )
                         Text(
                             text = "Frequency-dependent bass reinforcement",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = Color(0xFF9E9EA7)
+                            color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         EqModeSelectorRow(
@@ -276,12 +279,12 @@ fun EqualizerScreen(
                         Text(
                             text = "Surround+",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-                            color = Color.White
+                            color = ObsidianChrome.ink
                         )
                         Text(
                             text = surroundMode.tagline,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = Color(0xFF9E9EA7)
+                            color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         EqModeSelectorRow(
@@ -361,18 +364,18 @@ fun EqualizerScreen(
                                 Text(
                                     text = "Analog Bass Fine-Tuning",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-                                    color = Color.White
+                                    color = ObsidianChrome.ink
                                 )
                                 Text(
                                     text = "Pultec center frequency & analog knee drift",
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                    color = Color(0xFF9E9EA7)
+                                    color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary)
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
                                     text = "Pultec Low Frequency",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFD1D5DB)
+                                    color = ObsidianChrome.neutral(Color(0xFFD1D5DB), MaterialTheme.obsidian.textSecondary)
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 EqModeSelectorRow(
@@ -470,7 +473,7 @@ fun EqualizerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF1A1113))
+                    .background(ObsidianChrome.neutral(Color(0xFF1A1113), MaterialTheme.obsidian.bgSurface))
                     .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.32f), RoundedCornerShape(16.dp))
                     .pressableScale(0.98f, hapticsEnabled = false)
                     .tapHapticClickable { showResetConfirmDialog = true }
@@ -489,7 +492,7 @@ fun EqualizerScreen(
                     )
                     Text(
                         text = "Reset All Equalizer Settings",
-                        color = Color.White,
+                        color = ObsidianChrome.ink,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -561,8 +564,8 @@ private fun EqCardContainer(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF161820))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+            .background(ObsidianChrome.neutral(Color(0xFF161820), MaterialTheme.obsidian.bgSurface))
+            .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
             .padding(padding)
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -586,12 +589,12 @@ private fun EqToggleHeader(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-                color = Color.White
+                color = ObsidianChrome.ink
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                color = Color(0xFF9E9EA7)
+                color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary)
             )
         }
         Switch(
@@ -599,8 +602,8 @@ private fun EqToggleHeader(
             onCheckedChange = onCheckedChange,
             enabled = switchEnabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.Black,
-                checkedTrackColor = Color.White
+                checkedThumbColor = ObsidianChrome.onPrimaryButton,
+                checkedTrackColor = ObsidianChrome.primaryButton
             )
         )
     }
@@ -625,7 +628,7 @@ private fun <T> EqModeSelectorRow(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (isSelected) Color.White else Color(0xFF22242B))
+                    .background(if (isSelected) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF22242B), MaterialTheme.obsidian.bgSurfaceElevated))
                     .clickable(enabled = enabled) { onSelect(mode) }
                     .padding(horizontal = 4.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center
@@ -634,7 +637,7 @@ private fun <T> EqModeSelectorRow(
                     text = labelOf(mode),
                     fontSize = fontSize,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isSelected) Color.Black else Color.White,
+                    color = if (isSelected) ObsidianChrome.onPrimaryButton else ObsidianChrome.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -687,15 +690,15 @@ private fun EqHeaderBar(onNavigateBack: () -> Unit) {
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF161820))
-                .border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape)
+                .background(ObsidianChrome.neutral(Color(0xFF161820), MaterialTheme.obsidian.bgSurface))
+                .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.15f), CircleShape)
                 .clickable { onNavigateBack() },
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
-                tint = Color.White,
+                tint = ObsidianChrome.ink,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -709,7 +712,7 @@ private fun EqHeaderBar(onNavigateBack: () -> Unit) {
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.3).sp
             ),
-            color = Color.White
+            color = ObsidianChrome.ink
         )
     }
 }
@@ -732,11 +735,11 @@ private fun EqMasterToggleCard(
         else -> "Enabled · Waiting for audio session"
     }
     val statusColor = when {
-        bitPerfectMode -> Color(0xFFFBBF24)
-        !masterEnabled -> Color(0xFF9E9EA7)
-        isAttached -> Color(0xFF6EE7B7)
-        attachError != null -> Color(0xFFFCA5A5)
-        else -> Color(0xFF93C5FD)
+        bitPerfectMode -> ObsidianChrome.neutral(Color(0xFFFBBF24), Color(0xFF805900))
+        !masterEnabled -> ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary)
+        isAttached -> ObsidianChrome.neutral(Color(0xFF6EE7B7), Color(0xFF086343))
+        attachError != null -> ObsidianChrome.neutral(Color(0xFFFCA5A5), Color(0xFF9B2228))
+        else -> ObsidianChrome.neutral(Color(0xFF93C5FD), Color(0xFF295B96))
     }
 
     EqCardContainer(padding = 18.dp) {
@@ -752,7 +755,7 @@ private fun EqMasterToggleCard(
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp
                     ),
-                    color = Color.White
+                    color = ObsidianChrome.ink
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -768,9 +771,9 @@ private fun EqMasterToggleCard(
                 checked = masterEnabled,
                 onCheckedChange = onToggle,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
-                    checkedTrackColor = Color.White,
-                    uncheckedThumbColor = Color.Gray,
+                    checkedThumbColor = ObsidianChrome.onPrimaryButton,
+                    checkedTrackColor = ObsidianChrome.primaryButton,
+                    uncheckedThumbColor = ObsidianChrome.muted,
                     uncheckedTrackColor = Color(0xFF22242B)
                 )
             )
@@ -790,7 +793,7 @@ private fun EqMasterToggleCard(
             ) {
                 Text(
                     text = "Disable Bit-Perfect Mode to use Equalizer",
-                    color = Color(0xFFFDE68A),
+                    color = ObsidianChrome.neutral(Color(0xFFFDE68A), Color(0xFF805900)),
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -838,8 +841,8 @@ private fun EqPresetChipsRow(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF1A1C24))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                .background(ObsidianChrome.neutral(Color(0xFF1A1C24), MaterialTheme.obsidian.bgSurfaceElevated))
+                .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
                 .clickable(enabled = enabled, onClick = onOpenSaveDialog)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
@@ -847,11 +850,11 @@ private fun EqPresetChipsRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = ObsidianChrome.ink, modifier = Modifier.size(15.dp))
                 Text(
                     text = "Save",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
-                    color = Color.White
+                    color = ObsidianChrome.ink
                 )
             }
         }
@@ -869,10 +872,10 @@ private fun PresetChip(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(if (isSelected) Color.White else Color(0xFF1A1C24))
+            .background(if (isSelected) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF1A1C24), MaterialTheme.obsidian.bgSurfaceElevated))
             .border(
                 1.dp,
-                if (isSelected) Color.White else Color.White.copy(alpha = 0.1f),
+                if (isSelected) ObsidianChrome.ink else ObsidianChrome.ink.copy(alpha = 0.1f),
                 RoundedCornerShape(12.dp)
             )
             .pressableScale(if (enabled) 0.95f else 1f, hapticsEnabled = false)
@@ -892,13 +895,14 @@ private fun PresetChip(
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 fontSize = 13.sp
             ),
-            color = if (isSelected) Color.Black else Color.White
+            color = if (isSelected) ObsidianChrome.onPrimaryButton else ObsidianChrome.ink
         )
         if (onDelete != null) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Delete $name",
-                tint = if (isSelected) Color.Black.copy(alpha = 0.7f) else Color(0xFF9CA3AF),
+                tint = if (isSelected) ObsidianChrome.onPrimaryButton.copy(alpha = 0.82f)
+                else ObsidianChrome.neutral(Color(0xFF9CA3AF), MaterialTheme.obsidian.textSecondary),
                 modifier = Modifier
                     .size(14.dp)
                     .clickable(enabled = enabled, onClick = onDelete)
@@ -914,9 +918,9 @@ private fun EqBandSlidersCard(
     onReset: () -> Unit,
     onBandGainChange: (Int, Float) -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
     val bandFillBrush = remember {
-        Brush.verticalGradient(listOf(Color.White, Color.White.copy(alpha = 0.4f)))
+        Brush.verticalGradient(listOf(ObsidianChrome.ink, ObsidianChrome.ink.copy(alpha = 0.4f)))
     }
     EqCardContainer {
         Row(
@@ -927,12 +931,12 @@ private fun EqBandSlidersCard(
             Text(
                 text = "Frequency Bands (15-Band)",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-                color = Color.White
+                color = ObsidianChrome.ink
             )
             Text(
                 text = "Reset",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp),
-                color = Color(0xFF9E9EA7),
+                color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary),
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(enabled = enabled, onClick = onReset)
@@ -958,7 +962,7 @@ private fun EqBandSlidersCard(
                     Text(
                         text = if (gain >= 0f) "+${"%.1f".format(gain)}" else "%.1f".format(gain),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = if (gain != 0f) Color.White else Color.Gray
+                        color = if (gain != 0f) ObsidianChrome.ink else ObsidianChrome.muted
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Box(
@@ -966,19 +970,19 @@ private fun EqBandSlidersCard(
                             .height(120.dp)
                             .width(28.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF22242B))
+                            .background(ObsidianChrome.neutral(Color(0xFF22242B), MaterialTheme.obsidian.bgSurfaceElevated))
                             .pointerInput(i, enabled) {
                                 if (!enabled) return@pointerInput
                                 val heightPx = size.height.toFloat().coerceAtLeast(1f)
                                 detectTapGestures(
                                     onDoubleTap = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        performHaptic(com.varun.obsidian.core.components.HapticProfile.CONFIRM)
                                         onBandGainChange(i, 0f)
                                     },
                                     onTap = { pos ->
                                         val fraction = 1f - (pos.y.coerceIn(0f, heightPx) / heightPx)
                                         val snapped = round((-12f + fraction * 24f) * 2f) / 2f
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        performHaptic(com.varun.obsidian.core.components.HapticProfile.TICK)
                                         onBandGainChange(i, snapped)
                                     }
                                 )
@@ -1007,7 +1011,7 @@ private fun EqBandSlidersCard(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFFD1D5DB)
+                        color = ObsidianChrome.neutral(Color(0xFFD1D5DB), MaterialTheme.obsidian.textSecondary)
                     )
                 }
             }
@@ -1038,12 +1042,12 @@ private fun EqOutputEarbudsCard(
         Text(
             text = "Output & Earbuds Profile",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-            color = Color.White
+            color = ObsidianChrome.ink
         )
         Text(
             text = "Route: ${routeContext.deviceName} · Active curve: ${effectiveDeviceType.displayName}",
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-            color = Color(0xFF9E9EA7)
+            color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary)
         )
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -1085,7 +1089,7 @@ private fun EqOutputEarbudsCard(
 
         HorizontalDivider(
             modifier = Modifier.padding(vertical = 10.dp),
-            color = Color.White.copy(alpha = 0.08f)
+            color = ObsidianChrome.ink.copy(alpha = 0.08f)
         )
 
         EqToggleHeader(
@@ -1108,7 +1112,7 @@ private fun EqOutputEarbudsCard(
 
         HorizontalDivider(
             modifier = Modifier.padding(vertical = 10.dp),
-            color = Color.White.copy(alpha = 0.08f)
+            color = ObsidianChrome.ink.copy(alpha = 0.08f)
         )
 
         EqToggleHeader(
@@ -1135,7 +1139,7 @@ private fun DeviceProfileChip(
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Color.White else Color(0xFF22242B))
+            .background(if (selected) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF22242B), MaterialTheme.obsidian.bgSurfaceElevated))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
@@ -1144,7 +1148,7 @@ private fun DeviceProfileChip(
             text = label,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.Black else Color.White,
+            color = if (selected) ObsidianChrome.onPrimaryButton else ObsidianChrome.ink,
             maxLines = 1
         )
     }
@@ -1210,12 +1214,12 @@ private fun EqAdvancedSettingsButton(
                 Text(
                     text = "Advanced Settings",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-                    color = Color.White
+                    color = ObsidianChrome.ink
                 )
                 Text(
                     text = "Earbuds profile, Crossfeed, SBC, Hi-Res, Exciter, Loudness & PEQ",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    color = Color(0xFF9E9EA7),
+                    color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1223,7 +1227,7 @@ private fun EqAdvancedSettingsButton(
             Icon(
                 imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                 contentDescription = if (expanded) "Collapse Advanced Settings" else "Expand Advanced Settings",
-                tint = Color.White
+                tint = ObsidianChrome.ink
             )
         }
     }
@@ -1264,8 +1268,8 @@ private fun EqLoudnessContourCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Reference Level", style = MaterialTheme.typography.bodySmall, color = Color(0xFFD1D5DB))
-                        Text("${referencePhon.roundToInt()} phon", style = MaterialTheme.typography.bodySmall, color = Color.White)
+                        Text("Reference Level", style = MaterialTheme.typography.bodySmall, color = ObsidianChrome.neutral(Color(0xFFD1D5DB), MaterialTheme.obsidian.textSecondary))
+                        Text("${referencePhon.roundToInt()} phon", style = MaterialTheme.typography.bodySmall, color = ObsidianChrome.ink)
                     }
                     Slider(
                         value = referencePhon,
@@ -1317,12 +1321,12 @@ private fun EqParametricEqCard(
                     Text(
                         text = "Band ${selectedIndex + 1} (${activeBand.frequency.roundToInt()} Hz)",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White
+                        color = ObsidianChrome.ink
                     )
                     Text(
                         text = "Reset PEQ",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF9E9EA7),
+                        color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary),
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(enabled = masterEnabled && enabled, onClick = onResetAll)
@@ -1342,7 +1346,7 @@ private fun EqParametricEqCard(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) Color.White else Color(0xFF22242B))
+                                .background(if (isSel) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF22242B), MaterialTheme.obsidian.bgSurfaceElevated))
                                 .clickable(enabled = masterEnabled && enabled) { selectedIndex = b.index }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1360,7 +1364,7 @@ private fun EqParametricEqCard(
                                 text = "${b.index + 1}",
                                 fontSize = 12.sp,
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSel) Color.Black else Color.White
+                                color = if (isSel) ObsidianChrome.onPrimaryButton else ObsidianChrome.ink
                             )
                         }
                     }
@@ -1397,7 +1401,7 @@ private fun EqParametricEqCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) Color.White else Color(0xFF22242B))
+                                .background(if (isSel) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF22242B), MaterialTheme.obsidian.bgSurfaceElevated))
                                 .clickable(enabled = masterEnabled && enabled) {
                                     onUpdateBand(
                                         selectedIndex,
@@ -1416,7 +1420,7 @@ private fun EqParametricEqCard(
                                 text = fType.name,
                                 fontSize = 11.5.sp,
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSel) Color.Black else Color.White
+                                color = if (isSel) ObsidianChrome.onPrimaryButton else ObsidianChrome.ink
                             )
                         }
                     }
@@ -1432,13 +1436,13 @@ private fun EqParametricEqCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Center Frequency", style = MaterialTheme.typography.bodySmall, color = Color(0xFFD1D5DB))
+                        Text("Center Frequency", style = MaterialTheme.typography.bodySmall, color = ObsidianChrome.neutral(Color(0xFFD1D5DB), MaterialTheme.obsidian.textSecondary))
                         val freqText = if (activeBand.frequency >= 1000f) {
                             "${"%.2f".format(activeBand.frequency / 1000f)} kHz"
                         } else {
                             "${activeBand.frequency.roundToInt()} Hz"
                         }
-                        Text(freqText, style = MaterialTheme.typography.bodySmall, color = Color.White)
+                        Text(freqText, style = MaterialTheme.typography.bodySmall, color = ObsidianChrome.ink)
                     }
                     Slider(
                         value = freqFrac,
@@ -1490,8 +1494,8 @@ private fun EqParametricEqCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Bandwidth (Q)", style = MaterialTheme.typography.bodySmall, color = Color(0xFFD1D5DB))
-                        Text("${"%.2f".format(activeBand.q)}", style = MaterialTheme.typography.bodySmall, color = Color.White)
+                        Text("Bandwidth (Q)", style = MaterialTheme.typography.bodySmall, color = ObsidianChrome.neutral(Color(0xFFD1D5DB), MaterialTheme.obsidian.textSecondary))
+                        Text("${"%.2f".format(activeBand.q)}", style = MaterialTheme.typography.bodySmall, color = ObsidianChrome.ink)
                     }
                     Slider(
                         value = activeBand.q,
@@ -1534,7 +1538,7 @@ private fun EqGainHeadroomCard(
             Text(
                 text = "Gain & Headroom",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-                color = Color.White
+                color = ObsidianChrome.ink
             )
             DspDbSliderRow("Pre-Gain", preGainDb, masterEnabled, onPreGainChange)
             DspDbSliderRow("Post-Gain", postGainDb, masterEnabled, onPostGainChange)
@@ -1553,12 +1557,12 @@ private fun EqBackupRestoreCard(
         Text(
             text = "Backup & Restore",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 15.sp),
-            color = Color.White
+            color = ObsidianChrome.ink
         )
         Text(
             text = "Save and import your complete equalizer & device profile configuration",
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-            color = Color(0xFF9E9EA7)
+            color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary)
         )
         Spacer(modifier = Modifier.height(14.dp))
         Row(
@@ -1569,7 +1573,7 @@ private fun EqBackupRestoreCard(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.1f))
+                    .background(ObsidianChrome.ink.copy(alpha = 0.1f))
                     .clickable {
                         val json = dspManager.exportBackupJson()
                         clipboardManager.setText(AnnotatedString(json))
@@ -1582,15 +1586,15 @@ private fun EqBackupRestoreCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text("Export (Copy)", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = ObsidianChrome.ink, modifier = Modifier.size(16.dp))
+                    Text("Export (Copy)", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ObsidianChrome.ink)
                 }
             }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.1f))
+                    .background(ObsidianChrome.ink.copy(alpha = 0.1f))
                     .clickable {
                         val clipText = clipboardManager.getText()?.text
                         if (!clipText.isNullOrBlank() && clipText.contains("sessionState")) {
@@ -1611,8 +1615,8 @@ private fun EqBackupRestoreCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Rounded.FileDownload, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text("Import JSON", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Icon(Icons.Rounded.FileDownload, contentDescription = null, tint = ObsidianChrome.ink, modifier = Modifier.size(16.dp))
+                    Text("Import JSON", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = ObsidianChrome.ink)
                 }
             }
         }
@@ -1644,8 +1648,8 @@ private fun EqResetConfirmDialog(
                     .fillMaxWidth(0.84f)
                     .widthIn(max = 300.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color.Black)
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                    .background(ObsidianChrome.background)
+                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1656,13 +1660,13 @@ private fun EqResetConfirmDialog(
             ) {
                 Text(
                     text = "Reset Equalizer?",
-                    color = Color.White,
+                    color = ObsidianChrome.ink,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Normal
                 )
                 Text(
                     text = "Reset all bands, presets, and audio effects to default?",
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = ObsidianChrome.ink.copy(alpha = 0.85f),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Normal,
                     lineHeight = 18.sp
@@ -1674,13 +1678,14 @@ private fun EqResetConfirmDialog(
                 ) {
                     EqLiquidGlassPillButton(
                         text = "Cancel",
-                        fillColor = Color.White.copy(alpha = 0.08f),
+                        fillColor = ObsidianChrome.ink.copy(alpha = 0.08f),
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f)
                     )
                     EqLiquidGlassPillButton(
                         text = "Sure",
-                        fillColor = Color(0xFFDC2626).copy(alpha = 0.90f),
+                        fillColor = ObsidianChrome.neutral(Color(0xFFDC2626).copy(alpha = 0.90f), Color(0xFFAD2229)),
+                        inkColor = Color.White,
                         onClick = onConfirm,
                         modifier = Modifier.weight(1f)
                     )
@@ -1696,12 +1701,13 @@ private fun EqLiquidGlassPillButton(
     fillColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    inkColor: Color = ObsidianChrome.ink,
 ) {
-    val glassStroke = remember {
+    val glassStroke = remember(inkColor) {
         Brush.verticalGradient(
             listOf(
-                Color.White.copy(alpha = 0.42f),
-                Color.White.copy(alpha = 0.14f),
+                inkColor.copy(alpha = 0.42f),
+                inkColor.copy(alpha = 0.14f),
             )
         )
     }
@@ -1717,7 +1723,7 @@ private fun EqLiquidGlassPillButton(
     ) {
         Text(
             text = text,
-            color = Color.White,
+            color = inkColor,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.Normal,
             maxLines = 1,
@@ -1803,8 +1809,8 @@ private fun EqDarkInputDialog(
                     .fillMaxWidth(0.88f)
                     .widthIn(max = 420.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF14161D))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                    .background(ObsidianChrome.neutral(Color(0xFF14161D), MaterialTheme.obsidian.bgSurface))
+                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -1813,18 +1819,18 @@ private fun EqDarkInputDialog(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(text = title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(text = title, color = ObsidianChrome.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
                     value = value,
                     onValueChange = onValueChange,
-                    placeholder = { Text(placeholder, color = Color.Gray) },
+                    placeholder = { Text(placeholder, color = ObsidianChrome.muted) },
                     singleLine = singleLine,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color.White.copy(alpha = 0.55f),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-                        cursorColor = Color.White,
+                        focusedTextColor = ObsidianChrome.ink,
+                        unfocusedTextColor = ObsidianChrome.ink,
+                        focusedBorderColor = ObsidianChrome.ink.copy(alpha = 0.55f),
+                        unfocusedBorderColor = ObsidianChrome.ink.copy(alpha = 0.2f),
+                        cursorColor = ObsidianChrome.ink,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1838,11 +1844,11 @@ private fun EqDarkInputDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Cancel", color = Color(0xFF9CA3AF))
+                        Text("Cancel", color = ObsidianChrome.neutral(Color(0xFF9CA3AF), MaterialTheme.obsidian.textSecondary))
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     TextButton(onClick = onConfirm) {
-                        Text(confirmLabel, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text(confirmLabel, color = ObsidianChrome.ink, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1872,20 +1878,20 @@ private fun InteractiveCurve(
 
         // 0 dB center line + +/-6 dB guides
         drawLine(
-            color = Color.White.copy(alpha = 0.15f),
+            color = ObsidianChrome.ink.copy(alpha = 0.15f),
             start = Offset(0f, midY),
             end = Offset(w, midY),
             strokeWidth = 1.dp.toPx()
         )
         val guide6 = 6f * scaleY
         drawLine(
-            color = Color.White.copy(alpha = 0.06f),
+            color = ObsidianChrome.ink.copy(alpha = 0.06f),
             start = Offset(0f, midY - guide6),
             end = Offset(w, midY - guide6),
             strokeWidth = 0.5.dp.toPx()
         )
         drawLine(
-            color = Color.White.copy(alpha = 0.06f),
+            color = ObsidianChrome.ink.copy(alpha = 0.06f),
             start = Offset(0f, midY + guide6),
             end = Offset(w, midY + guide6),
             strokeWidth = 0.5.dp.toPx()
@@ -1901,7 +1907,7 @@ private fun InteractiveCurve(
         }
         drawPath(
             path = netPath,
-            color = Color.White.copy(alpha = if (enabled) 0.28f else 0.12f),
+            color = ObsidianChrome.ink.copy(alpha = if (enabled) 0.28f else 0.12f),
             style = Stroke(width = 1.5.dp.toPx(), pathEffect = dashedStroke)
         )
 
@@ -1947,7 +1953,7 @@ private fun InteractiveCurve(
             val x = (i.toFloat() / (EqBands.count - 1).toFloat()) * w
             val y = midY - gain * scaleY
             drawCircle(
-                color = Color.White,
+                color = ObsidianChrome.ink,
                 radius = 3.dp.toPx(),
                 center = Offset(x, y)
             )
@@ -1957,8 +1963,8 @@ private fun InteractiveCurve(
 
 @Composable
 private fun sliderColors() = SliderDefaults.colors(
-    thumbColor = Color.White,
-    activeTrackColor = Color.White,
+    thumbColor = ObsidianChrome.ink,
+    activeTrackColor = ObsidianChrome.ink,
     inactiveTrackColor = Color(0xFF2E313D),
     disabledThumbColor = Color(0xFF4B5563),
     disabledActiveTrackColor = Color(0xFF4B5563),
@@ -1977,8 +1983,8 @@ private fun DspSliderRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(text = label, style = MaterialTheme.typography.bodySmall, color = if (enabled) Color(0xFFD1D5DB) else Color(0xFF6B7280))
-            Text(text = "${(value * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = if (enabled) Color.White else Color(0xFF6B7280))
+            Text(text = label, style = MaterialTheme.typography.bodySmall, color = ObsidianChrome.neutral(if (enabled) Color(0xFFD1D5DB) else Color(0xFF6B7280), MaterialTheme.obsidian.textSecondary))
+            Text(text = "${(value * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = if (enabled) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF6B7280), MaterialTheme.obsidian.textSecondary))
         }
         Slider(
             value = value,
@@ -2002,11 +2008,11 @@ private fun DspDbSliderRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(text = label, style = MaterialTheme.typography.bodySmall, color = if (enabled) Color(0xFFD1D5DB) else Color(0xFF6B7280))
+            Text(text = label, style = MaterialTheme.typography.bodySmall, color = ObsidianChrome.neutral(if (enabled) Color(0xFFD1D5DB) else Color(0xFF6B7280), MaterialTheme.obsidian.textSecondary))
             Text(
                 text = if (valueDb >= 0f) "+${"%.1f".format(valueDb)} dB" else "${"%.1f".format(valueDb)} dB",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (enabled) Color.White else Color(0xFF6B7280)
+                color = if (enabled) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF6B7280), MaterialTheme.obsidian.textSecondary)
             )
         }
         Slider(

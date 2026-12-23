@@ -65,7 +65,7 @@ fun FastScrollBar(
 ) {
     if (itemCount <= 0) return
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
+    val performHaptic = rememberObsidianHaptics()
     val density = LocalDensity.current
 
     var trackHeightPx by remember { mutableFloatStateOf(1f) }
@@ -103,7 +103,7 @@ fun FastScrollBar(
         scope.launch { listState.scrollToItem(index = targetIndex) }
         if (targetIndex != lastBucket) {
             lastBucket = targetIndex
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            performHaptic(HapticProfile.TICK)
         }
     }
 

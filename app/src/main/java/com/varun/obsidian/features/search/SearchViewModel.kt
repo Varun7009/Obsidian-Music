@@ -79,6 +79,7 @@ class SearchViewModel @Inject constructor(
     }
 
     private val requests = SearchRequests()
+    private val rankedSongSearch = RankedSongSearch(musicService, requests)
     private val catalogKey: String
         get() = userPreferencesManager.region + "/" + java.util.Locale.getDefault().toLanguageTag() +
             "/" + System.identityHashCode(accountManager.accountState.value)
@@ -380,7 +381,7 @@ class SearchViewModel @Inject constructor(
             val intent = SearchRanking.analyzeQuery(trimmed)
             val unavailable: Boolean
             try {
-                val suggestionsDeferred = if (filter == SearchFilter.ALL || filter == SearchFilter.SONGS) {
+                val suggestionsDeferred = if (filter == SearchFilter.ALL) {
                     async {
                         runCatching { requests.run { musicService.getSearchSuggestions(trimmed) } }
                             .getOrElse { if (it is CancellationException) throw it else null }
@@ -510,25 +511,18 @@ class SearchViewModel @Inject constructor(
                     _searchResultsList.value = fullAllResults
                     continuationToken = unfiltered?.continuationToken
                     cacheCurrentResults(cacheKey)
+                } else if (filter == SearchFilter.SONGS) {
+                    val songs = rankedSongSearch.searchSongs(trimmed)
+                    ensureActive()
+                    unavailable = songs.unavailable
+                    _searchResultsList.value = songs.results
+                    continuationToken = songs.continuationToken
+                    cacheCurrentResults(cacheKey)
                 } else {
                     val response = requests.run { musicService.searchYouTubeMusic(trimmed, null, filter.params) }
                     unavailable = response.unavailable
                     val baseSanitized = response.results.map(::sanitizeSearchResult)
                     val finalResults = when (filter) {
-                        SearchFilter.SONGS -> {
-                            val suggestions = suggestionsDeferred?.await()
-                            val suggestionEntities = suggestions?.entities.orEmpty().map(::sanitizeSearchResult)
-                            val topSuggestionQuery = suggestions?.queries.orEmpty()
-                                .firstOrNull { !it.equals(trimmed, ignoreCase = true) }
-                            buildRankedSongs(
-                                rawQuery = trimmed,
-                                intent = intent,
-                                baseSongs = baseSanitized,
-                                suggestionEntities = suggestionEntities,
-                                topSuggestionQuery = topSuggestionQuery,
-                                knownPlaylists = emptyList()
-                            )
-                        }
                         SearchFilter.VIDEOS -> SearchRanking.rankResults(baseSanitized, trimmed)
                         else -> baseSanitized
                     }
@@ -555,10 +549,6 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Builds the unified ranked song list used identically by both "All -> Songs" and the dedicated "Songs" tab,
-     * seeding with YT Music's live search suggestion entities/queries before merging filtered results.
-     */
     private suspend fun buildRankedSongs(
         rawQuery: String,
         intent: SearchRanking.QueryIntent,
@@ -566,100 +556,16 @@ class SearchViewModel @Inject constructor(
         suggestionEntities: List<SearchResult>,
         topSuggestionQuery: String?,
         knownPlaylists: List<SearchResult>
-    ): List<SearchResult> {
-        val suggestionPlayables = suggestionEntities.filter { it.type == "song" || it.type == "video" }
-        val suggestionCollections = suggestionEntities.filter {
-            (it.type == "playlist" || it.type == "album") &&
-                (it.videoId.startsWith("VL") || it.videoId.startsWith("PL") ||
-                    it.videoId.startsWith("MPRE") || it.videoId.startsWith("OLAK"))
-        }
-        val seedSongs = (suggestionPlayables + baseSongs).map(::sanitizeSearchResult).filter { it.type == "song" || it.type == "video" }
-        val supplement = if (!SearchRanking.hasStrongMatches(seedSongs, rawQuery) ||
-            intent.wantsEditorialOrSoundtrack ||
-            intent.preferLatest ||
-            suggestionPlayables.isNotEmpty() && seedSongs.distinctBy { it.videoId }.size < 10
-        ) {
-            fetchBroadSongSupplement(
-                rawQuery = rawQuery,
-                intent = intent,
-                knownPlaylists = (suggestionCollections + knownPlaylists).distinctBy { it.videoId },
-                topSuggestionQuery = topSuggestionQuery
-            ).map(::sanitizeSearchResult)
-        } else {
-            emptyList()
-        }
-        val suggestedIds = suggestionPlayables.mapTo(HashSet()) { it.videoId }
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            SearchRanking.rankResults(seedSongs + supplement.filter { it.type == "song" || it.type == "video" }, rawQuery, suggestedIds)
-        }
-    }
+    ): List<SearchResult> = rankedSongSearch.buildRankedSongs(
+        rawQuery = rawQuery,
+        intent = intent,
+        baseSongs = baseSongs,
+        suggestionEntities = suggestionEntities,
+        topSuggestionQuery = topSuggestionQuery,
+        knownPlaylists = knownPlaylists,
+    )
 
-    /**
-     * Supplements thin SONGS results for broad, latest, artist, movie, or soundtrack queries
-     * via stripped core queries, YT Music's top autocomplete query, videos, and top playlists/albums.
-     */
-    private suspend fun fetchBroadSongSupplement(
-        rawQuery: String,
-        intent: SearchRanking.QueryIntent,
-        knownPlaylists: List<SearchResult>,
-        topSuggestionQuery: String? = null
-    ): List<SearchResult> = coroutineScope {
-        val coreQuery = intent.coreQuery
-        val coreSongsDeferred: Deferred<List<SearchResult>>? = if (coreQuery.isNotBlank() && !coreQuery.equals(rawQuery, ignoreCase = true)) {
-            async {
-                runCatching { requests.run { musicService.searchYouTubeMusic(coreQuery, null, SearchFilter.SONGS.params).results } }
-                    .getOrElse { if (it is CancellationException) throw it else emptyList() }
-            }
-        } else {
-            null
-        }
-        val suggestionQueryDeferred: Deferred<List<SearchResult>>? = if (!topSuggestionQuery.isNullOrBlank() &&
-            !topSuggestionQuery.equals(rawQuery, ignoreCase = true) &&
-            !topSuggestionQuery.equals(coreQuery, ignoreCase = true)
-        ) {
-            async {
-                runCatching { requests.run { musicService.searchYouTubeMusic(topSuggestionQuery, null, SearchFilter.SONGS.params).results } }
-                    .getOrElse { if (it is CancellationException) throw it else emptyList() }
-            }
-        } else {
-            null
-        }
-        val videosDeferred = async {
-            runCatching { requests.run { musicService.searchYouTubeMusic(rawQuery, null, SearchFilter.VIDEOS.params).results } }
-                .getOrElse { if (it is CancellationException) throw it else emptyList() }
-        }
-        val playlistTracksDeferred: Deferred<List<SearchResult>>? = if (intent.wantsEditorialOrSoundtrack || intent.preferLatest) {
-            async {
-                val collections = knownPlaylists.ifEmpty {
-                    runCatching { requests.run { musicService.searchYouTubeMusic(rawQuery, null, SearchFilter.PLAYLISTS.params).results } }
-                        .getOrElse { if (it is CancellationException) throw it else emptyList() }
-                }
-                collections
-                    .filter {
-                        it.videoId.startsWith("VL") || it.videoId.startsWith("PL") ||
-                            it.videoId.startsWith("MPRE") || it.videoId.startsWith("OLAK")
-                    }
-                    .take(2)
-                    .map { collection ->
-                        async {
-                            runCatching { kotlinx.coroutines.withTimeoutOrNull(3500L) { requests.run { musicService.getFolder(collection.videoId)?.tracks?.take(40) } }.orEmpty() }
-                                .getOrElse { if (it is CancellationException) throw it else emptyList() }
-                        }
-                    }
-                    .awaitAll()
-                    .flatten()
-                    .filter { it.videoId.isNotBlank() && it.type in setOf("song", "video") }
-            }
-        } else {
-            null
-        }
-
-        val coreSongs = coreSongsDeferred?.await().orEmpty()
-        val suggestionQuerySongs = suggestionQueryDeferred?.await().orEmpty()
-        val videos = videosDeferred.await()
-        val playlistTracks = playlistTracksDeferred?.await().orEmpty()
-        suggestionQuerySongs + coreSongs + playlistTracks + videos
-    }
+    private fun sanitizeSearchResult(item: SearchResult): SearchResult = sanitizeSearchResultItem(item)
 
     /**
      * Tapping a search filter pill switches the active category and queries the corresponding filter.
@@ -704,24 +610,7 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    private fun sanitizeSearchResult(item: SearchResult): SearchResult {
-        val sanitizedType = catalogType(item.videoId, item.type)
-
-        val (cleanArtist, parsedViews) = TrackNormalizer.parseSubtitleArtistAndViews(item.uploader)
-        val finalUploader = when {
-            cleanArtist.isNotBlank() && !TrackNormalizer.isMetadataNoiseToken(cleanArtist) -> cleanArtist
-            !TrackNormalizer.isMetadataNoiseToken(item.uploader) -> item.uploader
-            else -> ""
-        }
-        val finalViews = if (item.views > 0L) item.views else parsedViews
-
-        return item.copy(
-            type = sanitizedType,
-            uploader = finalUploader,
-            views = finalViews,
-            subtitle = null
-        )
-    }
+    // Load more search results handled above; sanitize delegates to shared RankedSongSearch.kt.
 
     /**
      * Compatibility wrapper for performSearch

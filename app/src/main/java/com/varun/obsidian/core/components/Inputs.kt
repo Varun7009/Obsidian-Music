@@ -80,6 +80,7 @@ fun ObsidianSearchBar(
             .height(56.dp)
             .clip(CircleShape)
             .background(backgroundColor)
+            .lightChromeOutline(CircleShape, emphasized = isFocused)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -183,8 +184,9 @@ fun ObsidianSearchBar(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .clickable { onVoiceSearchClick() },
+                        .background(com.varun.obsidian.theme.ObsidianChrome.neutral(MaterialTheme.colorScheme.primary, com.varun.obsidian.theme.ObsidianChrome.lightRaised))
+                        .lightChromeOutline(CircleShape)
+                        .tapHapticClickable { onVoiceSearchClick() },
                     contentAlignment = Alignment.Center
                 ) {
                     if (voiceSearchState is VoiceSearchState.Listening) {
@@ -208,14 +210,14 @@ fun ObsidianSearchBar(
                                 .fillMaxSize()
                                 .scale(rippleScale)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.onPrimary.copy(alpha = rippleAlpha.coerceIn(0f, 1f)))
+                                .background(com.varun.obsidian.theme.ObsidianChrome.neutral(MaterialTheme.colorScheme.onPrimary, com.varun.obsidian.theme.ObsidianChrome.lightInk).copy(alpha = rippleAlpha.coerceIn(0f, 1f)))
                         )
                     }
 
                     Icon(
                         imageVector = Icons.Rounded.Mic,
                         contentDescription = "Voice Search",
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = com.varun.obsidian.theme.ObsidianChrome.neutral(MaterialTheme.colorScheme.onPrimary, com.varun.obsidian.theme.ObsidianChrome.lightInk),
                         modifier = Modifier.size(22.dp)
                     )
                 }

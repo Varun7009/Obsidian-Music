@@ -165,6 +165,10 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
         ObsidianApplicationHolder.attach(this)
 
         ObsidianLog.init(this)
+        com.varun.obsidian.core.network.AndroidNetworkKey.install(this) { _, _ ->
+            com.varun.obsidian.core.network.ObsidianDns.clearCache()
+            com.varun.obsidian.core.sources.YouTubeInnertubeResolver.onNetworkChanged()
+        }
         val inCrashLoopSafeMode = com.varun.obsidian.core.utils.ObsidianCrashHandler.isInRecentCrashLoop(this)
         com.varun.obsidian.core.data.canvas.SpotifyToken.init(this)
         com.varun.obsidian.core.sources.YouTubeInnertubeResolver.sessionProvider = {
@@ -185,6 +189,10 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
             com.varun.obsidian.core.sources.ObsidianPoTokenBridge.init(
                 this,
                 regionProvider = { userPreferencesManager.region },
+            )
+            com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.init(
+                this,
+                userPreferencesManager,
             )
         }
         if (!inCrashLoopSafeMode) {

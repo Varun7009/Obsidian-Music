@@ -805,7 +805,7 @@ class DownloadManager @Inject constructor(
                                             return@use
                                         }
                                         if (!response.isSuccessful || response.body == null) {
-                                            rejected = response.code == 403 || response.code == 410
+                                            rejected = isRefusalStatus(response.code)
                                             stopRetry = response.header("Retry-After") != null ||
                                                 (response.code in 400..499 && !rejected)
                                             throw java.io.IOException("Unsuccessful response: ${response.code}")
@@ -939,6 +939,15 @@ class DownloadManager @Inject constructor(
                         throw java.io.IOException("Stream URL was rejected (HTTP 403) after re-extracting. Retry later.")
                     }
                     check(downloadSuccess && stagedRawFile?.let(::hasAudioHeader) == true) { "Missing or invalid audio data" }
+                    // Trust the actual opening bytes over the source's claimed codec/URL extension
+                    // so mislabeled files (e.g. AAC/MP3/WebM labeled as FLAC) are stored accurately.
+                    stagedRawFile?.let { raw ->
+                        val sniffed = sniffContainerFromFile(raw, statedCodec = transfer.format.codec)
+                        if (sniffed is SniffResult.Audio) {
+                            resolvedExtension = sniffed.extension
+                            resolvedMimeType = sniffed.mimeType
+                        }
+                    }
                     downloadRepository.updateProgress(videoId, 0.96f, DownloadState.DOWNLOADING.name)
                 }
 
@@ -973,7 +982,7 @@ class DownloadManager @Inject constructor(
                     artwork = enrichment.artwork?.embedded,
                     outputFile = taggedCandidate,
                 )
-                val tagged = embedResult.success && hasAudioHeader(taggedCandidate)
+                val tagged = embedResult.success && hasAudioHeader(taggedCandidate) && isPlayableAudioFile(taggedCandidate)
                 val finalExtension = if (tagged) embedResult.resolvedExtension else resolvedExtension
                 val finalMimeType = if (tagged) embedResult.resolvedMimeType else resolvedMimeType
                 val fileToPublish = if (tagged) {
@@ -1068,19 +1077,92 @@ class DownloadManager @Inject constructor(
 
         internal fun isVerifiedCopy(expected: Long, actual: Long?): Boolean = expected > 0 && expected == actual
 
-        // MIME alone cannot distinguish a binary CDN error page from a media response.
-        internal fun hasAudioHeader(file: File): Boolean {
-            if (file.length() < 16L) return false
-            val header = ByteArray(12)
-            java.io.DataInputStream(file.inputStream()).use { it.readFully(header) }
-            val prefix = String(header, Charsets.ISO_8859_1)
-            val sync = ((header[0].toInt() and 255) shl 8) or (header[1].toInt() and 255)
-            return prefix.startsWith("ID3") || prefix.startsWith("fLaC") || prefix.startsWith("OggS") ||
-                prefix.startsWith("RIFF") && prefix.endsWith("WAVE") ||
-                prefix.startsWith("FORM") && (prefix.endsWith("AIFF") || prefix.endsWith("AIFC")) ||
-                prefix.substring(4, 8) in setOf("ftyp", "free", "mdat", "moov", "wide") ||
-                sync >= 0xffe0 || sync in setOf(0x0b77, 0xac40, 0xac41, 0x1a45)
+        internal sealed interface SniffResult {
+            data class Audio(val extension: String, val mimeType: String) : SniffResult
+            object Manifest : SniffResult
         }
+
+        private const val SNIFF_BYTES = 512
+
+        internal fun sniffContainer(head: ByteArray, contentType: String = "", statedCodec: String? = null): SniffResult? {
+            if (head.isEmpty()) return null
+            val type = contentType.lowercase(java.util.Locale.ROOT)
+            val text = String(head, Charsets.ISO_8859_1).removePrefix("ï»¿").trimStart()
+            if ("mpegurl" in type || text.startsWith("#EXTM3U")) return SniffResult.Manifest
+            if ("dash+xml" in type || "<MPD" in text) return SniffResult.Manifest
+
+            fun at(offset: Int, ascii: String): Boolean =
+                head.size >= offset + ascii.length &&
+                    ascii.indices.all { head[offset + it] == ascii[it].code.toByte() }
+
+            return when {
+                at(0, "fLaC") -> SniffResult.Audio("flac", "audio/flac")
+                at(0, "RIFF") && at(8, "WAVE") -> SniffResult.Audio("wav", "audio/wav")
+                at(0, "FORM") && (at(8, "AIFF") || at(8, "AIFC")) -> SniffResult.Audio("aiff", "audio/aiff")
+                at(4, "ftyp") || at(4, "free") || at(4, "mdat") || at(4, "moov") || at(4, "wide") ->
+                    SniffResult.Audio("m4a", "audio/mp4")
+                at(0, "OggS") -> {
+                    val lower = statedCodec.orEmpty().lowercase(java.util.Locale.ROOT)
+                    if (lower.contains("opus")) SniffResult.Audio("opus", "audio/opus")
+                    else SniffResult.Audio("ogg", "audio/ogg")
+                }
+                head.size >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
+                    head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() ->
+                    SniffResult.Audio("webm", "audio/webm")
+                at(0, "ID3") -> {
+                    if (statedCodec.equals("aac", ignoreCase = true)) SniffResult.Audio("aac", "audio/aac")
+                    else SniffResult.Audio("mp3", "audio/mpeg")
+                }
+                head.size >= 2 && head[0] == 0x0B.toByte() && head[1] == 0x77.toByte() ->
+                    SniffResult.Audio("ac3", "audio/ac3")
+                head.size >= 2 && head[0] == 0xAC.toByte() && (head[1] == 0x40.toByte() || head[1] == 0x41.toByte()) ->
+                    SniffResult.Audio("ac4", "audio/ac4")
+                head.size >= 2 && head[0] == 0xFF.toByte() -> {
+                    val second = head[1].toInt() and 0xFF
+                    when {
+                        // ADTS: 12 sync bits with layer bits strictly 00.
+                        second and 0xF6 == 0xF0 -> SniffResult.Audio("aac", "audio/aac")
+                        // MPEG audio (MP1/MP2/MP3): 11 sync bits with non-reserved layer bits.
+                        second and 0xE0 == 0xE0 && second and 0x06 != 0 -> SniffResult.Audio("mp3", "audio/mpeg")
+                        else -> null
+                    }
+                }
+                else -> null
+            }
+        }
+
+        internal fun sniffContainerFromFile(file: File, contentType: String = "", statedCodec: String? = null): SniffResult? {
+            if (file.length() < 16L) return null
+            val head = ByteArray(minOf(file.length(), SNIFF_BYTES.toLong()).toInt())
+            return runCatching {
+                java.io.DataInputStream(file.inputStream()).use { it.readFully(head) }
+                sniffContainer(head, contentType, statedCodec)
+            }.getOrNull()
+        }
+
+        // MIME alone cannot distinguish a binary CDN error page or disguised manifest from audio.
+        internal fun hasAudioHeader(file: File): Boolean =
+            sniffContainerFromFile(file) is SniffResult.Audio
+
+        // Verifies that a tagged/remuxed file can actually be parsed by Android's media extractor
+        // before replacing the healthy untagged staging file.
+        private fun isPlayableAudioFile(file: File): Boolean {
+            if (!file.exists() || file.length() <= 0L) return false
+            val retriever = android.media.MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(file.absolutePath)
+                val hasAudio = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                val durationMs = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                hasAudio.equals("yes", ignoreCase = true) || (durationMs != null && durationMs > 0L)
+            } catch (e: Exception) {
+                ObsidianLog.w("DownloadManager", "Tagged file failed playability check; keeping untagged stream: ${ObsidianLog.describe(e)}")
+                false
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
+        internal fun isRefusalStatus(code: Int): Boolean = code == 403 || code == 404 || code == 410
 
         internal fun isAudioResponse(type: String): Boolean {
             val mime = type.substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
@@ -1105,7 +1187,8 @@ class DownloadManager @Inject constructor(
             offset: Long,
             responseCode: Int,
             alreadyTriedDirect: Boolean,
-        ): Boolean = useRange && offset == 0L && !alreadyTriedDirect && (responseCode == 416 || responseCode == 403)
+        ): Boolean = useRange && offset == 0L && !alreadyTriedDirect &&
+            responseCode in setOf(400, 403, 416, 501)
 
         internal fun resolveEffectiveUserAgent(streamUrl: String, headers: Map<String, String>): String {
             headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value

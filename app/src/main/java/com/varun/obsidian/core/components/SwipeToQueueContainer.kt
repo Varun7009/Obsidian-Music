@@ -40,7 +40,7 @@ fun SwipeToQueueContainer(
     surfaceColor: Color = Color(0xFF000000),
     content: @Composable () -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = rememberObsidianHaptics()
     val coroutineScope = rememberCoroutineScope()
     val offsetX = remember { Animatable(0f) }
     val density = LocalDensity.current
@@ -91,7 +91,7 @@ fun SwipeToQueueContainer(
                             offsetX.snapTo(newOffset)
                         }
                         if (abs(newOffset) >= thresholdPx && !triggeredHaptic) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            performHaptic(HapticProfile.CONFIRM)
                             triggeredHaptic = true
                         } else if (abs(newOffset) < thresholdPx && triggeredHaptic) {
                             triggeredHaptic = false

@@ -1,5 +1,14 @@
 package com.varun.obsidian.features.category
 
+import com.varun.obsidian.core.components.SkeletonBrush
+import com.varun.obsidian.core.components.skeletonLoadingStatus
+import com.varun.obsidian.features.album.ReleaseDetailBackButton
+import com.varun.obsidian.features.album.ReleaseGeometry
+import com.varun.obsidian.features.album.ReleaseLoadingSkeleton
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.theme.ObsidianLayout
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.theme.ReportLightDetailTint
 import com.varun.obsidian.core.ui.backdropSource
 import com.varun.obsidian.core.components.detailBackGlass
 import com.varun.obsidian.core.components.detailBackGlassSource
@@ -34,6 +43,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -63,7 +73,7 @@ import com.varun.obsidian.core.ui.optimizedHazeEffect
 import com.varun.obsidian.core.utils.ArtworkUtils
 import com.varun.obsidian.core.utils.RobustImmersiveMode
 import com.varun.obsidian.core.utils.landscapeSafeHorizontalPadding
-import com.varun.obsidian.features.album.AlbumArtworkPalette
+import com.varun.obsidian.features.album.albumArtworkPalette
 import com.varun.obsidian.features.album.ReleaseHeader
 import com.varun.obsidian.features.album.PageBackground
 import com.varun.obsidian.features.album.DetailSearchField
@@ -107,7 +117,7 @@ fun CategoryScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = Color(0xFF000000)
+        containerColor = ObsidianChrome.background
     ) { paddingValues ->
         Box(
             modifier = Modifier
@@ -116,8 +126,13 @@ fun CategoryScreen(
         ) {
             when (val state = uiState) {
                 is CategoryUiState.Loading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    if (browseId.isNullOrBlank()) {
+                        ReleaseLoadingSkeleton(
+                            categoryHazeState, albumArtworkPalette(Color(0xFF121212)),
+                            withCredit = false, withSaveAction = false, onBack = onBackClick,
+                        )
+                    } else {
+                        CategoryShelvesLoading(categoryName, categoryHazeState, onBackClick)
                     }
                 }
                 is CategoryUiState.Error -> {
@@ -134,7 +149,7 @@ fun CategoryScreen(
                                 .align(Alignment.Start)
                                 .detailBackGlass()
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ObsidianChrome.detailInk)
                         }
                         Spacer(modifier = Modifier.weight(1f))
                         Text(text = state.message, color = Color.Gray, style = MaterialTheme.typography.bodyLarge)
@@ -322,16 +337,8 @@ private fun StandardCategoryContent(
     onArtistClick: ((String) -> Unit)? = null
 ) {
     var dominantColor by remember { mutableStateOf(Color(0xFF121212)) }
-    val palette = remember(dominantColor) {
-        AlbumArtworkPalette(
-            wash = dominantColor,
-            onBackground = Color.White,
-            onBackgroundVariant = Color.White.copy(alpha = 0.70f),
-            accent = Color.White,
-            divider = Color.White.copy(alpha = 0.10f),
-            elevated = Color.White.copy(alpha = 0.08f)
-        )
-    }
+    val palette = albumArtworkPalette(dominantColor)
+    ReportLightDetailTint(palette.wash)
     val firstImageUrl = results.firstOrNull { it.thumbnailUrl.isNotEmpty() }?.thumbnailUrl
 
     var searching by remember { mutableStateOf(false) }
@@ -354,7 +361,7 @@ private fun StandardCategoryContent(
             .fillMaxSize()
             .background(palette.wash)
     ) {
-        val artHeight = (maxWidth / SLEEVE_RATIO).coerceAtMost(maxHeight * 0.6f)
+        val artHeight = ReleaseGeometry.heroHeight(maxWidth, maxHeight)
 
         // Dedicated hazeSource container for background + scrolling list (excluding back button)
         Box(
@@ -376,7 +383,7 @@ private fun StandardCategoryContent(
             CompositionLocalProvider(LocalOverscrollFactory provides listOverscroll.factory) {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(bottom = 140.dp),
+                    contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current),
                     modifier = Modifier
                         .fillMaxSize()
                         .landscapeSafeHorizontalPadding()
@@ -462,7 +469,7 @@ private fun StandardCategoryContent(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color.White,
+                    tint = ObsidianChrome.detailInk,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -476,7 +483,7 @@ fun CategoryTrackItem(
     result: SearchResult,
     isLoading: Boolean,
     onClick: () -> Unit,
-    surfaceColor: Color = Color(0xFF000000),
+    surfaceColor: Color = ObsidianChrome.background,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
     trackActionViewModel: TrackActionViewModel = hiltViewModel()
@@ -490,11 +497,11 @@ fun CategoryTrackItem(
                 .fillMaxWidth()
                 .background(Color.Transparent)
                 .clickable(onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = ReleaseGeometry.rowGutter, vertical = ReleaseGeometry.rowVertical),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier.width(28.dp),
+                modifier = Modifier.width(ReleaseGeometry.trackNumber),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (isCurrent) {
@@ -508,12 +515,12 @@ fun CategoryTrackItem(
                     Text(
                         text = "$index",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White.copy(alpha = 0.65f),
+                        color = ObsidianChrome.detailInk.copy(alpha = 0.65f),
                     )
                 }
             }
 
-            Box(modifier = Modifier.size(52.dp)) {
+            Box(modifier = Modifier.size(ReleaseGeometry.trackArt)) {
                 val context = LocalContext.current
                 AsyncImage(
                     model = remember(result.thumbnailUrl) {
@@ -524,13 +531,13 @@ fun CategoryTrackItem(
                     alignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(ReleaseGeometry.trackArtRadius))
                 )
                 if (isLoading) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)),
+                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(ReleaseGeometry.trackArtRadius)),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(
@@ -541,21 +548,21 @@ fun CategoryTrackItem(
                     }
                 }
             }
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(ReleaseGeometry.textGap))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = result.title,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White
+                        color = if (isCurrent) MaterialTheme.colorScheme.primary else ObsidianChrome.detailInk
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(ReleaseGeometry.titleMetadataGap))
                 Text(
                     text = result.uploader,
-                    style = MaterialTheme.typography.bodyMedium.copy(color = Color.White.copy(alpha = 0.70f)),
+                    style = MaterialTheme.typography.bodyMedium.copy(color = ObsidianChrome.detailInk.copy(alpha = 0.70f)),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -566,6 +573,82 @@ fun CategoryTrackItem(
                 trackActionViewModel = trackActionViewModel
             )
         }
+    }
+}
+
+private val CATEGORY_SHELVES_TOP = 64.dp
+private val CATEGORY_SHELF_ART = 150.dp
+private val CATEGORY_SHELF_GAP = 16.dp
+private val CATEGORY_SHELF_RADIUS = 12.dp
+
+@Composable
+private fun CategoryShelfPageTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+        color = ObsidianChrome.detailInk,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+    )
+}
+
+internal fun categoryShelfKey(index: Int, title: String): String = "category_shelf_${index}_$title"
+
+internal fun categoryPlaceholderSlots(widthDp: Float, insetDp: Float, pitchDp: Float): Int {
+    if (!widthDp.isFinite() || !insetDp.isFinite() || !pitchDp.isFinite() || pitchDp <= 0f) return 3
+    return kotlin.math.ceil(((widthDp - insetDp) / pitchDp).toDouble()).toInt().coerceIn(1, 16)
+}
+
+@Composable
+internal fun CategoryShelvesLoading(title: String, hazeState: HazeState, onBack: () -> Unit) {
+    val paint = SkeletonBrush()
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val slots = categoryPlaceholderSlots(maxWidth.value, ObsidianLayout.inset.value,
+            (CATEGORY_SHELF_ART + CATEGORY_SHELF_GAP).value)
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .detailBackGlassSource(hazeState)
+                .landscapeSafeHorizontalPadding()
+                .skeletonLoadingStatus()
+                .padding(top = CATEGORY_SHELVES_TOP, bottom = LocalBottomChromeClearance.current),
+        ) {
+            CategoryShelfPageTitle(title.trim())
+            Column(Modifier.padding(top = 16.dp)) {
+                Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp).height(28.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.size(width = 120.dp, height = 13.dp).background(paint, RoundedCornerShape(5.dp)))
+                }
+                Box(Modifier.fillMaxWidth().clipToBounds()) {
+                    Row(
+                        Modifier.wrapContentWidth(Alignment.Start, unbounded = true)
+                            .padding(horizontal = ObsidianLayout.inset),
+                        horizontalArrangement = Arrangement.spacedBy(CATEGORY_SHELF_GAP),
+                    ) {
+                        repeat(slots) { index ->
+                            Column(Modifier.width(CATEGORY_SHELF_ART)) {
+                                Box(Modifier.size(CATEGORY_SHELF_ART).background(paint, RoundedCornerShape(CATEGORY_SHELF_RADIUS)))
+                                Spacer(Modifier.height(8.dp))
+                                Box(Modifier.height(20.dp), contentAlignment = Alignment.CenterStart) {
+                                    Box(Modifier.fillMaxWidth(if (index % 2 == 0) 0.74f else 0.58f).height(11.dp)
+                                        .background(paint, RoundedCornerShape(5.dp)))
+                                }
+                                Box(Modifier.height(16.dp), contentAlignment = Alignment.CenterStart) {
+                                    Box(Modifier.fillMaxWidth(0.42f).height(8.dp).background(paint, RoundedCornerShape(5.dp)))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Keep this a sibling of the Haze source; recording an ancestor would draw this effect recursively.
+        ReleaseDetailBackButton(
+            onBack, hazeState,
+            Modifier.align(Alignment.TopStart).landscapeSafeHorizontalPadding().padding(start = 16.dp, top = 12.dp).zIndex(30f)
+        )
     }
 }
 
@@ -590,39 +673,30 @@ private fun CategoryShelvesContent(
                     .fillMaxSize()
                     .landscapeSafeHorizontalPadding()
                     .detailBackGlassSource(hazeState),
-                contentPadding = PaddingValues(top = 64.dp, bottom = 160.dp)
+                contentPadding = PaddingValues(top = CATEGORY_SHELVES_TOP, bottom = LocalBottomChromeClearance.current)
             ) {
                 item(key = "category_shelves_title") {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 12.dp)
-                    )
+                    CategoryShelfPageTitle(title)
                 }
 
-                sections.forEach { shelf ->
+                sections.forEachIndexed { index, shelf ->
                     if (shelf.items.isNotEmpty()) {
-                        item(key = "shelf_${shelf.title}") {
+                        val shelfKey = categoryShelfKey(index, shelf.title)
+                        item(key = shelfKey) {
                             Column(
                                 modifier = Modifier
-                                    .elasticListOverscrollItem(shelvesOverscroll, "shelf_${shelf.title}")
+                                    .elasticListOverscrollItem(shelvesOverscroll, shelfKey)
                                     .padding(top = 16.dp)
                             ) {
                                 Text(
                                     text = shelf.title,
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, fontSize = 20.sp),
-                                    color = Color.White,
+                                    color = ObsidianChrome.detailInk,
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                                 )
                                 LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 20.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                    contentPadding = PaddingValues(horizontal = ObsidianLayout.inset),
+                                    horizontalArrangement = Arrangement.spacedBy(CATEGORY_SHELF_GAP)
                                 ) {
                                     itemsIndexed(shelf.items, key = { index, item -> "${shelf.title}_${item.videoId}_$index" }) { index, item ->
                                         CategoryShelfCard(
@@ -662,7 +736,7 @@ private fun CategoryShelvesContent(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color.White,
+                    tint = ObsidianChrome.detailInk,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -678,15 +752,15 @@ private fun CategoryShelfCard(
 ) {
     Column(
         modifier = Modifier
-            .width(150.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .width(CATEGORY_SHELF_ART)
+            .clip(RoundedCornerShape(CATEGORY_SHELF_RADIUS))
             .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
-                .size(150.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.05f))
+                .size(CATEGORY_SHELF_ART)
+                .clip(RoundedCornerShape(CATEGORY_SHELF_RADIUS))
+                .background(ObsidianChrome.detailInk.copy(alpha = 0.05f))
         ) {
             AsyncImage(
                 model = item.thumbnailUrl,
@@ -713,7 +787,7 @@ private fun CategoryShelfCard(
         Text(
             text = item.title,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = Color.White,
+            color = ObsidianChrome.detailInk,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

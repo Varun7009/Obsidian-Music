@@ -1,5 +1,18 @@
 package com.varun.obsidian.features.home
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.core.components.LikedSongsCover
+import com.varun.obsidian.core.components.LIKED_SONGS_TITLE
+import com.varun.obsidian.core.components.rememberSelectionFeedback
+import com.varun.obsidian.theme.ObsidianChrome
+
 import com.varun.obsidian.core.ui.backdropSource
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
@@ -70,7 +83,6 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -117,8 +129,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.zIndex
@@ -136,7 +146,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.varun.obsidian.R
-import com.varun.obsidian.theme.SectionHeadingFontFamily
 import com.varun.obsidian.core.components.FluidPullRefreshIndicator
 import com.varun.obsidian.core.components.PulseLoader
 import com.varun.obsidian.core.components.TrackActionRow
@@ -144,17 +153,15 @@ import com.varun.obsidian.core.components.elasticListOverscrollItem
 import com.varun.obsidian.core.components.obsidianClickable
 import com.varun.obsidian.core.components.pressableScale
 import com.varun.obsidian.core.components.tapHapticClickable
+import com.varun.obsidian.core.components.lightChromeOutline
 import com.varun.obsidian.core.components.rememberElasticListOverscroll
 import com.varun.obsidian.core.components.shimmer
 import com.varun.obsidian.core.music.SearchResult
-import com.varun.obsidian.core.notifications.NotificationManager
 import com.varun.obsidian.core.utils.ArtworkUtils
 import com.varun.obsidian.core.utils.animatedStatusBarsPadding
 import com.varun.obsidian.features.auth.YouTubeLoginDialog
 import com.varun.obsidian.features.home.domain.model.HomeShelf
 import com.varun.obsidian.features.home.domain.model.HomeTrack
-import com.varun.obsidian.features.supporters.SupportDeveloperHostOverlay
-import com.varun.obsidian.features.supporters.SupportDeveloperPillButton
 import androidx.core.content.res.ResourcesCompat
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
@@ -364,17 +371,42 @@ fun DottedObsidianWordmark(
 }
 
 
+// Exact upper-metallic "O" tint from ic_launcher_foreground.png (#BCB6AD, RGB 188/182/173),
+// preserving full transparency and 3D luminance shading (77% midtones map to #918C86).
+private val DARK_MODE_LOGO_MATRIX_VALUES = floatArrayOf(
+    0.1567f, 0.5273f, 0.0532f, 0f, 0f,
+    0.1517f, 0.5105f, 0.0515f, 0f, 0f,
+    0.1442f, 0.4852f, 0.0490f, 0f, 0f,
+    0f, 0f, 0f, 1f, 0f,
+)
+
+private val LIGHT_MODE_LOGO_MATRIX_VALUES = floatArrayOf(
+    -0.1956f, -0.6580f, -0.0664f, 0f, 252f,
+    -0.1956f, -0.6580f, -0.0664f, 0f, 252f,
+    -0.1956f, -0.6580f, -0.0664f, 0f, 252f,
+    0f, 0f, 0f, 1f, 0f,
+)
+
 @Composable
 fun AnimatedObsidianLogo(
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    lightMode: Boolean = false,
 ) {
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        val activeFilter = remember(lightMode) {
+            android.graphics.ColorMatrixColorFilter(
+                android.graphics.ColorMatrix(
+                    if (lightMode) LIGHT_MODE_LOGO_MATRIX_VALUES else DARK_MODE_LOGO_MATRIX_VALUES
+                )
+            )
+        }
         androidx.compose.ui.viewinterop.AndroidView(
             modifier = modifier,
             factory = { ctx ->
                 android.widget.ImageView(ctx).apply {
                     scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    colorFilter = activeFilter
                     try {
                         val source = android.graphics.ImageDecoder.createSource(
                             ctx.resources,
@@ -397,6 +429,7 @@ fun AnimatedObsidianLogo(
                 }
             },
             update = { imageView ->
+                imageView.colorFilter = activeFilter
                 val drawable = imageView.drawable
                 if (drawable is android.graphics.drawable.AnimatedImageDrawable && !drawable.isRunning) {
                     drawable.start()
@@ -404,11 +437,19 @@ fun AnimatedObsidianLogo(
             }
         )
     } else {
+        val activeComposeFilter = remember(lightMode) {
+            androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+                androidx.compose.ui.graphics.ColorMatrix(
+                    if (lightMode) LIGHT_MODE_LOGO_MATRIX_VALUES else DARK_MODE_LOGO_MATRIX_VALUES
+                )
+            )
+        }
         AsyncImage(
             model = com.varun.obsidian.R.raw.logo_animated,
             contentDescription = "Obsidian Logo",
             modifier = modifier,
-            contentScale = ContentScale.Fit
+            contentScale = ContentScale.Fit,
+            colorFilter = activeComposeFilter,
         )
     }
 }
@@ -416,6 +457,7 @@ fun AnimatedObsidianLogo(
 @OptIn(ExperimentalMaterialApi::class)
 @Composable
 fun HomeScreen(
+    onDiscoverRefresh: () -> Unit = {},
     hazeState: HazeState? = null,
     onTrackLoadingChanged: (Boolean) -> Unit = {},
     onArtistNavigate: (String) -> Unit = {},
@@ -438,10 +480,6 @@ fun HomeScreen(
     val offlineDownloadedPlaylists by viewModel.offlineDownloadedPlaylists.collectAsStateWithLifecycle()
 
     var showLoginDialog by remember { mutableStateOf(false) }
-    var showSupportDialog by remember { mutableStateOf(false) }
-    var isSupportOverlayVisible by remember { mutableStateOf(false) }
-    var homeRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var supportPillCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -456,7 +494,10 @@ fun HomeScreen(
             (uiState as? AdvancedHomeUiState.CachedDataSuccess)?.isFetchingFresh == true
     val pullRefreshState = rememberPullRefreshState(
         refreshing = isRefreshing,
-        onRefresh = { viewModel.loadHomeData() }
+        onRefresh = {
+            onDiscoverRefresh()
+            viewModel.loadHomeData()
+        }
     )
 
     val localHazeState = remember { HazeState() }
@@ -481,21 +522,13 @@ fun HomeScreen(
 
     // Unified item click router: routes collections to detail screens and plays songs/videos
     val handleTrackClick: (HomeTrack, List<HomeTrack>) -> Unit = { track, _ ->
-        val targetId = track.browseId ?: track.videoId
-        when {
-            targetId == "VLLM" || targetId == "LM" -> {
-                onLikedSongsNavigate()
-            }
-            track.type == "artist" || targetId.startsWith("UC") || targetId.startsWith("FEmusic_artist") -> {
-                onArtistNavigate(targetId)
-            }
-            track.type == "playlist" || track.type == "chart" || targetId.startsWith("VL") || targetId.startsWith("PL") || targetId.startsWith("RDAMPL") -> {
-                onPlaylistNavigate(targetId)
-            }
-            track.type == "album" || track.type == "single" || track.type == "ep" || targetId.startsWith("MPRE") || targetId.startsWith("OLAK") -> {
-                onAlbumNavigate(targetId)
-            }
-            track.videoId.isNotBlank() -> {
+        val targetId = track.browseId?.trim()?.takeIf { it.isNotEmpty() } ?: track.videoId.trim()
+        when (homeCardAction(track)) {
+            HomeCardAction.LIKED -> onLikedSongsNavigate()
+            HomeCardAction.ARTIST -> onArtistNavigate(targetId)
+            HomeCardAction.PLAYLIST -> onPlaylistNavigate(targetId)
+            HomeCardAction.ALBUM -> onAlbumNavigate(targetId)
+            HomeCardAction.PLAY -> {
                 onTrackLoadingChanged(true)
                 viewModel.playTrack(
                     track = track,
@@ -506,71 +539,56 @@ fun HomeScreen(
                     }
                 )
             }
+            HomeCardAction.NONE -> Unit
         }
     }
 
+    val homeLightHeaderTint = Color(0xFFF9F9FA)
+    val homeStatusBarInset = WindowInsets.statusBars.getTop(LocalDensity.current)
+    val useHomeLightHeader = ObsidianChrome.lightMode
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF000000))
+            .background(MaterialTheme.obsidian.bgCanvas)
+            .drawBehind {
+                if (useHomeLightHeader && homeStatusBarInset > 0) {
+                    drawRect(homeLightHeaderTint, size = Size(size.width, homeStatusBarInset.toFloat()))
+                }
+            }
             .animatedStatusBarsPadding()
             .landscapeSafeHorizontalPadding()
-            .onGloballyPositioned { homeRootCoords = it }
             .pullRefresh(pullRefreshState)
     ) {
-        val pullOpenThresholdPx = with(LocalDensity.current) { 40.dp.toPx() }
+        val density = LocalDensity.current
+        val pullOpenThresholdPx = with(density) { 40.dp.toPx() }
+        val pullCloseThresholdPx = with(density) { 24.dp.toPx() }
+        val localTouchSlop = androidx.compose.ui.platform.LocalViewConfiguration.current.touchSlop
         var isYouTubeExpanded by remember { mutableStateOf(false) }
         val hasYouTubeShelf = remember(currentShelves, isOffline) {
             !isOffline && currentShelves.any { it.id == "shelf_user_playlists" && it.tracks.isNotEmpty() }
         }
-        val twoStagePullState = remember { object { var accumPx = 0f; var holdFirstPull = false } }
-
-        // Minor scroll down collapses expanded YouTube card smoothly back into its compact pill
-        LaunchedEffect(homeListState, hasYouTubeShelf) {
+        val pullCycle = remember(localTouchSlop, pullOpenThresholdPx, pullCloseThresholdPx) {
+            YouTubeShelfPullCycle(localTouchSlop, pullOpenThresholdPx, pullCloseThresholdPx)
+        }
+        LaunchedEffect(hasYouTubeShelf) {
             if (!hasYouTubeShelf) {
+                pullCycle.reset()
                 isYouTubeExpanded = false
-                return@LaunchedEffect
-            }
-            androidx.compose.runtime.snapshotFlow {
-                homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > 36
-            }.collect { scrolledDown ->
-                if (scrolledDown && isYouTubeExpanded) {
-                    isYouTubeExpanded = false
-                }
             }
         }
-
-        val twoStagePullConnection = remember(hasYouTubeShelf, pullOpenThresholdPx, homeListState) {
+        val shelfPullConnection = remember(hasYouTubeShelf, homeListState, pullCycle) {
             object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
                 override fun onPostScroll(
                     consumed: Offset,
                     available: Offset,
                     source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
                 ): Offset {
-                    val atTop = homeListState.firstVisibleItemIndex == 0 && homeListState.firstVisibleItemScrollOffset == 0
-                    if (source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput &&
-                        hasYouTubeShelf &&
-                        atTop &&
-                        available.y > 0f &&
-                        (!isYouTubeExpanded || twoStagePullState.holdFirstPull)
-                    ) {
-                        twoStagePullState.accumPx += available.y
-                        if (!isYouTubeExpanded && twoStagePullState.accumPx >= pullOpenThresholdPx) {
-                            isYouTubeExpanded = true
-                            twoStagePullState.holdFirstPull = true
-                        }
-                        return Offset(0f, available.y)
-                    }
-                    return Offset.Zero
-                }
-
-                override suspend fun onPostFling(
-                    consumed: androidx.compose.ui.unit.Velocity,
-                    available: androidx.compose.ui.unit.Velocity
-                ): androidx.compose.ui.unit.Velocity {
-                    twoStagePullState.accumPx = 0f
-                    twoStagePullState.holdFirstPull = false
-                    return androidx.compose.ui.unit.Velocity.Zero
+                    if (!hasYouTubeShelf || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput ||
+                        homeListState.firstVisibleItemIndex != 0 || homeListState.firstVisibleItemScrollOffset != 0
+                    ) return Offset.Zero
+                    val result = pullCycle.topDown(available.y, isYouTubeExpanded)
+                    if (result.open) isYouTubeExpanded = true
+                    return if (result.consume) Offset(0f, available.y) else Offset.Zero
                 }
             }
         }
@@ -579,7 +597,30 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .nestedScroll(twoStagePullConnection)
+                .nestedScroll(shelfPullConnection)
+                .pointerInput(hasYouTubeShelf, pullCycle) {
+                    if (!hasYouTubeShelf) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        pullCycle.begin()
+                        var released = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    released = true
+                                    break
+                                }
+                                if (event.changes.count { it.pressed } > 1) break
+                                val delta = change.position - down.position
+                                if (pullCycle.move(delta.x, delta.y, isYouTubeExpanded)) isYouTubeExpanded = false
+                            }
+                        } finally {
+                            pullCycle.end(completed = released)
+                        }
+                    }
+                }
                 .backdropSource(localHazeState)
         ) {
             if (currentShelves.isNotEmpty() || (isOffline && offlineDownloadedPlaylists.isNotEmpty())) {
@@ -590,6 +631,7 @@ fun HomeScreen(
                     isOffline = isOffline,
                     isYouTubeExpanded = isYouTubeExpanded,
                     onToggleYouTubeExpanded = {
+                        pullCycle.reset()
                         isYouTubeExpanded = !isYouTubeExpanded
                     },
                     loadingTrackId = loadingTrackId,
@@ -600,9 +642,6 @@ fun HomeScreen(
                     onTrackClick = handleTrackClick,
                     onDownloadedPlaylistClick = { folder -> onDownloadedPlaylistNavigate(folder.id) },
                     onPlayDownloadedPlaylist = { folder -> viewModel.playDownloadedPlaylist(folder) },
-                    supportPillAlpha = if (isSupportOverlayVisible) 0f else 1f,
-                    onSupportPillPositioned = { supportPillCoords = it },
-                    onSupportClick = { showSupportDialog = true },
                 )
             } else if (uiState is AdvancedHomeUiState.Loading) {
                 HomeScreenLoading()
@@ -617,6 +656,9 @@ fun HomeScreen(
             }
         }
 
+        val lightHeader = useHomeLightHeader
+        val headerFog = ObsidianChrome.neutral(ObsidianChrome.background, homeLightHeaderTint)
+
         // Pull-refresh indicator
         FluidPullRefreshIndicator(
             refreshing = isRefreshing,
@@ -624,7 +666,8 @@ fun HomeScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 70.dp),
-            color = MaterialTheme.colorScheme.primary
+            color = MaterialTheme.colorScheme.primary,
+            lightBackground = lightHeader
         )
 
         // ── LAYER 2: Floating Top Bar with Progressive Fog ──
@@ -634,52 +677,58 @@ fun HomeScreen(
                 .fillMaxWidth()
                 .height(68.dp)
                 .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.96f),
-                        0.60f to Color.Black.copy(alpha = 0.70f),
+                    if (lightHeader) Brush.verticalGradient(
+                        0.00f to headerFog,
+                        0.55f to headerFog,
+                        0.76f to headerFog.copy(alpha = 0.76f),
+                        1.00f to headerFog.copy(alpha = 0f)
+                    ) else Brush.verticalGradient(
+                        0.00f to headerFog.copy(alpha = 0.96f),
+                        0.60f to headerFog.copy(alpha = 0.70f),
                         1.00f to Color.Transparent
                     )
                 )
         ) {
             // Continuous half-pill black fog backdrop (C1-smooth shader SDF, cut flat at left bezel, zero banding or outlines)
             val pillDensity = LocalDensity.current
-            val pillFogConfig = remember(pillDensity) {
+            val logoFogColor = headerFog
+            val pillFogConfig = remember(pillDensity, logoFogColor) {
                 val xCenterPx = with(pillDensity) { 29.dp.roundToPx().toFloat() }
                 val yCenterPx = with(pillDensity) { 27.dp.toPx() }
                 val rPx = with(pillDensity) { 28.dp.toPx() }
 
                 val leftBrush = Brush.verticalGradient(
                     0.000f to Color.Transparent,
-                    0.010f to Color.Black.copy(alpha = 0.03f),
-                    0.030f to Color.Black.copy(alpha = 0.10f),
-                    0.055f to Color.Black.copy(alpha = 0.24f),
-                    0.090f to Color.Black.copy(alpha = 0.45f),
-                    0.130f to Color.Black.copy(alpha = 0.68f),
-                    0.175f to Color.Black.copy(alpha = 0.86f),
-                    0.225f to Color.Black.copy(alpha = 0.96f),
-                    0.275f to Color.Black,
-                    0.725f to Color.Black,
-                    0.775f to Color.Black.copy(alpha = 0.96f),
-                    0.825f to Color.Black.copy(alpha = 0.86f),
-                    0.870f to Color.Black.copy(alpha = 0.68f),
-                    0.910f to Color.Black.copy(alpha = 0.45f),
-                    0.945f to Color.Black.copy(alpha = 0.24f),
-                    0.970f to Color.Black.copy(alpha = 0.10f),
-                    0.990f to Color.Black.copy(alpha = 0.03f),
+                    0.010f to logoFogColor.copy(alpha = 0.03f),
+                    0.030f to logoFogColor.copy(alpha = 0.10f),
+                    0.055f to logoFogColor.copy(alpha = 0.24f),
+                    0.090f to logoFogColor.copy(alpha = 0.45f),
+                    0.130f to logoFogColor.copy(alpha = 0.68f),
+                    0.175f to logoFogColor.copy(alpha = 0.86f),
+                    0.225f to logoFogColor.copy(alpha = 0.96f),
+                    0.275f to logoFogColor,
+                    0.725f to logoFogColor,
+                    0.775f to logoFogColor.copy(alpha = 0.96f),
+                    0.825f to logoFogColor.copy(alpha = 0.86f),
+                    0.870f to logoFogColor.copy(alpha = 0.68f),
+                    0.910f to logoFogColor.copy(alpha = 0.45f),
+                    0.945f to logoFogColor.copy(alpha = 0.24f),
+                    0.970f to logoFogColor.copy(alpha = 0.10f),
+                    0.990f to logoFogColor.copy(alpha = 0.03f),
                     1.000f to Color.Transparent,
                     startY = yCenterPx - rPx,
                     endY = yCenterPx + rPx
                 )
                 val rightBrush = Brush.radialGradient(
-                    0.00f to Color.Black,
-                    0.45f to Color.Black,
-                    0.55f to Color.Black.copy(alpha = 0.96f),
-                    0.65f to Color.Black.copy(alpha = 0.86f),
-                    0.74f to Color.Black.copy(alpha = 0.68f),
-                    0.82f to Color.Black.copy(alpha = 0.45f),
-                    0.89f to Color.Black.copy(alpha = 0.24f),
-                    0.94f to Color.Black.copy(alpha = 0.10f),
-                    0.98f to Color.Black.copy(alpha = 0.03f),
+                    0.00f to logoFogColor,
+                    0.45f to logoFogColor,
+                    0.55f to logoFogColor.copy(alpha = 0.96f),
+                    0.65f to logoFogColor.copy(alpha = 0.86f),
+                    0.74f to logoFogColor.copy(alpha = 0.68f),
+                    0.82f to logoFogColor.copy(alpha = 0.45f),
+                    0.89f to logoFogColor.copy(alpha = 0.24f),
+                    0.94f to logoFogColor.copy(alpha = 0.10f),
+                    0.98f to logoFogColor.copy(alpha = 0.03f),
                     1.00f to Color.Transparent,
                     center = Offset(xCenterPx, yCenterPx),
                     radius = rPx
@@ -692,6 +741,7 @@ fun HomeScreen(
                     .align(Alignment.TopStart)
                     .size(width = 60.dp, height = 58.dp)
                     .drawBehind {
+                        if (lightHeader) return@drawBehind
                         val (xCenterPx, leftBrush, rightBrush) = pillFogConfig
                         clipRect(left = 0f, top = 0f, right = xCenterPx, bottom = size.height) {
                             drawRect(
@@ -712,6 +762,7 @@ fun HomeScreen(
 
             // Left animated logo (infinite hardware-accelerated loop, centered inside half-pill fog)
             AnimatedObsidianLogo(
+                lightMode = lightHeader,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(top = 8.dp, start = 10.dp)
@@ -736,8 +787,8 @@ fun HomeScreen(
                     .padding(top = 6.dp, end = 16.dp)
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF18181B))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                    .background(homeHeaderControlSurface)
+                    .border(1.dp, homeHeaderInk.copy(alpha = 0.12f), CircleShape)
                     .obsidianClickable {
                         if (account != null) {
                             onProfileClick()
@@ -760,20 +811,15 @@ fun HomeScreen(
                     Icon(
                         imageVector = Icons.Rounded.AccountCircle,
                         contentDescription = "Sign in",
-                        tint = Color.White.copy(alpha = 0.85f),
+                        tint = homeHeaderInk.copy(alpha = 0.85f),
                         modifier = Modifier.size(24.dp)
                     )
                 }
             }
         }
 
-        // ── LAYER 3: NotificationMorphingBox Overlay (Full-screen scope for morphing dialog) ──
-        NotificationMorphingBox(
-            hazeState = localHazeState,
-            topPadding = 6.dp,
-            endPadding = 66.dp,
-            isHistoryOpen = false
-        )
+        // The coffee action inherits the original Home bell's morph origin and timing.
+        HomeSupportMorph(topPadding = 6.dp, endPadding = 66.dp)
 
         if (showLoginDialog) {
             YouTubeLoginDialog(
@@ -786,32 +832,15 @@ fun HomeScreen(
             )
         }
 
-        val liveSupportSourceRect = run {
-            val rootCoords = homeRootCoords
-            val pillCoords = supportPillCoords
-            if (rootCoords != null && rootCoords.isAttached && pillCoords != null && pillCoords.isAttached) {
-                rootCoords.localBoundingBoxOf(pillCoords, clipBounds = false)
-            } else null
-        }
-
-        SupportDeveloperHostOverlay(
-            visible = showSupportDialog,
-            sourceRect = liveSupportSourceRect,
-            onDismiss = { showSupportDialog = false },
-            onOverlayVisibleChange = { isSupportOverlayVisible = it },
-        )
-
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 120.dp)
+                .padding(bottom = LocalBottomChromeClearance.current)
         )
     }
 }
 
-private val PlayingAccent = Color(0xFF6E6963)
 
 @Composable
 private fun SearchPlayingBars(modifier: Modifier = Modifier) {
@@ -861,7 +890,7 @@ private fun SearchPlayingBars(modifier: Modifier = Modifier) {
                             scaleY = (heightStates?.getOrNull(index)?.value ?: fallback).coerceIn(0.1f, 1f)
                         }
                         .clip(RoundedCornerShape(1.dp))
-                        .background(PlayingAccent)
+                        .background(MaterialTheme.obsidian.accentPrimary)
                 )
             }
         }
@@ -901,9 +930,6 @@ private fun ShelvesLazyColumn(
     onTrackClick: (HomeTrack, List<HomeTrack>) -> Unit,
     onDownloadedPlaylistClick: (OfflineDownloadedPlaylist) -> Unit,
     onPlayDownloadedPlaylist: (OfflineDownloadedPlaylist) -> Unit,
-    supportPillAlpha: Float = 1f,
-    onSupportPillPositioned: (LayoutCoordinates) -> Unit = {},
-    onSupportClick: () -> Unit = {},
 ) {
     val hasOfflinePlaylists = isOffline && offlineDownloadedPlaylists.isNotEmpty()
     val displayShelves = remember(shelves, isOffline) {
@@ -937,17 +963,8 @@ private fun ShelvesLazyColumn(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 58.dp, bottom = 140.dp)
+                contentPadding = PaddingValues(top = 58.dp, bottom = LocalBottomChromeClearance.current)
             ) {
-                item(key = "home_support_developer_pill") {
-                    Box(modifier = Modifier.elasticListOverscrollItem(listOverscroll, "home_support_developer_pill")) {
-                        SupportDeveloperPillButton(
-                            onClick = onSupportClick,
-                            pillAlpha = supportPillAlpha,
-                            onPositioned = onSupportPillPositioned,
-                        )
-                    }
-                }
                 if (hasOfflinePlaylists) {
                     item(key = "shelf_offline_downloaded_playlists") {
                         Column(
@@ -955,22 +972,21 @@ private fun ShelvesLazyColumn(
                                 .elasticListOverscrollItem(listOverscroll, "shelf_offline_downloaded_playlists")
                                 .padding(bottom = 26.dp)
                         ) {
-                    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         Text(
                             text = "Downloaded Playlists",
                             style = MaterialTheme.typography.titleLarge.copy(
-                                fontFamily = SectionHeadingFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 22.sp
                             ),
-                            color = Color.White,
+                            color = MaterialTheme.obsidian.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Available offline",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                            color = Color(0xFF94A3B8),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                            color = MaterialTheme.obsidian.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1126,12 +1142,12 @@ private fun MorphingYouTubeLibrarySection(
             if (!expanded) {
                 Box(
                     modifier = Modifier
-                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color.Black)
+                            .background(MaterialTheme.obsidian.bgCanvas)
                             .obsidianClickable(onClick = onToggle)
                             .padding(horizontal = 18.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
@@ -1139,11 +1155,10 @@ private fun MorphingYouTubeLibrarySection(
                         Text(
                             text = shelf.title,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = SectionHeadingFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp
                             ),
-                            color = Color.White,
+                            color = MaterialTheme.obsidian.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1188,7 +1203,7 @@ private fun OfflineDownloadedPlaylistsRow(
                         .size(148.dp)
                         .shadow(8.dp, RoundedCornerShape(14.dp))
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF1E212B)),
+                        .background(MaterialTheme.obsidian.bgSurfaceElevated),
                     contentAlignment = Alignment.Center
                 ) {
                     if (folder.coverUrl.isNotBlank()) {
@@ -1229,14 +1244,14 @@ private fun OfflineDownloadedPlaylistsRow(
                 Text(
                     text = folder.name,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
+                    color = MaterialTheme.obsidian.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${folder.tracks.size} downloaded",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF94A3B8),
+                    color = MaterialTheme.obsidian.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1247,52 +1262,9 @@ private fun OfflineDownloadedPlaylistsRow(
 
 @Composable
 private fun LoadingMoreShelfShimmer() {
-    Column(modifier = Modifier.padding(bottom = 28.dp)) {
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 20.dp)
-                .width(160.dp)
-                .height(22.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .shimmer()
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            items(4) {
-                Column {
-                    Box(
-                        modifier = Modifier
-                            .size(148.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .shimmer()
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(110.dp)
-                            .height(15.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .shimmer()
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(70.dp)
-                            .height(12.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .shimmer()
-                    )
-                }
-            }
-        }
-    }
+    HomeAlbumShelfPlaceholder()
 }
 
-
-// ── Recent / Quick Picks Section (Obsidian 4-to-a-column pager) ──────────────
 @Composable
 private fun RecentShelfSection(
     shelf: HomeShelf,
@@ -1303,21 +1275,20 @@ private fun RecentShelfSection(
     showHeader: Boolean = true
 ) {
     val subtitleText = if (shelf.subtitle.isNotBlank()) shelf.subtitle else "Listen now"
-    Column(modifier = Modifier.padding(bottom = if (showHeader) 28.dp else 4.dp)) {
+    Column(modifier = Modifier.padding(bottom = if (showHeader) (if (ObsidianChrome.lightMode) 32.dp else 28.dp) else 4.dp)) {
         if (showHeader) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = shelf.title,
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = SectionHeadingFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 24.sp
+                        fontSize = 20.sp
                     ),
-                    color = Color.White,
+                    color = MaterialTheme.obsidian.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1325,22 +1296,22 @@ private fun RecentShelfSection(
                 Text(
                     text = subtitleText,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.sp
+                        fontSize = 13.sp
                     ),
-                    color = Color(0xFF94A3B8),
+                    color = MaterialTheme.obsidian.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(if (ObsidianChrome.lightMode) 8.dp else 12.dp))
         }
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val columnWidth = minOf(maxWidth * 0.88f, 380.dp)
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (ObsidianChrome.lightMode) 8.dp else 14.dp)
             ) {
                 val columns = shelf.tracks.chunked(4)
                 items(
@@ -1375,6 +1346,8 @@ private fun CompactTrackRow(
     isLoading: Boolean,
     onClick: () -> Unit
 ) {
+    val isLikedSongs = (track.browseId ?: track.videoId) in listOf("LM", "VLLM")
+    val displayTitle = if (isLikedSongs) LIKED_SONGS_TITLE else track.title
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressAlpha by animateFloatAsState(
@@ -1393,18 +1366,20 @@ private fun CompactTrackRow(
                 indication = null,
                 onClick = onClick
             )
-            .padding(vertical = 5.dp, horizontal = 4.dp),
+            .padding(vertical = if (ObsidianChrome.lightMode) 4.dp else 5.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(Color(0xFF1E212B)),
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.obsidian.bgSurfaceElevated),
             contentAlignment = Alignment.Center
         ) {
             val context = LocalContext.current
-            if (track.thumbnailUrl.isNotBlank()) {
+            if (isLikedSongs) {
+                LikedSongsCover(Modifier.fillMaxSize())
+            } else if (track.thumbnailUrl.isNotBlank()) {
                 AsyncImage(
                     model = remember(track.thumbnailUrl) {
                         ArtworkUtils.buildFastThumbnailModel(context, track.thumbnailUrl, 180)
@@ -1417,7 +1392,7 @@ private fun CompactTrackRow(
                 Icon(
                     Icons.Rounded.MusicNote,
                     contentDescription = null,
-                    tint = Color(0xFF64748B),
+                    tint = MaterialTheme.obsidian.textSecondary,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -1443,12 +1418,12 @@ private fun CompactTrackRow(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = track.title,
+                text = displayTitle,
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
-                color = if (isCurrent) PlayingAccent else Color.White,
+                color = if (isCurrent) MaterialTheme.obsidian.accentPrimary else MaterialTheme.obsidian.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1458,7 +1433,7 @@ private fun CompactTrackRow(
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 13.sp
                 ),
-                color = Color(0xFF94A3B8),
+                color = MaterialTheme.obsidian.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1489,17 +1464,16 @@ private fun HeroShelfSection(
     onTrackClick: (HomeTrack, List<HomeTrack>) -> Unit,
     showHeader: Boolean = true
 ) {
-    Column(modifier = Modifier.padding(bottom = if (showHeader) 26.dp else 4.dp)) {
+    Column(modifier = Modifier.padding(bottom = if (showHeader) (if (ObsidianChrome.lightMode) 32.dp else 26.dp) else 4.dp)) {
         if (showHeader) {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Text(
                     text = shelf.title,
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = SectionHeadingFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 22.sp
                     ),
-                    color = Color.White,
+                    color = MaterialTheme.obsidian.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1507,9 +1481,9 @@ private fun HeroShelfSection(
                     Text(
                         text = shelf.subtitle,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 14.sp
+                            fontSize = 13.sp
                         ),
-                        color = Color(0xFF94A3B8),
+                        color = MaterialTheme.obsidian.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1528,8 +1502,8 @@ private fun HeroShelfSection(
                 minOf(maxWidth * 0.72f, 320.dp)
             }
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (ObsidianChrome.lightMode) 8.dp else 14.dp)
             ) {
                 items(
                     count = shelf.tracks.size,
@@ -1569,7 +1543,7 @@ private fun HeroCard(
             .aspectRatio(0.92f)
             .shadow(10.dp, RoundedCornerShape(18.dp))
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF1E212B))
+            .background(MaterialTheme.obsidian.bgSurfaceElevated)
             .obsidianClickable(onClick = onClick)
     ) {
         val context = LocalContext.current
@@ -1586,7 +1560,7 @@ private fun HeroCard(
             Icon(
                 Icons.Rounded.MusicNote,
                 contentDescription = null,
-                tint = Color(0xFF64748B),
+                tint = MaterialTheme.obsidian.textSecondary,
                 modifier = Modifier
                     .size(48.dp)
                     .align(Alignment.Center)
@@ -1627,7 +1601,7 @@ private fun HeroCard(
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold
                 ),
-                color = if (isCurrent) PlayingAccent else Color.White,
+                color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1659,17 +1633,16 @@ private fun StandardShelfSection(
     showHeader: Boolean = true
 ) {
     val cardSize = 148.dp
-    Column(modifier = Modifier.padding(bottom = if (showHeader) 26.dp else 4.dp)) {
+    Column(modifier = Modifier.padding(bottom = if (showHeader) (if (ObsidianChrome.lightMode) 32.dp else 26.dp) else 4.dp)) {
         if (showHeader) {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Text(
                     text = shelf.title,
                     style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = SectionHeadingFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 22.sp
                     ),
-                    color = Color.White,
+                    color = MaterialTheme.obsidian.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1677,9 +1650,9 @@ private fun StandardShelfSection(
                     Text(
                         text = shelf.subtitle,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 14.sp
+                            fontSize = 13.sp
                         ),
-                        color = Color(0xFF94A3B8),
+                        color = MaterialTheme.obsidian.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1690,8 +1663,8 @@ private fun StandardShelfSection(
         }
 
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (ObsidianChrome.lightMode) 8.dp else 14.dp)
         ) {
             items(
                 count = shelf.tracks.size,
@@ -1720,7 +1693,7 @@ private fun StandardShelfSection(
                             .size(cardSize)
                             .shadow(8.dp, if (isArtist) CircleShape else RoundedCornerShape(12.dp))
                             .clip(if (isArtist) CircleShape else RoundedCornerShape(12.dp))
-                            .background(Color(0xFF1E212B)),
+                            .background(MaterialTheme.obsidian.bgSurfaceElevated),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -1729,7 +1702,9 @@ private fun StandardShelfSection(
                             tint = Color(0xFF334155),
                             modifier = Modifier.size(36.dp)
                         )
-                        if (track.thumbnailUrl.isNotEmpty()) {
+                        if ((track.browseId ?: track.videoId) in listOf("LM", "VLLM")) {
+                            LikedSongsCover(Modifier.fillMaxSize())
+                        } else if (track.thumbnailUrl.isNotEmpty()) {
                             val context = LocalContext.current
                             AsyncImage(
                                 model = remember(track.thumbnailUrl) { ArtworkUtils.buildFastThumbnailModel(context, track.thumbnailUrl, 360) },
@@ -1759,18 +1734,18 @@ private fun StandardShelfSection(
 
                     if (isArtist) {
                         Text(
-                            text = track.title,
+                            text = if ((track.browseId ?: track.videoId) in listOf("LM", "VLLM")) LIKED_SONGS_TITLE else track.title,
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = FontWeight.Bold, fontSize = 15.sp
                             ),
-                            color = if (isCurrent) PlayingAccent else Color.White,
+                            color = if (isCurrent) MaterialTheme.obsidian.accentPrimary else MaterialTheme.obsidian.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Artist",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8),
+                            color = MaterialTheme.obsidian.textSecondary,
                             maxLines = 1
                         )
                     } else {
@@ -1781,11 +1756,11 @@ private fun StandardShelfSection(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = track.title,
+                                    text = if ((track.browseId ?: track.videoId) in listOf("LM", "VLLM")) LIKED_SONGS_TITLE else track.title,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = if (isCurrent) PlayingAccent else Color.White,
+                                    color = if (isCurrent) MaterialTheme.obsidian.accentPrimary else MaterialTheme.obsidian.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1798,7 +1773,7 @@ private fun StandardShelfSection(
                                 Text(
                                     text = secondaryText,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF94A3B8),
+                                    color = MaterialTheme.obsidian.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1828,58 +1803,38 @@ private fun StandardShelfSection(
 // ── Loading ───────────────────────────────────────────────────────────────────
 @Composable
 private fun HomeScreenLoading() {
+    val light = ObsidianChrome.lightMode
+    val gap = if (light) 8.dp else 14.dp
+    val token = MaterialTheme.obsidian.bgSurfaceElevated
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 58.dp, bottom = 140.dp)
+        modifier = Modifier.fillMaxSize().semantics { contentDescription = "Loading" },
+        contentPadding = PaddingValues(top = 58.dp, bottom = LocalBottomChromeClearance.current),
+        userScrollEnabled = false,
     ) {
-        // Shimmer for quick picks (4 stacked rows in columns)
         item(key = "loading_quick_picks") {
-            Column(modifier = Modifier.padding(bottom = 28.dp)) {
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp)
-                        .width(140.dp)
-                        .height(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .shimmer()
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    items(2) {
-                        Column(modifier = Modifier.width(320.dp)) {
-                            repeat(4) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .shimmer()
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(160.dp)
-                                                .height(16.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .shimmer()
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .width(100.dp)
-                                                .height(12.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .shimmer()
-                                        )
+            Column(Modifier.padding(bottom = if (light) 32.dp else 28.dp)) {
+                HomeShelfLoadingHeading(140.dp, if (light) 8.dp else 12.dp)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val columnWidth = minOf(maxWidth * 0.88f, 380.dp)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(gap),
+                        userScrollEnabled = false,
+                    ) {
+                        items(2) {
+                            Column(Modifier.width(columnWidth)) {
+                                repeat(4) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = if (light) 4.dp else 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(Modifier.size(48.dp).background(token, RoundedCornerShape(8.dp)))
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Box(Modifier.fillMaxWidth(0.57f).height(20.dp).background(token, RoundedCornerShape(4.dp)))
+                                            Spacer(Modifier.height(2.dp))
+                                            Box(Modifier.fillMaxWidth(0.33f).height(16.dp).background(token, RoundedCornerShape(4.dp)))
+                                        }
                                     }
                                 }
                             }
@@ -1888,48 +1843,66 @@ private fun HomeScreenLoading() {
                 }
             }
         }
-
-        items(2) {
-            Column(modifier = Modifier.padding(bottom = 28.dp)) {
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp)
-                        .width(160.dp)
-                        .height(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .shimmer()
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    items(4) {
-                        Column {
-                            Box(
-                                modifier = Modifier
-                                    .size(148.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .shimmer()
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(120.dp)
-                                    .height(16.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .shimmer()
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(80.dp)
-                                    .height(12.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .shimmer()
-                            )
+        item(key = "loading_featured") {
+            Column(Modifier.padding(bottom = if (light) 32.dp else 26.dp)) {
+                HomeShelfLoadingHeading(160.dp, 10.dp)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val config = LocalConfiguration.current
+                    val cardWidth = if (config.screenWidthDp > config.screenHeightDp) {
+                        minOf(maxWidth * 0.34f, (config.screenHeightDp * 0.50f).dp, 240.dp).coerceAtLeast(150.dp)
+                    } else minOf(maxWidth * 0.72f, 320.dp)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(gap),
+                        userScrollEnabled = false,
+                    ) {
+                        items(3) {
+                            Box(Modifier.width(cardWidth).aspectRatio(0.92f).background(token, RoundedCornerShape(18.dp)),
+                                contentAlignment = Alignment.BottomStart) {
+                                Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+                                    Box(Modifier.fillMaxWidth(0.60f).height(20.dp).background(MaterialTheme.obsidian.bgSurface, RoundedCornerShape(4.dp)))
+                                    Spacer(Modifier.height(2.dp))
+                                    Box(Modifier.fillMaxWidth(0.34f).height(16.dp).background(MaterialTheme.obsidian.bgSurface, RoundedCornerShape(4.dp)))
+                                }
+                            }
                         }
                     }
+                }
+            }
+        }
+        item(key = "loading_album_shelf") { HomeAlbumShelfPlaceholder() }
+    }
+}
+
+@Composable
+private fun HomeShelfLoadingHeading(width: androidx.compose.ui.unit.Dp, after: androidx.compose.ui.unit.Dp) {
+    val token = MaterialTheme.obsidian.bgSurfaceElevated
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Box(Modifier.width(width).height(24.dp).background(token, RoundedCornerShape(6.dp)))
+        Spacer(Modifier.height(2.dp))
+        Box(Modifier.width(width * 0.60f).height(16.dp).background(token, RoundedCornerShape(4.dp)))
+    }
+    Spacer(Modifier.height(after))
+}
+
+@Composable
+private fun HomeAlbumShelfPlaceholder() {
+    val light = ObsidianChrome.lightMode
+    val token = MaterialTheme.obsidian.bgSurfaceElevated
+    Column(Modifier.padding(bottom = if (light) 32.dp else 26.dp)) {
+        HomeShelfLoadingHeading(160.dp, 10.dp)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (light) 8.dp else 14.dp),
+            userScrollEnabled = false,
+        ) {
+            items(4) {
+                Column(Modifier.width(148.dp)) {
+                    Box(Modifier.size(148.dp).background(token, RoundedCornerShape(12.dp)))
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.width(112.dp).height(20.dp).background(token, RoundedCornerShape(4.dp)))
+                    Spacer(Modifier.height(2.dp))
+                    Box(Modifier.width(74.dp).height(16.dp).background(token, RoundedCornerShape(4.dp)))
                 }
             }
         }
@@ -1937,7 +1910,6 @@ private fun HomeScreenLoading() {
 }
 
 
-// ── Error ─────────────────────────────────────────────────────────────────────
 @Composable
 private fun HomeScreenError(message: String, onRetry: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1945,7 +1917,7 @@ private fun HomeScreenError(message: String, onRetry: () -> Unit) {
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF94A3B8)
+                color = MaterialTheme.obsidian.textSecondary
             )
             Spacer(modifier = Modifier.height(12.dp))
             Box(
@@ -1953,19 +1925,24 @@ private fun HomeScreenError(message: String, onRetry: () -> Unit) {
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
                     .obsidianClickable { onRetry() }
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Retry", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Retry", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold)
                 }
             }
         }
     }
 }
 
-// ── Category Chips with Progressive Fog ─────────────────
+internal val homeHeaderControlSurface: Color
+    get() = ObsidianChrome.neutral(Color(0xFF18181B), Color(0xFFF0F0F2))
+
+internal val homeHeaderInk: Color
+    get() = ObsidianChrome.neutral(Color.White, Color(0xFF1C1D20))
+
 @Composable
 private fun HomeCategoryChips(
     categories: List<HomeCategory>,
@@ -1983,8 +1960,8 @@ private fun HomeCategoryChips(
                 drawRect(
                     brush = Brush.horizontalGradient(
                         0.00f to Color.Transparent,
-                        0.05f to Color.Black,
-                        0.92f to Color.Black,
+                        (if (ObsidianChrome.lightMode) 0.025f else 0.05f) to Color.Black,
+                        (if (ObsidianChrome.lightMode) 0.97f else 0.92f) to Color.Black,
                         1.00f to Color.Transparent
                     ),
                     blendMode = BlendMode.DstIn
@@ -2006,6 +1983,7 @@ private fun HomeCategoryChips(
             ) { index ->
                 val category = categories[index]
                 val isSelected = category == selectedCategory
+                val categoryFeedback = rememberSelectionFeedback()
 
                 val interactionSource = remember { MutableInteractionSource() }
                 val isPressed by interactionSource.collectIsPressedAsState()
@@ -2019,14 +1997,14 @@ private fun HomeCategoryChips(
                     label = "cat_scale_${category.name}"
                 )
 
-                // Black pill with white text; White pill with black text when selected; NO outline!
+                // Preserve the original chip colors independently of the screen-wide palette.
                 val backgroundColor by animateColorAsState(
-                    targetValue = if (isSelected) Color.White else Color(0xFF18181B),
+                    targetValue = if (isSelected) ObsidianChrome.neutral(Color.White, Color(0xFFE0E1E5)) else homeHeaderControlSurface,
                     animationSpec = tween(durationMillis = 150),
                     label = "cat_bg_${category.name}"
                 )
                 val textColor by animateColorAsState(
-                    targetValue = if (isSelected) Color(0xFF000000) else Color.White,
+                    targetValue = if (isSelected) ObsidianChrome.neutral(Color.Black, Color(0xFF1C1D20)) else homeHeaderInk,
                     animationSpec = tween(durationMillis = 150),
                     label = "cat_text_${category.name}"
                 )
@@ -2041,12 +2019,15 @@ private fun HomeCategoryChips(
                         .height(34.dp)
                         .clip(RoundedCornerShape(17.dp))
                         .background(backgroundColor)
-                        // No outline / border as requested
+                        .lightChromeOutline(RoundedCornerShape(17.dp), emphasized = isSelected)
                         .clickable(
                             interactionSource = interactionSource,
                             indication = null
                         ) {
-                            onSelectCategory(category)
+                            if (!isSelected) {
+                                categoryFeedback()
+                                onSelectCategory(category)
+                            }
                         }
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center
@@ -2055,6 +2036,8 @@ private fun HomeCategoryChips(
                         text = category.name,
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            letterSpacing = 0.25.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         color = textColor,

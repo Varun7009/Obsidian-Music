@@ -36,7 +36,8 @@ sealed class FolderUiState {
         val viewsText: String? = null,
         val isFavorite: Boolean = false,
         val playlistId: Long? = null,
-        val isLoadingMore: Boolean = false
+        val isLoadingMore: Boolean = false,
+        val continuationIncomplete: Boolean = false
     ) : FolderUiState()
     data class Error(val message: String) : FolderUiState()
 }
@@ -181,12 +182,16 @@ class FolderViewModel @Inject constructor(
 
     private var folderJob: kotlinx.coroutines.Job? = null
     private var playJob: kotlinx.coroutines.Job? = null
+    @Volatile private var folderRequest = 0
 
     fun loadFolder(browseId: String, type: String) {
+        val request = ++folderRequest
+        val sameRemote = type == "playlist" && sourceType == QueueSourceType.REMOTE_PLAYLIST && sourceId == browseId
+        var previous = (_uiState.value as? FolderUiState.Success).takeIf { sameRemote }
         folderJob?.cancel()
-        playJob?.cancel()
+        if (!sameRemote) playJob?.cancel()
         folderJob = viewModelScope.launch {
-            _uiState.value = FolderUiState.Loading
+            _uiState.value = previous?.copy(isLoadingMore = true, continuationIncomplete = false) ?: FolderUiState.Loading
             // Author the playback context identity at LOAD time: artist pages and remote
             // playlists are distinct bounded sources.
             if (type == "artist") {
@@ -262,39 +267,36 @@ class FolderViewModel @Inject constructor(
                         }
                     }
                 } else {
+                    fun snapshot(details: FolderDetails, stillLoading: Boolean) = FolderUiState.Success(
+                        title = details.title,
+                        subtitle = details.subtitle,
+                        thumbnailUrl = details.thumbnailUrl.ifBlank {
+                            details.tracks.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl.orEmpty()
+                        },
+                        tracks = details.tracks,
+                        description = details.description,
+                        isLoadingMore = stillLoading,
+                    )
                     val details = musicService.getFolder(browseId) { _, partial ->
-                        val partialThumb = partial.thumbnailUrl.ifBlank {
-                            partial.tracks.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl.orEmpty()
+                        if (request != folderRequest) return@getFolder
+                        val next = snapshot(partial, stillLoading = true)
+                        if (type != "playlist" || shouldPublishRemotePlaylistPage(previous?.tracks?.size, next.tracks.size)) {
+                            if (type == "playlist") previous = next
+                            _uiState.value = next
                         }
-                        _uiState.value = FolderUiState.Success(
-                            title = partial.title,
-                            subtitle = partial.subtitle,
-                            thumbnailUrl = partialThumb,
-                            tracks = partial.tracks,
-                            description = partial.description,
-                            isLoadingMore = true
-                        )
                     }
                     ensureActive()
-                    if (details != null) {
-                        val finalThumb = details.thumbnailUrl.ifBlank {
-                            details.tracks.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl.orEmpty()
-                        }
-                        _uiState.value = FolderUiState.Success(
-                            title = details.title,
-                            subtitle = details.subtitle,
-                            thumbnailUrl = finalThumb,
-                            tracks = details.tracks,
-                            description = details.description,
-                            isLoadingMore = false
-                        )
-                    } else {
-                        _uiState.value = FolderUiState.Error("Failed to load folder details.")
-                    }
+                    if (request != folderRequest) return@launch
+                    val complete = details?.let { snapshot(it, stillLoading = false) }
+                    _uiState.value = if (type == "playlist") finishRemotePlaylist(previous, complete)
+                    else complete ?: FolderUiState.Error("Failed to load folder details.")
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                _uiState.value = FolderUiState.Error(e.localizedMessage ?: "Unknown error occurred")
+                if (request == folderRequest) {
+                    _uiState.value = if (type == "playlist") finishRemotePlaylist(previous, null)
+                    else FolderUiState.Error(e.localizedMessage ?: "Unknown error occurred")
+                }
             }
         }
     }
@@ -307,7 +309,9 @@ class FolderViewModel @Inject constructor(
         onTrackStart: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
-        if ((_uiState.value as? FolderUiState.Success)?.isLoadingMore == true) {
+        val isLoadingMore = (_uiState.value as? FolderUiState.Success)?.isLoadingMore == true
+        val snapshotContainsTrack = list.any { it === track || it.videoId == track.videoId }
+        if (isLoadingMore && !canPlayPartialRemoteRow(sourceType, selectedRow, snapshotContainsTrack)) {
             onError("Still loading playlist. Please wait until all pages are available.")
             return
         }
@@ -395,3 +399,17 @@ class FolderViewModel @Inject constructor(
         }
     }
 }
+
+/** The reader can restart at an earlier page on retry; never regress a visible remote list. */
+internal fun shouldPublishRemotePlaylistPage(previousSize: Int?, incomingSize: Int): Boolean =
+    previousSize == null || incomingSize > previousSize
+
+internal fun finishRemotePlaylist(previous: FolderUiState.Success?, complete: FolderUiState.Success?): FolderUiState =
+    when {
+        complete != null && complete.tracks.size >= (previous?.tracks?.size ?: 0) -> complete
+        previous != null -> previous.copy(isLoadingMore = false, continuationIncomplete = true)
+        else -> FolderUiState.Error("Couldn't load this playlist.")
+    }
+
+internal fun canPlayPartialRemoteRow(sourceType: QueueSourceType, selectedRow: Boolean, snapshotContainsTrack: Boolean): Boolean =
+    sourceType == QueueSourceType.REMOTE_PLAYLIST && selectedRow && snapshotContainsTrack

@@ -1,5 +1,10 @@
 package com.varun.obsidian.features.player
 
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.theme.LocalClassicMiniPlayerDock
+import com.varun.obsidian.theme.ObsidianLayout
+import com.varun.obsidian.theme.obsidian
+
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,7 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import com.varun.obsidian.core.ui.frozenPlayerGlassSurface
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -102,8 +107,10 @@ fun UnifiedPlayerOverlay(
     sleepTimerRemainingMsFlow: StateFlow<Long>,
     hasTrack: Boolean,
     isLoadingTrack: Boolean,
-    isMusicExpanded: Boolean,
     isSecondaryScreen: Boolean,
+    classicDock: Boolean = false,
+    classicExpanded: Boolean = false,
+    scrollCompact: Boolean = false,
     measuredStartRectProvider: (() -> Rect?)? = null,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -135,18 +142,19 @@ fun UnifiedPlayerOverlay(
         val screenHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
 
-        val horizontalMarginPx = with(density) { 14.dp.toPx() }
-        val bottomMarginPx = with(density) { 12.dp.toPx() }
-        val circleSizePx = with(density) { 58.dp.toPx() }
+        val horizontalMarginPx = with(density) { (if (classicDock) 14.dp else ObsidianLayout.inset).toPx() }
+        val bottomMarginPx = with(density) {
+            when {
+                classicDock -> ObsidianLayout.classicMargin
+                scrollCompact || isSecondaryScreen -> ObsidianLayout.gutter
+                else -> ObsidianLayout.gutter * 2 + ObsidianLayout.tabRailHeight
+            }.toPx()
+        }
+        val circleSizePx = with(density) { (if (classicDock || scrollCompact) ObsidianLayout.compactHeight else ObsidianLayout.playerHeight).toPx() }
         val spacingPx = with(density) { 10.dp.toPx() }
         val collapsedTopPx = (screenHeightPx - navBarBottomPx - bottomMarginPx - circleSizePx).coerceAtLeast(0f)
 
-        val liveCollapsedMode = when {
-            isSecondaryScreen -> MiniPlayerEntryMode.PILL_FULL_WIDTH
-            isMusicExpanded -> MiniPlayerEntryMode.PILL_WITH_TABS
-            else -> MiniPlayerEntryMode.CIRCLE
-        }
-        val currentLiveMode by rememberUpdatedState(liveCollapsedMode)
+        val currentLiveMode by rememberUpdatedState(dockEntryMode(classicDock, !isSecondaryScreen, classicExpanded, scrollCompact))
         val currentMeasuredRectProvider by rememberUpdatedState(measuredStartRectProvider)
 
         val effectiveEntryModeProvider: () -> MiniPlayerEntryMode = remember {
@@ -222,6 +230,10 @@ fun UnifiedPlayerOverlay(
             }
         }
         val deckState = remember { PlayerOverlayDeckState() }
+        val detailPillTint = com.varun.obsidian.theme.LocalMiniPlayerDetailTint.current
+        val isLightMode = ObsidianChrome.lightMode
+        val restingPillColor = ObsidianChrome.exactPillSurfaceColor(isLightMode, detailPillTint)
+        val restingPillBorder = remember(isLightMode) { ObsidianChrome.exactPillBorderBrush(isLightMode) }
         val (_, morphAccentColor) = rememberMorphAccentPair(playbackState.nowPlaying.artworkUri)
         val auraPaintNeeded = !PerformanceMode.isReducedEffects()
 
@@ -326,14 +338,21 @@ fun UnifiedPlayerOverlay(
                             cornerRadiusPx = geom.cornerRadiusPx,
                         )
                     }
-                    // Draw the frozen backdrop inside the moving pill clip, outside the player background deck.
-                    .frozenPlayerGlassSurface(
-                        strength = {
-                            val p = morphController.currentProgress
-                            if (p < 0.87f) 1f else 0f
-                        },
-                        imageOpacity = 0.58f,
-                    )
+                    // Light mode holds its exact resting pill color until the gradient fades over it (0.40..0.87).
+                    // Dark mode keeps a matching translucent tint while the live gradient blooms immediately (0..0.40).
+                    .drawBehind {
+                        if (!morphController.isVisible) return@drawBehind
+                        val p = morphController.currentProgress
+                        if (p >= 0.90f && !morphController.isDragging) return@drawBehind
+                        if (isLightMode) {
+                            drawRect(color = restingPillColor)
+                        } else {
+                            val backingAlpha = (1f - phaseProgress(p, 0.0f, 0.40f)).coerceIn(0f, 1f) * 0.72f
+                            if (backingAlpha > 0.01f) {
+                                drawRect(color = Color.Black.copy(alpha = backingAlpha))
+                            }
+                        }
+                    }
             ) {
                 PlayerScreen(
                     hazeState = hazeState,
@@ -394,7 +413,7 @@ fun UnifiedPlayerOverlay(
                         if (!morphController.isVisible) return@drawBehind
                         val p = morphController.currentProgress
                         if (p >= 0.998f && !morphController.isDragging) return@drawBehind
-                        val rimEnvelope = (1f - phaseProgress(p, 0.42f, 0.80f)).coerceIn(0f, 1f)
+                        val rimEnvelope = (1f - phaseProgress(p, 0.36f, 0.62f)).coerceIn(0f, 1f)
                         if (rimEnvelope <= 0.01f) return@drawBehind
                         val geom = computeMorphedContainerGeometry(
                             startRect = startRectProvider(),
@@ -403,16 +422,16 @@ fun UnifiedPlayerOverlay(
                             screenHeightPx = screenHeightPx,
                             progress = p
                         )
-                        val glow = computeMorphOpticalGlowAlpha(p)
-                        val strokePx = lerpFloat(1.1.dp.toPx(), 1.8.dp.toPx(), glow)
+                        val strokePx = 0.75.dp.toPx()
                         drawRoundRect(
-                            color = Color.White.copy(alpha = (0.18f + 0.28f * glow) * rimEnvelope),
+                            brush = restingPillBorder,
                             topLeft = Offset(geom.left + strokePx * 0.5f, geom.top + strokePx * 0.5f),
                             size = Size(
                                 (geom.width - strokePx).coerceAtLeast(1f),
                                 (geom.height - strokePx).coerceAtLeast(1f)
                             ),
                             cornerRadius = CornerRadius((geom.cornerRadiusPx - strokePx * 0.5f).coerceAtLeast(0f)),
+                            alpha = rimEnvelope,
                             style = Stroke(width = strokePx)
                         )
                     }
@@ -468,6 +487,15 @@ private fun BoxScope.SharedMorphControlsLayer(
     onPrevious: () -> Unit,
     onAlbumClick: (String) -> Unit
 ) {
+    val inkBlend by remember(morphController) {
+        derivedStateOf {
+            ObsidianChrome.morphInkProgress(ObsidianChrome.lightMode, morphController.currentProgress)
+        }
+    }
+    val classicGeometry = LocalClassicMiniPlayerDock.current
+    val miniPlayerInk = lerpColor(Color.Black, Color.White, inkBlend)
+    val playCircleColor = lerpColor(Color.Black, Color.White, inkBlend)
+    val playIconTint = lerpColor(Color.White, Color.Black, inkBlend)
     val currentTitle = deckState.displayTitle.ifBlank { playbackState.nowPlaying.title ?: "Now Playing" }
     val density = LocalDensity.current
     val isLandscape = screenWidthPx > screenHeightPx
@@ -538,9 +566,9 @@ private fun BoxScope.SharedMorphControlsLayer(
                     val fade = (1f - phaseProgress(p, 0f, 0.20f)).coerceIn(0f, 1f)
                     alpha = fade
                     val sr = startRectProvider()
-                    val artMarginX = if (mode == MiniPlayerEntryMode.CIRCLE) 7.dp.toPx() else 6.dp.toPx()
-                    translationX = sr.left + artMarginX + 12.dp.toPx()
-                    translationY = sr.top + 7.dp.toPx() + 12.dp.toPx()
+                    val artMarginX = (when { classicGeometry && mode == MiniPlayerEntryMode.CIRCLE -> 7.dp; classicGeometry -> 6.dp; mode == MiniPlayerEntryMode.CIRCLE -> 9.dp; else -> ObsidianLayout.gutter }).toPx()
+                    translationX = sr.left + artMarginX + ((if (classicGeometry) 44.dp else ObsidianLayout.playerArt) - 20.dp).toPx() / 2
+                    translationY = sr.top + (sr.height - 20.dp.toPx()) * 0.5f
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -591,10 +619,10 @@ private fun BoxScope.SharedMorphControlsLayer(
                         translationY = lerpFloat(targetY + 26.dp.toPx(), targetY, eased) + lyricsTy
                     } else {
                         val eased = FluidMorphCurve.transform(p)
-                        val s = lerpFloat(14f / titleFontSizeSp, 1f, eased)
-                        val pillStartX = sr.left + 58.dp.toPx()
+                        val s = lerpFloat((if (classicGeometry) 14f else 15f) / titleFontSizeSp, 1f, eased)
+                        val pillStartX = sr.left + (if (classicGeometry) 58.dp else ObsidianLayout.gutter * 2 + ObsidianLayout.playerArt).toPx()
                         val pillCenterY = sr.top + sr.height * 0.5f
-                        val pillTop = pillCenterY - (size.height * 0.5f)
+                        val pillTop = pillCenterY - (size.height * 0.5f) - (if (classicGeometry) 0.dp else 8.dp).toPx()
                         alpha = lyricsFade * canvasFade
                         transformOrigin = TransformOrigin(0f, 0.5f)
                         scaleX = s
@@ -620,7 +648,7 @@ private fun BoxScope.SharedMorphControlsLayer(
                     fontSize = titleFontSizeSp.sp,
                     lineHeight = titleLineHeightSp.sp
                 ),
-                color = Color.White,
+                color = miniPlayerInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -668,9 +696,21 @@ private fun BoxScope.SharedMorphControlsLayer(
                         scaleY = s
                         translationX = cx - baseHalf
                         translationY = cy - baseHalf + lyricsTy
+                    } else if (!classicGeometry) {
+                        val eased = FluidMorphCurve.transform(p)
+                        val startCx = sr.right - (ObsidianLayout.playerControlsEnd + ObsidianLayout.touch * 2.5f).toPx()
+                        val startCy = sr.center.y
+                        val s = lerpFloat(ObsidianLayout.touch.toPx() / skipBtnSize.toPx(), 1f, eased)
+                        val cx = lerpFloat(startCx, targetCoordinates.previousCenterX, eased)
+                        val cy = lerpFloat(startCy, targetCoordinates.controlsCenterY, eased) - sin(PI.toFloat() * p.coerceIn(0f, 1f)) * 8.dp.toPx()
+                        alpha = lyricsFade * canvasFade
+                        scaleX = s
+                        scaleY = s
+                        translationX = cx - baseHalf
+                        translationY = cy - baseHalf + lyricsTy
                     } else {
                         val playEased = FluidMorphCurve.transform(p)
-                        val playStartCx = sr.right - 90.dp.toPx()
+                        val playStartCx = sr.right - (if (classicGeometry) 76.dp else ObsidianLayout.playerControlsEnd + ObsidianLayout.touch * 1.5f).toPx()
                         val playStartCy = sr.top + sr.height * 0.5f
                         val playLiveX = lerpFloat(playStartCx, targetCoordinates.playPauseCenterX, playEased)
                         val playLiveY = lerpFloat(playStartCy, targetCoordinates.controlsCenterY, playEased)
@@ -692,7 +732,7 @@ private fun BoxScope.SharedMorphControlsLayer(
             ObsidianSkipButton(
                 isNext = false,
                 iconSize = skipIconSize,
-                tint = Color.White,
+                tint = miniPlayerInk,
                 enabled = isMainControlsEnabled,
                 onClick = { if (isMainControlsEnabled) onPrevious() },
                 modifier = Modifier.size(skipBtnSize)
@@ -703,8 +743,8 @@ private fun BoxScope.SharedMorphControlsLayer(
             isPlaying = playbackState.isPlaying,
             isBuffering = playbackState.isBuffering,
             iconSize = playIconSize,
-            tint = Color.Black,
-            circleBackgroundColor = Color.White,
+            tint = playIconTint,
+            circleBackgroundColor = playCircleColor,
             pressable = true,
             enabled = isMainControlsEnabled,
             onClick = onPlayPause,
@@ -747,9 +787,9 @@ private fun BoxScope.SharedMorphControlsLayer(
                         translationY = cy - baseHalf + lyricsTy
                     } else {
                         val eased = FluidMorphCurve.transform(p)
-                        val startCx = sr.right - 90.dp.toPx()
+                        val startCx = sr.right - (if (classicGeometry) 76.dp else ObsidianLayout.playerControlsEnd + ObsidianLayout.touch * 1.5f).toPx()
                         val startCy = sr.top + sr.height * 0.5f
-                        val s = lerpFloat(44.dp.toPx() / playBtnSize.toPx(), 1f, eased)
+                        val s = lerpFloat((if (classicGeometry) 40.dp else ObsidianLayout.touch).toPx() / playBtnSize.toPx(), 1f, eased)
                         val cx = lerpFloat(startCx, targetCoordinates.playPauseCenterX, eased)
                         val cy = lerpFloat(startCy, targetCoordinates.controlsCenterY, eased) - sin(PI.toFloat() * p.coerceIn(0f, 1f)) * 10.dp.toPx()
                         alpha = lyricsFade * canvasFade
@@ -805,9 +845,9 @@ private fun BoxScope.SharedMorphControlsLayer(
                         translationY = cy - baseHalf + lyricsTy
                     } else {
                         val eased = FluidMorphCurve.transform(p)
-                        val startCx = sr.right - 34.dp.toPx()
+                        val startCx = sr.right - (if (classicGeometry) 30.dp else ObsidianLayout.playerControlsEnd + ObsidianLayout.touch / 2).toPx()
                         val startCy = sr.top + sr.height * 0.5f
-                        val s = lerpFloat(44.dp.toPx() / skipBtnSize.toPx(), 1f, eased)
+                        val s = lerpFloat((if (classicGeometry) 40.dp else ObsidianLayout.touch).toPx() / skipBtnSize.toPx(), 1f, eased)
                         val cx = lerpFloat(startCx, targetCoordinates.nextCenterX, eased)
                         val cy = lerpFloat(startCy, targetCoordinates.controlsCenterY, eased) - sin(PI.toFloat() * p.coerceIn(0f, 1f)) * 8.dp.toPx()
                         alpha = lyricsFade * canvasFade
@@ -822,7 +862,7 @@ private fun BoxScope.SharedMorphControlsLayer(
             ObsidianSkipButton(
                 isNext = true,
                 iconSize = skipIconSize,
-                tint = Color.White,
+                tint = miniPlayerInk,
                 enabled = isMainControlsEnabled,
             onClick = { if (isMainControlsEnabled) onNext() },
             modifier = Modifier.size(skipBtnSize)
@@ -879,8 +919,10 @@ private fun MorphingProgressRingToBar(
         val barRight = (tr.right - capInset).coerceAtLeast(barLeft + 16f)
         val barCy = (tr.top + tr.bottom) * 0.5f
 
-        val trackColor = Color.White.copy(alpha = 0.16f * finalAlpha)
-        val activeColor = Color.White.copy(alpha = finalAlpha)
+        val inkT = ObsidianChrome.morphInkProgress(ObsidianChrome.lightMode, p)
+        val baseInk = lerpColor(Color.Black, Color.White, inkT)
+        val trackColor = baseInk.copy(alpha = 0.16f * finalAlpha)
+        val activeColor = baseInk.copy(alpha = finalAlpha)
         val strokeW = lerpFloat(3.dp.toPx(), 3.5.dp.toPx(), t)
 
         trackPath.rewind()

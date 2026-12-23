@@ -5,10 +5,13 @@ import com.varun.obsidian.core.audio.MusicQuality
 import com.varun.obsidian.core.data.local.UserPreferencesManager
 import com.varun.obsidian.core.utils.ObsidianLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -18,6 +21,7 @@ object SourceResolver {
     internal const val URL_FAILURE_COOLDOWN_MS = 5 * 60 * 1000L
     internal const val LOSSLESS_SIBLING_GRACE_MS = 2_000L
     internal const val PARTIAL_BEST_SIBLING_GRACE_MS = 3_500L
+    internal const val HIGHER_RANK_GRACE_MS = 1_500L
 
     private var prefsManager: UserPreferencesManager? = null
     private val cooledDownHosts = com.varun.obsidian.core.playback.boundedLruMap<String, Long>(64)
@@ -162,27 +166,87 @@ object SourceResolver {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     internal suspend fun resolveCandidateSourcesParallel(
         candidateSources: List<MusicSource>,
         perSourceBudgetMs: Long,
+        priorityGraceMs: Long = HIGHER_RANK_GRACE_MS,
         resolver: suspend (MusicSource) -> SourceStream?,
     ): Pair<MusicSource, SourceStream>? = coroutineScope {
         if (candidateSources.isEmpty()) return@coroutineScope null
-        val jobs = candidateSources.map { source ->
-            async {
-                withTimeoutOrNull(perSourceBudgetMs) {
-                    resolver(source)
-                }?.let { source to it }
+        val rankByJob = LinkedHashMap<Deferred<Pair<MusicSource, SourceStream>?>, Int>(candidateSources.size)
+        val pending = ArrayList<Deferred<Pair<MusicSource, SourceStream>?>>(candidateSources.size)
+        for ((index, source) in candidateSources.withIndex()) {
+            val job = async {
+                try {
+                    withTimeoutOrNull(perSourceBudgetMs) {
+                        resolver(source)
+                    }?.let { source to it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ObsidianLog.w(TAG, "Candidate source ${source.displayName} failed: ${e.message}")
+                    null
+                }
             }
+            rankByJob[job] = index
+            pending.add(job)
         }
-        for (deferred in jobs) {
-            val winner = deferred.await()
-            if (winner != null) {
-                jobs.forEach { if (it !== deferred) it.cancel() }
-                return@coroutineScope winner
+
+        var bestRank = Int.MAX_VALUE
+        var bestWinner: Pair<MusicSource, SourceStream>? = null
+        var graceDeadlineNano: Long? = null
+        val effectiveGraceMs = priorityGraceMs.coerceIn(0L, perSourceBudgetMs.coerceAtLeast(0L))
+
+        try {
+            while (pending.isNotEmpty()) {
+                val hasPendingHigherRank = bestWinner != null && pending.any { rankByJob.getValue(it) < bestRank }
+                if (bestWinner != null && !hasPendingHigherRank) {
+                    return@coroutineScope bestWinner
+                }
+
+                val remainingGraceMs = if (hasPendingHigherRank) {
+                    val deadline = graceDeadlineNano ?: (System.nanoTime() + effectiveGraceMs * 1_000_000L).also {
+                        graceDeadlineNano = it
+                    }
+                    ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
+                } else {
+                    Long.MAX_VALUE
+                }
+                if (hasPendingHigherRank && remainingGraceMs <= 0L) {
+                    return@coroutineScope bestWinner
+                }
+
+                val completed = select<Deferred<Pair<MusicSource, SourceStream>?>?> {
+                    pending.forEach { job -> job.onAwait { job } }
+                    if (hasPendingHigherRank) {
+                        onTimeout(remainingGraceMs) { null }
+                    }
+                } ?: return@coroutineScope bestWinner
+
+                // Fold in any siblings that finished alongside this completion so rank order wins ties.
+                val ready = ArrayList<Deferred<Pair<MusicSource, SourceStream>?>>()
+                ready.add(completed)
+                pending.forEach { other ->
+                    if (other !== completed && other.isCompleted) ready.add(other)
+                }
+                pending.removeAll(ready.toSet())
+                for (job in ready) {
+                    val result = job.await() ?: continue
+                    val rank = rankByJob.getValue(job)
+                    if (rank < bestRank) {
+                        bestRank = rank
+                        bestWinner = result
+                    }
+                }
+                if (bestRank == 0) {
+                    return@coroutineScope bestWinner
+                }
             }
+            bestWinner
+        } finally {
+            pending.forEach { it.cancel() }
         }
-        null
     }
 
     enum class AudioQualityTier(val rank: Int) {

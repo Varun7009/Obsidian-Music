@@ -445,6 +445,19 @@ class DownloadRepository @Inject constructor(
         return downloadDao.getDownloadSync(videoId)?.also(::indexEntity)
     }
 
+    /** Fast in-memory check whether [videoId] currently has a completed download record. */
+    fun hasCachedCompletedDownload(videoId: String): Boolean {
+        val entry = downloadsById[videoId] ?: return false
+        return entry.status == DownloadState.COMPLETED.name && !entry.localFilePath.isNullOrBlank()
+    }
+
+    /** Removes a stale download record whose backing file was deleted externally. */
+    suspend fun forgetMissingDownload(videoId: String) = withContext(Dispatchers.IO) {
+        unindexEntity(videoId)
+        runCatching { downloadDao.deleteDownload(videoId) }
+            .onFailure { ObsidianLog.w("DownloadRepository", "Failed to forget missing download $videoId: ${it.message}") }
+    }
+
     suspend fun insertDownload(folderId: Long, download: DownloadEntity) {
         downloadDao.insertDownload(download)
         indexEntity(download)

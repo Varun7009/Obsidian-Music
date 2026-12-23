@@ -1,5 +1,6 @@
 package com.varun.obsidian.core.components
 
+import com.varun.obsidian.theme.ObsidianChrome
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -59,5 +60,7 @@ internal fun Modifier.detailBackGlass(backdrop: HazeState? = null): Modifier {
         }
         else -> Modifier.detailBackdropPreview(backdrop)
     }
-    return this.clip(CircleShape).then(face)
+    return this.clip(CircleShape).then(face).then(
+        if (ObsidianChrome.lightMode) Modifier.background(ObsidianChrome.lightBase.copy(alpha = 0.85f), CircleShape) else Modifier
+    )
 }

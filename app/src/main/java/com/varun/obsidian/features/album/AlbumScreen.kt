@@ -1,5 +1,9 @@
 package com.varun.obsidian.features.album
 
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.theme.ObsidianLayout
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.theme.ReportLightDetailTint
 import com.varun.obsidian.core.ui.backdropSource
 import com.varun.obsidian.core.components.detailBackGlass
 import com.varun.obsidian.core.components.detailBackGlassSource
@@ -7,6 +11,8 @@ import android.os.Build
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
+import androidx.compose.ui.focus.onFocusChanged
+import com.varun.obsidian.core.components.lightChromeOutline
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -84,6 +90,23 @@ data class AlbumArtworkPalette(
     val elevated: Color = Color.White.copy(alpha = 0.08f),
 )
 
+internal fun albumArtworkPalette(dominant: Color): AlbumArtworkPalette =
+    if (ObsidianChrome.lightMode) AlbumArtworkPalette(
+        wash = ObsidianChrome.detailWash(dominant),
+        onBackground = ObsidianChrome.lightInk,
+        onBackgroundVariant = ObsidianChrome.lightMuted,
+        accent = androidx.compose.ui.graphics.lerp(ObsidianChrome.lightInk, dominant, 0.23f),
+        divider = Color.Black.copy(alpha = 0.11f),
+        elevated = Color.Black.copy(alpha = 0.06f)
+    ) else AlbumArtworkPalette(
+        wash = dominant,
+        onBackground = Color.White,
+        onBackgroundVariant = Color.White.copy(alpha = 0.70f),
+        accent = Color.White,
+        divider = Color.White.copy(alpha = 0.10f),
+        elevated = Color.White.copy(alpha = 0.08f)
+    )
+
 @Composable
 fun AlbumScreen(
     browseId: String,
@@ -117,16 +140,8 @@ fun AlbumScreen(
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    val palette = remember(dominantColor) {
-        AlbumArtworkPalette(
-            wash = dominantColor,
-            onBackground = Color.White,
-            onBackgroundVariant = Color.White.copy(alpha = 0.70f),
-            accent = Color.White,
-            divider = Color.White.copy(alpha = 0.10f),
-            elevated = Color.White.copy(alpha = 0.08f)
-        )
-    }
+    val palette = albumArtworkPalette(dominantColor)
+    ReportLightDetailTint(palette.wash)
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -137,9 +152,7 @@ fun AlbumScreen(
             Box(modifier = Modifier.fillMaxSize()) {
                 when (val state = uiState) {
                     is FolderUiState.Loading -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                        }
+                        ReleaseLoadingSkeleton(albumHazeState, palette, withCredit = true, withSaveAction = true)
                     }
                     is FolderUiState.Error -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -192,7 +205,7 @@ fun AlbumScreen(
                                 .fillMaxSize()
                                 .background(palette.wash)
                         ) {
-                            val artHeight = (maxWidth / SLEEVE_RATIO).coerceAtMost(maxHeight * 0.6f)
+                            val artHeight = ReleaseGeometry.heroHeight(maxWidth, maxHeight)
 
                             // Dedicated hazeSource container for background + scrolling list (excluding back button)
                             Box(
@@ -217,7 +230,7 @@ fun AlbumScreen(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .landscapeSafeHorizontalPadding(),
-                                    contentPadding = PaddingValues(bottom = 140.dp)
+                                    contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current)
                                 ) {
                                 // Header
                                 item(key = "header") {
@@ -376,7 +389,7 @@ fun AlbumScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White,
+                            tint = ObsidianChrome.detailInk,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -480,16 +493,7 @@ internal fun ReleaseHeader(
     onArtistClick: ((String) -> Unit)? = null,
     releaseResult: SearchResult? = null,
 ) {
-    Box(Modifier.fillMaxWidth()) {
-        Spacer(Modifier.fillMaxWidth().height(artHeight + HEADER_DROP))
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(bottom = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+    ReleaseHeaderFrame(artHeight) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
@@ -535,13 +539,13 @@ internal fun ReleaseHeader(
             }
 
             if (songs.isNotEmpty()) {
-                val circleSize = 50.dp
-                Spacer(Modifier.height(16.dp))
+                val circleSize = ReleaseGeometry.actionSize
+                Spacer(Modifier.height(ReleaseGeometry.actionTop))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = HEADER_GUTTER),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(ReleaseGeometry.actionGap, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Shuffle Circle Button
@@ -549,7 +553,7 @@ internal fun ReleaseHeader(
                         modifier = Modifier
                             .size(circleSize)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
+                            .background(ObsidianChrome.detailInk.copy(alpha = 0.14f))
                             .pressableScale(hapticsEnabled = false)
                             .tapHapticClickable(onClick = onShuffle),
                         contentAlignment = Alignment.Center
@@ -557,7 +561,7 @@ internal fun ReleaseHeader(
                         Icon(
                             imageVector = Icons.Rounded.Shuffle,
                             contentDescription = "Shuffle",
-                            tint = Color.White,
+                            tint = ObsidianChrome.detailInk,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -567,7 +571,7 @@ internal fun ReleaseHeader(
                         modifier = Modifier
                             .height(circleSize)
                             .clip(RoundedCornerShape(25.dp))
-                            .background(Color.White)
+                            .background(ObsidianChrome.detailInk)
                             .pressableScale(hapticsEnabled = false)
                             .tapHapticClickable(onClick = onPlay)
                             .padding(horizontal = 26.dp),
@@ -580,14 +584,14 @@ internal fun ReleaseHeader(
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Play",
-                                tint = Color.Black,
+                                tint = ObsidianChrome.neutral(Color.Black, Color.White),
                                 modifier = Modifier.size(26.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Play",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = Color.Black
+                                color = ObsidianChrome.neutral(Color.Black, Color.White)
                             )
                         }
                     }
@@ -597,7 +601,7 @@ internal fun ReleaseHeader(
                         modifier = Modifier
                             .size(circleSize)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
+                            .background(ObsidianChrome.detailInk.copy(alpha = 0.14f))
                             .pressableScale(hapticsEnabled = false)
                             .tapHapticClickable(onClick = onSearch),
                         contentAlignment = Alignment.Center
@@ -605,7 +609,7 @@ internal fun ReleaseHeader(
                         Icon(
                             imageVector = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = "Search",
-                            tint = Color.White,
+                            tint = ObsidianChrome.detailInk,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -616,7 +620,7 @@ internal fun ReleaseHeader(
                             modifier = Modifier
                                 .size(circleSize)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
+                                .background(ObsidianChrome.detailInk.copy(alpha = 0.14f))
                                 .pressableScale(),
                             contentAlignment = Alignment.Center
                         ) {
@@ -629,7 +633,6 @@ internal fun ReleaseHeader(
                     }
                 }
             }
-        }
     }
 }
 
@@ -640,12 +643,14 @@ internal fun DetailSearchField(
     palette: AlbumArtworkPalette,
     placeholder: String = "Search...",
 ) {
+    var searchFocused by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = HEADER_GUTTER, vertical = 8.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.12f))
+            .background(ObsidianChrome.detailInk.copy(alpha = if (ObsidianChrome.lightMode) 0.05f else 0.12f))
+            .lightChromeOutline(RoundedCornerShape(12.dp), emphasized = searchFocused)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -655,9 +660,9 @@ internal fun DetailSearchField(
             value = query,
             onValueChange = onQueryChange,
             singleLine = true,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = ObsidianChrome.detailInk),
             cursorBrush = SolidColor(palette.accent),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).onFocusChanged { searchFocused = it.hasFocus },
             decorationBox = { innerTextField ->
                 if (query.isEmpty()) {
                     Text(placeholder, color = palette.onBackgroundVariant, style = MaterialTheme.typography.bodyLarge)
@@ -747,12 +752,12 @@ private fun AlbumTrackItem(
                 .fillMaxWidth()
                 .background(Color.Transparent)
                 .clickable(onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = ReleaseGeometry.rowGutter, vertical = ReleaseGeometry.rowVertical),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Number index or now playing graphic eq
             Box(
-                modifier = Modifier.width(28.dp),
+                modifier = Modifier.width(ReleaseGeometry.trackNumber),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (isCurrent) {
@@ -772,7 +777,7 @@ private fun AlbumTrackItem(
             }
 
             // Thumbnail (52.dp, RoundedCornerShape 8.dp) with loading spinner
-            Box(modifier = Modifier.size(52.dp)) {
+            Box(modifier = Modifier.size(ReleaseGeometry.trackArt)) {
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val thumbUrl = song.thumbnailUrl.ifBlank { albumThumbnailUrl }
                 AsyncImage(
@@ -784,13 +789,13 @@ private fun AlbumTrackItem(
                     alignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(ReleaseGeometry.trackArtRadius))
                 )
                 if (isLoading) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)),
+                            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(ReleaseGeometry.trackArtRadius)),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(
@@ -802,7 +807,7 @@ private fun AlbumTrackItem(
                 }
             }
 
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(ReleaseGeometry.textGap))
 
             // Title & Artist
             Column(modifier = Modifier.weight(1f)) {
@@ -815,7 +820,7 @@ private fun AlbumTrackItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(ReleaseGeometry.titleMetadataGap))
                 Text(
                     text = song.uploader,
                     style = MaterialTheme.typography.bodyMedium.copy(color = palette.onBackgroundVariant),

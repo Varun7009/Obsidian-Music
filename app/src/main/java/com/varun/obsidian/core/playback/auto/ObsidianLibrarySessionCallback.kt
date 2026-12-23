@@ -1,6 +1,8 @@
 package com.varun.obsidian.core.playback.auto
 
+import android.content.Context
 import android.os.Bundle
+import android.provider.Settings
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -21,6 +23,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.varun.obsidian.R
 import com.varun.obsidian.core.playback.EXTRA_RAPID_PREVIOUS
+import com.varun.obsidian.core.utils.ObsidianLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,16 +70,66 @@ class ObsidianLibrarySessionCallback(
         fun onManualQualityUpgrade()
         fun onRevertOriginalAudio()
         fun onAutoConnectionChanged(connected: Boolean)
+        fun isControllerAllowed(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean = true
     }
 
     companion object {
         const val ACTION_AUTO_CYCLE_REPEAT = "ACTION_AUTO_CYCLE_REPEAT"
+        internal const val MAX_RESUMPTION_WINDOW = 50
+        private const val TAG = "ObsidianSessionCallback"
+
+        private val TRUSTED_CONTROLLER_PACKAGES = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.bluetooth",
+            "com.google.android.gms",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.projection.gearhead",
+            "com.google.android.wearable.app",
+        )
+
+        internal fun isControllerAllowed(
+            packageName: String,
+            ownPackage: String,
+            trusted: Boolean,
+            automotive: Boolean,
+            autoCompanion: Boolean,
+            mediaControlGranted: Boolean = false,
+        ): Boolean = packageName == ownPackage ||
+            trusted ||
+            mediaControlGranted ||
+            automotive ||
+            autoCompanion ||
+            packageName in TRUSTED_CONTROLLER_PACKAGES
+
+        internal fun hasNotificationListenerGrant(context: Context, packageName: String): Boolean {
+            if (packageName.isBlank()) return false
+            val enabled = runCatching {
+                Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+            }.getOrNull().orEmpty()
+            return enabled.split(':').any { entry ->
+                entry.substringBefore('/') == packageName
+            }
+        }
+
+        internal fun boundedResumptionWindow(count: Int, currentIndex: Int, maxSize: Int = MAX_RESUMPTION_WINDOW): IntRange {
+            if (count <= 0 || maxSize <= 0) return IntRange.EMPTY
+            val safeIndex = currentIndex.coerceIn(0, count - 1)
+            if (count <= maxSize) return 0 until count
+            val half = maxSize / 2
+            val start = (safeIndex - half).coerceIn(0, count - maxSize)
+            return start until (start + maxSize)
+        }
     }
 
     override fun onConnect(
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): MediaSession.ConnectionResult {
+        if (!host.isControllerAllowed(session, controller)) {
+            ObsidianLog.w(TAG, "Rejected unauthorized MediaSession controller: ${controller.packageName}")
+            return MediaSession.ConnectionResult.reject()
+        }
         val baseResult = super.onConnect(session, controller)
         val availableSessionCommands = baseResult.availableSessionCommands
             .buildUpon()
@@ -322,12 +375,35 @@ class ObsidianLibrarySessionCallback(
         isForPlayback: Boolean,
     ): ListenableFuture<MediaItemsWithStartPosition> {
         return futureFrom {
-            val resumption = playbackResolver.resolvePlaybackResumption()
-                ?: throw IllegalStateException("No resumable playback queue available")
-            withContext(Dispatchers.Main.immediate) {
-                mediaSession.player.repeatMode = resumption.repeatMode
+            // 1. Reuse the live queue (bounded to avoid Binder transaction limits on large playlists).
+            val fromLiveQueue = withContext(Dispatchers.Main.immediate) {
+                val player = mediaSession.player
+                val count = player.mediaItemCount
+                if (count <= 0) return@withContext null
+                val currentIndex = player.currentMediaItemIndex.coerceIn(0, count - 1)
+                val window = boundedResumptionWindow(count, currentIndex)
+                val items = window.map { player.getMediaItemAt(it) }
+                MediaItemsWithStartPosition(
+                    ImmutableList.copyOf(items),
+                    currentIndex - window.first,
+                    player.currentPosition.coerceAtLeast(0L),
+                )
             }
-            resumption.itemsWithStartPosition
+            if (fromLiveQueue != null) {
+                return@futureFrom fromLiveQueue
+            }
+
+            // 2. Restore saved checkpoint -> history -> completed downloads.
+            val resumption = playbackResolver.resolvePlaybackResumption()
+            if (resumption != null && resumption.itemsWithStartPosition.mediaItems.isNotEmpty()) {
+                withContext(Dispatchers.Main.immediate) {
+                    mediaSession.player.repeatMode = resumption.repeatMode
+                }
+                return@futureFrom resumption.itemsWithStartPosition
+            }
+
+            // 3. Return empty instead of throwing so System UI / Bluetooth / Auto degrade gracefully.
+            MediaItemsWithStartPosition(ImmutableList.of(), 0, 0L)
         }
     }
 

@@ -14,6 +14,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.varun.obsidian.core.components.ObsidianDialog
+import com.varun.obsidian.core.components.LightModalStyle
+import com.varun.obsidian.core.components.lightModalTextFieldColors
+import com.varun.obsidian.theme.ObsidianChrome
+
 import com.varun.obsidian.core.components.ObsidianSwitch
 import com.varun.obsidian.core.data.local.UserPreferencesManager
 
@@ -26,6 +30,7 @@ fun SpotifyCanvasAuthDialog(
     var autoHideInput by remember { mutableStateOf(userPreferencesManager.spotifyCanvasAutoHide) }
 
     ObsidianDialog(
+        useLightThemePalette = true,
         onDismissRequest = onDismiss,
         containerColor = Color.Black,
         borderColor = Color.White.copy(alpha = 0.10f),
@@ -49,13 +54,13 @@ fun SpotifyCanvasAuthDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF141417))
+                        .background(ObsidianChrome.neutral(Color(0xFF141417), LightModalStyle.disabled))
                         .padding(12.dp)
                 ) {
                     Text(
                         text = "1. Sign in at open.spotify.com in a web browser.\n2. Open Developer Tools, then Application > Cookies.\n3. Copy the value of the sp_dc cookie.\n4. Paste it into the box below.",
                         style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                        color = Color(0xFF8E95A5)
+                        color = ObsidianChrome.neutral(Color(0xFF8E95A5), LightModalStyle.supporting)
                     )
                 }
 
@@ -65,10 +70,10 @@ fun SpotifyCanvasAuthDialog(
                 OutlinedTextField(
                     value = tokenInput,
                     onValueChange = { tokenInput = it },
-                    placeholder = { Text("Paste sp_dc cookie here", color = Color(0xFF6B7280)) },
-                    label = { Text("sp_dc token", color = Color(0xFF9CA3AF)) },
+                    placeholder = { Text("Paste sp_dc cookie here", color = ObsidianChrome.neutral(Color(0xFF6B7280), LightModalStyle.quiet)) },
+                    label = { Text("sp_dc token", color = ObsidianChrome.neutral(Color(0xFF9CA3AF), LightModalStyle.supporting)) },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
+                    colors = if (ObsidianChrome.lightMode) lightModalTextFieldColors() else OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
                         focusedBorderColor = Color.White.copy(alpha = 0.5f),
@@ -85,7 +90,7 @@ fun SpotifyCanvasAuthDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF141417))
+                        .background(ObsidianChrome.neutral(Color(0xFF141417), LightModalStyle.disabled))
                         .clickable { autoHideInput = !autoHideInput }
                         .padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -94,13 +99,13 @@ fun SpotifyCanvasAuthDialog(
                     Text(
                         text = "Auto-hide controls after 5 seconds",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
+                        color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
                     ObsidianSwitch(
                         checked = autoHideInput,
                         onCheckedChange = { autoHideInput = it },
-                        activeColor = Color.White
+                        activeColor = ObsidianChrome.neutral(Color.White, LightModalStyle.selected)
                     )
                 }
 
@@ -116,7 +121,7 @@ fun SpotifyCanvasAuthDialog(
                     ) {
                         Text(
                             text = "Disconnect / Clear Token",
-                            color = Color(0xFFFF5252),
+                            color = ObsidianChrome.neutral(Color(0xFFFF5252), LightModalStyle.destructive),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )

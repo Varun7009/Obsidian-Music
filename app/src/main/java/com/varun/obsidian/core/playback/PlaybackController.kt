@@ -434,7 +434,7 @@ class PlaybackController @Inject constructor(
                 queueManager.setContext(saved.context, saved.shuffled, saved.source)
                 _playbackState.update { it.copy(originalQueue = saved.source) }
                 controller.setMediaItems(saved.items, saved.index, saved.position)
-                if (resume) controller.play()
+                if (resume && !discoveryAudioOwned) controller.play()
             } catch (failure: RuntimeException) {
                 if (controller.mediaItemCount == 0) queueManager.invalidate()
                 Log.w(TAG, "Could not restore session (${failure.javaClass.simpleName})")
@@ -526,6 +526,7 @@ class PlaybackController @Inject constructor(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 mediaController?.let { controller ->
+                    if (discoveryAudioOwned && playWhenReady) controller.pause()
                     syncActiveMediaItemIfChanged(controller)
                     _playbackState.value = _playbackState.value.copy(isPlaying = controller.isPlaying)
                     if (controller.isPlaying || (playWhenReady && controller.playbackState != Player.STATE_ENDED && controller.playbackState != Player.STATE_IDLE)) {
@@ -994,7 +995,20 @@ class PlaybackController @Inject constructor(
         return itemType in setOf("album", "playlist", "artist")
     }
 
+    private var discoveryAudioOwned = false
+
+    /** Pause only Obsidian's normal player. Queue, position and quality settings stay as-is. */
+    internal fun setDiscoveryAudioOwned(owned: Boolean) {
+        discoveryAudioOwned = owned
+        if (!owned) return
+        resumeAfterRestore = false
+        val controller = mediaController
+        if (controller != null) controller.pause()
+        else whenConnected { if (discoveryAudioOwned) it.pause() }
+    }
+
     fun playTrack(mediaItem: MediaItem) {
+        if (discoveryAudioOwned) return
         if (isCollectionContainerItem(mediaItem)) return
         ensureServiceStarted()
         resumeAfterRestore = false
@@ -1080,7 +1094,7 @@ class PlaybackController @Inject constructor(
         shuffle: Boolean = false,
         selectedRow: Boolean = false
     ) {
-        if (mediaItems.isEmpty()) return
+        if (discoveryAudioOwned || mediaItems.isEmpty()) return
         val requestedStart = mediaItems.getOrNull(startIndex)
         val playableItems = mediaItems.filterNot(::isCollectionContainerItem)
         if (playableItems.isEmpty()) return
@@ -1178,6 +1192,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun resumePlayback() {
+        if (discoveryAudioOwned) return
         ensureServiceStarted()
         val controller = mediaController
         if (controller == null) {

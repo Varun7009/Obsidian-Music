@@ -228,6 +228,8 @@ internal fun LiquidPopupOverlay(
     maxCornerRadius: Dp = 32.dp,
     onTriggerAlphaChanged: ((Float) -> Unit)? = null,
     triggerContent: (@Composable () -> Unit)? = null,
+    betweenScrimAndCard: (@Composable () -> Unit)? = null,
+    onOverlayMountedChanged: ((Boolean) -> Unit)? = null,
     expandedContent: @Composable (availableHeightDp: Float) -> Unit,
 ) {
     var frame by remember { mutableStateOf(notificationFrame(0f, true)) }
@@ -269,6 +271,11 @@ internal fun LiquidPopupOverlay(
     }
 
     if (mounted || visible) {
+        val currentMountedCallback by rememberUpdatedState(onOverlayMountedChanged)
+        DisposableEffect(Unit) {
+            currentMountedCallback?.invoke(true)
+            onDispose { currentMountedCallback?.invoke(false) }
+        }
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val density = LocalDensity.current
         val scrimMaxAlpha = if (hazeState != null) 0.45f else 0.60f
@@ -373,8 +380,14 @@ internal fun LiquidPopupOverlay(
                     }
                 }
 
+            if (betweenScrimAndCard != null) {
+                Box(Modifier.fillMaxSize().zIndex(0.5f)) {
+                    betweenScrimAndCard()
+                }
+            }
+
             BoxWithConstraints(
-                modifier = surfaceModifier.safeDrawingPadding().imePadding(),
+                modifier = Modifier.zIndex(1f).then(surfaceModifier).safeDrawingPadding().imePadding(),
                 contentAlignment = Alignment.Center,
             ) {
                 val availableHeightDp = maxHeight.value
@@ -396,7 +409,7 @@ internal fun LiquidPopupOverlay(
             if (triggerContent != null && overlayOwnsTrigger && frame.bell > 0f) {
                 Box(
                     modifier = Modifier
-                        .zIndex(1f)
+                        .zIndex(2f)
                         .graphicsLayer {
                             val spec = computeLiquidPopupBounds(
                                 source = sourceBounds,

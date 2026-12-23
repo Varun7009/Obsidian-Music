@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="refactor_songs_count">
+        <item quantity="one">%d song</item>
+        <item quantity="other">%d songs</item>
+    </plurals>
+    <plurals name="refactor_favorite_tracks_count">
+        <item quantity="one">%d favorite track</item>
+        <item quantity="other">%d favorite tracks</item>
+    </plurals>
+    <plurals name="refactor_device_songs_count">
+        <item quantity="one">%d song on device</item>
+        <item quantity="other">%d songs on device</item>
+    </plurals>
+</resources>

@@ -1,5 +1,7 @@
 package com.varun.obsidian.core.components
 
+import com.varun.obsidian.theme.ObsidianChrome
+
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.background
@@ -33,6 +35,14 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import com.varun.obsidian.core.ui.backdropEffect
 
+/** Keep the existing outline-free Dark design; focus raises the light outline's contrast. */
+internal fun Modifier.lightChromeOutline(shape: Shape, emphasized: Boolean = false): Modifier =
+    if (ObsidianChrome.lightMode) border(
+        width = if (emphasized) 1.dp else 0.75.dp,
+        color = ObsidianChrome.lightInk.copy(alpha = if (emphasized) 0.38f else 0.16f),
+        shape = shape
+    ) else this
+
 fun Modifier.obsidianCard(): Modifier = composed {
     this
         .clip(RoundedCornerShape(16.dp))
@@ -44,11 +54,12 @@ fun Modifier.tapHapticClickable(
     enabled: Boolean = true,
     onClickLabel: String? = null,
     role: Role? = null,
+    hapticProfile: HapticProfile = HapticProfile.TAP,
     onClick: () -> Unit,
 ): Modifier = composed {
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = rememberObsidianHaptics()
     clickable(enabled = enabled, onClickLabel = onClickLabel, role = role) {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        performHaptic(hapticProfile)
         onClick()
     }
 }
@@ -59,11 +70,12 @@ fun Modifier.tapHapticClickable(
     enabled: Boolean = true,
     onClickLabel: String? = null,
     role: Role? = null,
+    hapticProfile: HapticProfile = HapticProfile.TAP,
     onClick: () -> Unit,
 ): Modifier = composed {
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = rememberObsidianHaptics()
     clickable(interactionSource, indication, enabled, onClickLabel, role) {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        performHaptic(hapticProfile)
         onClick()
     }
 }
@@ -164,14 +176,24 @@ fun Modifier.obsidianMinimalGlassEffect(
     shape: Shape,
     blurRadius: Dp = 25.dp,
     blurEnabledProvider: () -> Boolean = { true },
+    useDetailTint: Boolean = false,
 ): Modifier {
-    val style = remember(blurRadius) {
+    val lightMode = ObsidianChrome.lightMode
+    val detailTint = com.varun.obsidian.theme.LocalMiniPlayerDetailTint.current
+    val lightBase = detailTint.takeIf { useDetailTint && it != Color.Unspecified } ?: ObsidianChrome.lightBase
+    val fallback = ObsidianChrome.neutral(MinimalBarFallbackColor, lightBase.copy(alpha = 0.98f))
+    val fill = ObsidianChrome.neutral(MinimalBarBackgroundColor, lightBase.copy(alpha = 0.91f))
+    val sheen = ObsidianChrome.neutral(MinimalBarTintColor, Color.White.copy(alpha = 0.07f))
+    val border = if (lightMode) Brush.linearGradient(
+        listOf(Color.White.copy(alpha = 0.92f), ObsidianChrome.lightInk.copy(alpha = 0.105f))
+    ) else MinimalBarBorderBrush
+    val style = remember(blurRadius, lightMode, lightBase) {
         HazeStyle(
             blurRadius = blurRadius,
-            backgroundColor = MinimalBarBackgroundColor,
-            tint = HazeTint(MinimalBarTintColor),
+            backgroundColor = fill,
+            tint = HazeTint(sheen),
             noiseFactor = 0.05f,
-            fallbackTint = HazeTint(MinimalBarFallbackColor),
+            fallbackTint = HazeTint(fallback),
         )
     }
 
@@ -184,10 +206,13 @@ fun Modifier.obsidianMinimalGlassEffect(
             canDrawArea = { blurEnabledProvider() }
         }
     } else {
-        modifier.background(MinimalBarFallbackColor)
+        modifier.background(fallback)
     }
 
-    return modifier.border(0.75.dp, MinimalBarBorderBrush, shape)
+    // Haze's temporary texture can be darker or more saturated than its fallback.
+    // A final translucent wash keeps icon contrast stable without dropping the blur.
+    if (lightMode) modifier = modifier.background(lightBase.copy(alpha = ObsidianChrome.lightDockStabilizer.alpha))
+    return modifier.border(0.75.dp, border, shape)
 }
 
 /**

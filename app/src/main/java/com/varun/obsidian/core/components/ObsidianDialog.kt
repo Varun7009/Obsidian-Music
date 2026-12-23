@@ -29,12 +29,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.theme.ObsidianLightPalette
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.platform.LocalView
@@ -46,6 +55,77 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import dev.chrisbanes.haze.HazeState
+
+internal object LightModalStyle {
+    val surface = ObsidianLightPalette.bgSurface
+    val field = ObsidianLightPalette.bgCanvas
+    val title = ObsidianLightPalette.textPrimary
+    val supporting = ObsidianLightPalette.textSecondary
+    val quiet = ObsidianLightPalette.textTertiary
+    val border = ObsidianLightPalette.outline
+    val fieldBorder = Color(0xFF777A87)
+    val selected = ObsidianLightPalette.accentPrimary
+    val onSelected = ObsidianLightPalette.onAccent
+    val disabled = ObsidianLightPalette.bgSurfaceElevated
+    val destructive = Color(0xFFAA271D)
+}
+
+@Composable
+internal fun lightModalTextFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = LightModalStyle.title,
+    unfocusedTextColor = LightModalStyle.title,
+    disabledTextColor = LightModalStyle.quiet,
+    focusedContainerColor = LightModalStyle.field,
+    unfocusedContainerColor = LightModalStyle.field,
+    disabledContainerColor = LightModalStyle.disabled,
+    focusedBorderColor = LightModalStyle.selected,
+    unfocusedBorderColor = LightModalStyle.fieldBorder,
+    disabledBorderColor = LightModalStyle.border,
+    cursorColor = LightModalStyle.selected,
+    focusedLabelColor = LightModalStyle.selected,
+    unfocusedLabelColor = LightModalStyle.supporting,
+    focusedPlaceholderColor = LightModalStyle.quiet,
+    unfocusedPlaceholderColor = LightModalStyle.quiet,
+    disabledPlaceholderColor = LightModalStyle.quiet,
+)
+
+internal data class ObsidianPopupColors(
+    val panel: Color?,
+    val primary: Color,
+    val secondary: Color,
+    val useLightActions: Boolean,
+)
+
+internal val LocalObsidianPopupColors = compositionLocalOf {
+    ObsidianPopupColors(null, Color.White, Color.White.copy(alpha = 0.72f), false)
+}
+
+internal fun popupContrast(foreground: Color, surface: Color): Float {
+    val foregroundLuma = foreground.compositeOver(surface).luminance()
+    val surfaceLuma = surface.luminance()
+    return (maxOf(foregroundLuma, surfaceLuma) + 0.05f) / (minOf(foregroundLuma, surfaceLuma) + 0.05f)
+}
+
+internal fun resolveObsidianPopupColors(
+    lightMode: Boolean,
+    requestedSurface: Color?,
+    forceLightSurface: Boolean,
+    artworkGlass: Boolean,
+): ObsidianPopupColors {
+    val legacyDark = Color(0xFF1E2028)
+    val explicit = requestedSurface?.takeUnless { it == Color.Unspecified || it.alpha <= 0f }
+    val panel = if (lightMode && (forceLightSurface || (explicit == null && !artworkGlass))) LightModalStyle.surface else explicit
+    val resolvedSurface = if (panel == null) legacyDark else panel.compositeOver(
+        if (lightMode && !artworkGlass) ObsidianLightPalette.bgCanvas else legacyDark
+    )
+    val preferredPrimary = if (popupContrast(LightModalStyle.title, resolvedSurface) > popupContrast(Color.White, resolvedSurface)) {
+        LightModalStyle.title
+    } else Color.White
+    val primary = preferredPrimary.takeIf { popupContrast(it, resolvedSurface) >= 4.5f } ?: Color.Black
+    val preferredSecondary = if (primary == Color.White) Color.White.copy(alpha = 0.72f) else LightModalStyle.supporting
+    val secondary = preferredSecondary.takeIf { popupContrast(it, resolvedSurface) >= 4.5f } ?: primary
+    return ObsidianPopupColors(panel, primary, secondary, primary != Color.White)
+}
 
 internal data class DialogLayoutMetrics(
     val maxHeightDp: Float,
@@ -99,12 +179,26 @@ fun ObsidianDialog(
     liquidAnchorEdge: LiquidAnchorEdge = LiquidAnchorEdge.BOTTOM_CENTER,
     onLiquidTriggerAlpha: ((Float) -> Unit)? = null,
     liquidTriggerContent: (@Composable () -> Unit)? = null,
+    useLightThemePalette: Boolean = false,
+    confirmEnabled: Boolean = true,
+    betweenScrimAndCard: (@Composable () -> Unit)? = null,
+    onOverlayMountedChanged: ((Boolean) -> Unit)? = null,
     content: @Composable (ColumnScope.() -> Unit)? = null
 ) {
     var isVisible by remember { mutableStateOf(false) }
     LaunchedEffect(visible) { isVisible = visible }
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val artworkGlass = !useDialogWindow && (hazeState != null || liquidSourceBounds != null)
+    val popupColors = resolveObsidianPopupColors(
+        lightMode = ObsidianChrome.lightMode,
+        requestedSurface = containerColor,
+        forceLightSurface = useLightThemePalette,
+        artworkGlass = artworkGlass,
+    )
+    val useLightShell = popupColors.useLightActions
+    val panelColor = popupColors.panel
+    val panelBorder = if (useLightShell) LightModalStyle.border else borderColor
 
     // Inner dialog card composable supporting dynamic corner radius, blur, and alpha
     val dialogInnerCard: @Composable (
@@ -135,10 +229,10 @@ fun ObsidianDialog(
                             }
                             .clip(cardShape)
                             .then(
-                                if (containerColor != null) {
+                                if (panelColor != null) {
                                     Modifier
-                                        .background(containerColor)
-                                        .then(if (borderColor != null) Modifier.border(1.dp, borderColor, cardShape) else Modifier)
+                                        .background(panelColor)
+                                        .then(if (panelBorder != null) Modifier.border(1.dp, panelBorder, cardShape) else Modifier)
                                 } else if (hazeState != null && !useDialogWindow) {
                                     Modifier.obsidianGlassEffect(hazeState, cardShape, 80.dp)
                                 } else {
@@ -185,7 +279,7 @@ fun ObsidianDialog(
                             fontWeight = FontWeight.Bold,
                             fontSize = metrics.titleFontSizeSp.sp
                         ),
-                        color = Color.White,
+                        color = popupColors.primary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(bottom = metrics.titleBottomPadDp.dp)
                     )
@@ -199,7 +293,7 @@ fun ObsidianDialog(
                             fontSize = 15.sp,
                             lineHeight = 22.sp
                         ),
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = popupColors.secondary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(bottom = if (metrics.isCompact) 10.dp else 24.dp)
                     )
@@ -212,7 +306,10 @@ fun ObsidianDialog(
                         .weight(1f, fill = false)
                         .then(if (scrollableContent) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     ) {
-                        content()
+                        CompositionLocalProvider(
+                            LocalObsidianPopupColors provides popupColors,
+                            LocalContentColor provides popupColors.primary,
+                        ) { content() }
                     }
                 }
 
@@ -221,6 +318,29 @@ fun ObsidianDialog(
                     enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)) + androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(300)),
                     exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)) + androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(300))
                 ) {
+                    if (useLightShell) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = onDismissRequest,
+                                colors = ButtonDefaults.textButtonColors(contentColor = popupColors.secondary),
+                            ) { Text(dismissText, textAlign = TextAlign.Center) }
+                            Button(
+                                onClick = { onConfirm(); onDismissRequest() },
+                                enabled = confirmEnabled,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isDestructive) LightModalStyle.destructive else LightModalStyle.selected,
+                                    contentColor = LightModalStyle.onSelected,
+                                    disabledContainerColor = LightModalStyle.disabled,
+                                    disabledContentColor = LightModalStyle.quiet,
+                                ),
+                            ) { Text(confirmText, textAlign = TextAlign.Center) }
+                        }
+                    } else {
                     val buttonHeightModifier = if (metrics.isCompact) Modifier.heightIn(max = 38.dp) else Modifier
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -247,7 +367,7 @@ fun ObsidianDialog(
                                 Text(
                                     text = dismissText,
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                    color = if (containerColor == Color.Black) Color.White.copy(alpha = 0.72f) else Color.Unspecified
+                                    color = popupColors.secondary
                                 )
                             }
                         }
@@ -257,14 +377,16 @@ fun ObsidianDialog(
                                 onDismissRequest()
                             },
                             modifier = buttonHeightModifier,
+                            enabled = confirmEnabled,
                             colors = io.github.alexzhirkevich.cupertino.CupertinoButtonDefaults.plainButtonColors()
                         ) {
                             Text(
                                 text = confirmText,
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = if (isDestructive) Color(0xFFFF453A) else Color.White
+                                color = if (isDestructive) Color(0xFFFF6D64) else popupColors.primary
                             )
                         }
+                    }
                     }
                 }
             }
@@ -354,11 +476,13 @@ fun ObsidianDialog(
             anchorEdge = liquidAnchorEdge,
             onDismissRequest = onDismissRequest,
             hazeState = hazeState,
-            containerColor = containerColor,
-            borderColor = borderColor,
+            containerColor = panelColor,
+            borderColor = panelBorder,
             maxCornerRadius = 32.dp,
             onTriggerAlphaChanged = onLiquidTriggerAlpha,
             triggerContent = liquidTriggerContent,
+            betweenScrimAndCard = betweenScrimAndCard,
+            onOverlayMountedChanged = onOverlayMountedChanged,
         ) { availableHeightDp ->
             dialogInnerCard(0f, 1f, 32.dp, 1f, availableHeightDp, false)
         }
@@ -369,6 +493,11 @@ fun ObsidianDialog(
             enter = fadeIn(tween(280)),
             exit = fadeOut(tween(220))
         ) {
+            val currentMountedCallback by rememberUpdatedState(onOverlayMountedChanged)
+            DisposableEffect(Unit) {
+                currentMountedCallback?.invoke(true)
+                onDispose { currentMountedCallback?.invoke(false) }
+            }
             val blurRadius by this@AnimatedVisibility.transition.animateFloat(
                 transitionSpec = { spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow) },
                 label = "BlurRadius"
@@ -413,6 +542,12 @@ fun ObsidianDialog(
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = backdropAlpha))
                 )
+
+                if (betweenScrimAndCard != null) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        betweenScrimAndCard()
+                    }
+                }
 
                 // Popup container
                 BoxWithConstraints(

@@ -1,5 +1,7 @@
 package com.varun.obsidian.features.player
 
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.core.components.LightModalStyle
 import android.content.Context
 import android.media.AudioManager
 import androidx.compose.animation.AnimatedVisibility
@@ -197,6 +199,7 @@ fun AudioPipelineDialog(
     // DSP States
     val audioOutputStatus by AudioOutputStatus.current.collectAsStateWithLifecycle()
     val bitPerfectMode by userPreferencesManager.bitPerfectModeFlow.collectAsStateWithLifecycle()
+    val spatial8dReverb by userPreferencesManager.spatial8dReverbConfigFlow.collectAsStateWithLifecycle()
     val spatialEnabled = userPreferencesManager.spatialAudioEnabled
     val automixEnabled = userPreferencesManager.automixEnabled
     val pcmMode = userPreferencesManager.outputPcmMode
@@ -209,7 +212,8 @@ fun AudioPipelineDialog(
     val effectiveDspActive = !bitPerfectMode && isDspActive
     val effectiveSpatialEnabled = !bitPerfectMode && spatialEnabled
 
-    val isBitExact = isLossless && !effectiveSpatialEnabled && !crossfadeState.isCrossfading &&
+    val isBitExact = isLossless && !effectiveSpatialEnabled && !spatial8dReverb.isActive &&
+        !crossfadeState.isCrossfading &&
         (audioOutputStatus.outputExact || bitPerfectMode) &&
         (!effectiveDspActive || (dspPreset == "Flat" && dbfbMode == DbfbMode.Off && !analogBass))
 
@@ -247,8 +251,8 @@ fun AudioPipelineDialog(
                     .then(if (isLandscape) Modifier.widthIn(max = 560.dp) else Modifier)
                     .heightIn(max = maxDialogHeight)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color.Black)
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(24.dp))
+                    .background(ObsidianChrome.neutral(Color.Black, LightModalStyle.surface))
+                    .border(1.dp, ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border), RoundedCornerShape(24.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -279,7 +283,7 @@ fun AudioPipelineDialog(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 20.sp
                                     ),
-                                    color = Color.White
+                                    color = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 // Top Tier Badge Chip
@@ -296,7 +300,7 @@ fun AudioPipelineDialog(
                                             fontSize = 9.sp,
                                             letterSpacing = 0.5.sp
                                         ),
-                                        color = tierAccent
+                                        color = ObsidianChrome.neutral(tierAccent, LightModalStyle.selected)
                                     )
                                 }
                             }
@@ -307,7 +311,7 @@ fun AudioPipelineDialog(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF222226))
+                                .background(ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled))
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -318,7 +322,7 @@ fun AudioPipelineDialog(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Close",
-                                tint = Color.White,
+                                tint = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -335,7 +339,7 @@ fun AudioPipelineDialog(
                         PipelineSection(
                             icon = Icons.AutoMirrored.Rounded.InsertDriveFile,
                             title = "Source & Stream Metadata",
-                            accentColor = tierAccent
+                            accentColor = ObsidianChrome.neutral(tierAccent, LightModalStyle.selected)
                         ) {
                             PipelineRow("Provider Source", sourceName)
                             PipelineRow("Codec Format", codec)
@@ -358,12 +362,17 @@ fun AudioPipelineDialog(
                         PipelineSection(
                             icon = Icons.Rounded.Memory,
                             title = "Decoder Engine",
-                            accentColor = Color(0xFF64B5F6)
+                            accentColor = ObsidianChrome.neutral(Color(0xFF64B5F6), LightModalStyle.selected)
                         ) {
                             PipelineRow("Decoder Engine", decoderLabel)
                             PipelineRow("Native Sample Rate", sampleRate)
                             PipelineRow("Internal Precision", if (audioOutputStatus.dspFormat == "Bit-Exact Bypass") "Direct Native PCM (Zero-Copy)" else "32-bit Float PCM (IEEE 754)")
-                            PipelineRow("Processing Pipeline", if (effectiveDspActive) "JadOO Studio DSP Engine" else "Direct Zero-Copy Passthrough")
+                            PipelineRow("Processing Pipeline", when {
+                                effectiveDspActive && spatial8dReverb.isActive -> "JadOO Studio DSP + 8D/Reverb"
+                                effectiveDspActive -> "JadOO Studio DSP Engine"
+                                spatial8dReverb.isActive -> "Obsidian 32-bit Float FX (8D/Reverb)"
+                                else -> "Direct Zero-Copy Passthrough"
+                            })
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -372,7 +381,7 @@ fun AudioPipelineDialog(
                         PipelineSection(
                             icon = Icons.Rounded.GraphicEq,
                             title = "JadOO DSP & Effects Chain",
-                            accentColor = Color(0xFFFFB74D)
+                            accentColor = ObsidianChrome.neutral(Color(0xFFFFB74D), Color(0xFF855214))
                         ) {
                             PipelineRow("Master DSP", when {
                                 bitPerfectMode -> "Bypassed (Bit-Perfect)"
@@ -387,8 +396,20 @@ fun AudioPipelineDialog(
                                 effectiveSpatialEnabled -> "Enabled (3D HRTF Binaural)"
                                 else -> "Disabled (Stereo Passthrough)"
                             })
+                            PipelineRow("8D & Reverb", when {
+                                spatial8dReverb.enabled8d && spatial8dReverb.reverbEnabled ->
+                                    "Active (8D + ${spatial8dReverb.reverbPreset.label})"
+                                spatial8dReverb.enabled8d -> "Active (8D Audio)"
+                                spatial8dReverb.reverbEnabled ->
+                                    "Active (Reverb · ${spatial8dReverb.reverbPreset.label})"
+                                else -> "Disabled"
+                            })
                             PipelineRow("AutoMix Transition", if (crossfadeState.isCrossfading) "Active (Mixing Streams)" else if (automixEnabled) "Standby" else "Disabled")
-                            PipelineRow("DSP Bit-Exactness", if (isBitExact) "Bit-Exact (Unaltered PCM)" else "Enhanced (32-bit Float JadOO DSP)")
+                            PipelineRow("DSP Bit-Exactness", when {
+                                isBitExact -> "Bit-Exact (Unaltered PCM)"
+                                spatial8dReverb.isActive && !effectiveDspActive -> "Enhanced (32-bit Float 8D/Reverb)"
+                                else -> "Enhanced (32-bit Float JadOO DSP)"
+                            })
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -415,7 +436,7 @@ fun AudioPipelineDialog(
                         PipelineSection(
                             icon = Icons.Rounded.Speaker,
                             title = "Audio Output Sink",
-                            accentColor = Color(0xFF81C784)
+                            accentColor = ObsidianChrome.neutral(Color(0xFF81C784), Color(0xFF216238))
                         ) {
                             PipelineRow("Output Route", outputDeviceName)
                             PipelineRow("Sink Precision", sinkPrecisionText)
@@ -438,7 +459,7 @@ fun AudioPipelineDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF222226))
+                            .background(ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled))
                             .clickable { onDismiss() }
                             .padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
@@ -449,7 +470,7 @@ fun AudioPipelineDialog(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 15.sp
                             ),
-                            color = Color.White
+                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                         )
                     }
                 }
@@ -469,7 +490,7 @@ private fun PipelineSection(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF141417))
+            .background(ObsidianChrome.neutral(Color(0xFF141417), LightModalStyle.field))
             .padding(14.dp)
     ) {
         Row(
@@ -489,7 +510,7 @@ private fun PipelineSection(
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 ),
-                color = Color.White.copy(alpha = 0.92f)
+                color = ObsidianChrome.neutral(Color.White.copy(alpha = 0.92f), LightModalStyle.title)
             )
         }
         content()
@@ -512,7 +533,7 @@ private fun PipelineRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-            color = Color.White.copy(alpha = 0.55f)
+            color = ObsidianChrome.neutral(Color.White.copy(alpha = 0.55f), LightModalStyle.supporting)
         )
         Text(
             text = value,
@@ -520,7 +541,7 @@ private fun PipelineRow(
                 fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
                 fontSize = 12.sp
             ),
-            color = if (highlight) Color(0xFF81C784) else Color.White.copy(alpha = 0.90f),
+            color = if (highlight) ObsidianChrome.neutral(Color(0xFF81C784), Color(0xFF216238)) else ObsidianChrome.neutral(Color.White.copy(alpha = 0.90f), LightModalStyle.title),
             textAlign = TextAlign.End
         )
     }

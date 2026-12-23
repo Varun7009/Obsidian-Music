@@ -99,6 +99,7 @@ class TrackTransitionPreferenceTest {
                 "putString" -> { backing[args[0] as String] = args[1] as String; editorProxy }
                 "putInt" -> { backing[args[0] as String] = args[1] as Int; editorProxy }
                 "putStringSet" -> { backing[args[0] as String] = args[1] as Set<*>; editorProxy }
+                "remove" -> { backing.remove(args[0] as String); editorProxy }
                 "commit" -> { onCommit(); true }
                 "apply" -> null
                 else -> null
@@ -114,6 +115,7 @@ class TrackTransitionPreferenceTest {
                 "getString" -> backing[args[0] as String] as? String ?: (args[1] as? String)
                 "getInt" -> backing[args[0] as String] as? Int ?: (args[1] as Int)
                 "getStringSet" -> backing[args[0] as String] as? Set<String> ?: (args[1] as? Set<String>)
+                "contains" -> backing.containsKey(args[0] as String)
                 "edit" -> editorProxy
                 else -> null
             }

@@ -563,6 +563,7 @@ class PrecisionAudioSink(
         isBitPerfectEnabled() &&
             inEncoding == outEncoding &&
             !dspChain.spatial.enabled &&
+            !dspChain.spatial8dReverb.isProcessing &&
             !dspChain.transition.isFiltering &&
             dspChain.loudness.isZeroGainParked()
 

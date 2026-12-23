@@ -38,10 +38,34 @@ class AutoConnectionTracker @Inject constructor() {
 
     fun onControllerDisconnected(controller: MediaSession.ControllerInfo): Boolean {
         synchronized(lock) {
-            val removed = activeAutoControllers.remove(controller)
+            val removed = activeAutoControllers.remove(controller) ||
+                activeAutoControllers.removeAll { it.packageName == controller.packageName && it.uid == controller.uid }
             val nowConnected = activeAutoControllers.isNotEmpty()
             _isAndroidAutoConnected.value = nowConnected
             return removed && !nowConnected
+        }
+    }
+
+    /**
+     * Reconciles tracked Auto controllers with [session]'s live connected list so a frozen
+     * or garbage-collected controller can never leave [isAndroidAutoConnected] stuck true.
+     *
+     * @return current Auto connection state after reconciliation.
+     */
+    fun refreshFromSession(session: MediaSession): Boolean {
+        val liveAuto = runCatching {
+            session.connectedControllers.filter { isAutoController(session, it) }
+        }.getOrNull() ?: return synchronized(lock) {
+            val nowConnected = activeAutoControllers.isNotEmpty()
+            _isAndroidAutoConnected.value = nowConnected
+            nowConnected
+        }
+        return synchronized(lock) {
+            activeAutoControllers.clear()
+            activeAutoControllers.addAll(liveAuto)
+            val nowConnected = activeAutoControllers.isNotEmpty()
+            _isAndroidAutoConnected.value = nowConnected
+            nowConnected
         }
     }
 

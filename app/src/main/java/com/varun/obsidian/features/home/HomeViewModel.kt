@@ -263,7 +263,10 @@ class HomeViewModel @Inject constructor(
 
         viewModelScope.launch {
             try {
-                val feedResult = homeRepository.loadMoreHome(token)
+                val feedResult = homeRepository.loadMoreHome(
+                    token,
+                    allowPodcasts = com.varun.obsidian.features.home.data.remote.HomeNetworkService.isPodcastCategoryLabel(_selectedCategory.value.name),
+                )
                 val currentShelves = when (val state = _uiState.value) {
                     is AdvancedHomeUiState.FreshDataSuccess -> state.shelves
                     is AdvancedHomeUiState.CachedDataSuccess -> state.shelves
@@ -291,7 +294,7 @@ class HomeViewModel @Inject constructor(
 
     fun playTrack(track: HomeTrack, onTrackStart: () -> Unit, onError: (String) -> Unit) {
         if (com.varun.obsidian.core.data.repository.AudioStreamRepository.isCollectionBrowseId(track.videoId) ||
-            track.type in setOf("album", "playlist", "artist")
+            track.type in setOf("album", "playlist", "artist", "podcast")
         ) {
             _currentlyPlayingId.value = null
             _loadingTrackId.value = null
@@ -303,11 +306,12 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val searchResult = SearchResult(
-                    videoId = track.videoId,
+                    videoId = track.videoId.trim(),
                     title = track.title,
                     uploader = track.artist,
                     thumbnailUrl = track.thumbnailUrl,
-                    type = track.type
+                    type = track.type,
+                    durationSeconds = track.durationSeconds
                 )
                 val mediaItem = musicService.buildMediaItem(searchResult)
                 playbackController.playTrack(mediaItem)
@@ -327,7 +331,7 @@ class HomeViewModel @Inject constructor(
             val track = tracks.getOrNull(startIndex) ?: return@launch
             val playableTracks = tracks.filterNot {
                 com.varun.obsidian.core.data.repository.AudioStreamRepository.isCollectionBrowseId(it.videoId) ||
-                    it.type in setOf("album", "playlist", "artist")
+                    it.type in setOf("album", "playlist", "artist", "podcast")
             }
             if (playableTracks.isEmpty()) {
                 onError("Unable to stream this track. Please try another.")

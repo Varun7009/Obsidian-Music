@@ -1,5 +1,7 @@
 package com.varun.obsidian.features.profile
 
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.core.components.LightModalStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -42,8 +44,8 @@ fun LyricsSourcesDialog(
 
     ObsidianDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.Black,
-        borderColor = Color.White.copy(alpha = 0.10f),
+        containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+        borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
         title = "Lyrics sources",
         confirmText = "Done",
         dismissText = "Cancel",
@@ -65,7 +67,7 @@ fun LyricsSourcesDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (prioritizeSyllable) Color(0xFF222226) else Color(0xFF141417))
+                        .background(if (prioritizeSyllable) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else ObsidianChrome.neutral(Color(0xFF141417), LightModalStyle.field))
                         .clickable { prioritizeSyllable = !prioritizeSyllable }
                         .padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -73,13 +75,13 @@ fun LyricsSourcesDialog(
                     Text(
                         text = "Prioritize word-by-word sync",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
+                        color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
                     ObsidianSwitch(
                         checked = prioritizeSyllable,
                         onCheckedChange = { prioritizeSyllable = it },
-                        activeColor = Color.White
+                        activeColor = ObsidianChrome.neutral(Color.White, LightModalStyle.selected)
                     )
                 }
 
@@ -100,7 +102,7 @@ fun LyricsSourcesDialog(
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isChecked) Color(0xFF222226) else Color.Transparent)
+                                .background(if (isChecked) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                                 .clickable {
                                     selectedSources = if (isChecked) {
                                         selectedSources - source.name
@@ -116,9 +118,9 @@ fun LyricsSourcesDialog(
                                 modifier = Modifier
                                     .size(22.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isChecked) Color.White else Color.Transparent)
+                                    .background(if (isChecked) ObsidianChrome.neutral(Color.White, LightModalStyle.selected) else Color.Transparent)
                                     .then(
-                                        if (!isChecked) Modifier.background(Color.White.copy(alpha = 0.15f)) else Modifier
+                                        if (!isChecked) Modifier.background(ObsidianChrome.neutral(Color.White.copy(alpha = 0.15f), LightModalStyle.fieldBorder.copy(alpha = 0.24f))) else Modifier
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -126,7 +128,7 @@ fun LyricsSourcesDialog(
                                     Icon(
                                         Icons.Rounded.Check,
                                         contentDescription = null,
-                                        tint = Color.Black,
+                                        tint = ObsidianChrome.neutral(Color.Black, LightModalStyle.onSelected),
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -142,7 +144,7 @@ fun LyricsSourcesDialog(
                                 Text(
                                     text = source.label,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isChecked) Color.White else Color(0xFF6B7280),
+                                    color = if (isChecked) ObsidianChrome.neutral(Color.White, LightModalStyle.title) else ObsidianChrome.neutral(Color(0xFF6B7280), LightModalStyle.quiet),
                                     modifier = Modifier.weight(1f, fill = false),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -152,14 +154,14 @@ fun LyricsSourcesDialog(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xFF3B82F6).copy(alpha = 0.25f))
+                                            .background(ObsidianChrome.neutral(Color(0xFF3B82F6).copy(alpha = 0.25f), LightModalStyle.selected.copy(alpha = 0.12f)))
                                             .padding(horizontal = 5.dp, vertical = 2.dp)
                                     ) {
                                         Text(
                                             text = "WORD SYNC",
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF60A5FA),
+                                            color = ObsidianChrome.neutral(Color(0xFF60A5FA), LightModalStyle.selected),
                                             maxLines = 1,
                                             softWrap = false
                                         )
@@ -184,7 +186,7 @@ fun LyricsSourcesDialog(
                                     Icon(
                                         Icons.Rounded.KeyboardArrowUp,
                                         contentDescription = "Move up",
-                                        tint = if (index > 0) Color.White else Color.White.copy(alpha = 0.15f)
+                                        tint = if (index > 0) ObsidianChrome.neutral(Color.White, LightModalStyle.title) else ObsidianChrome.neutral(Color.White.copy(alpha = 0.15f), LightModalStyle.quiet.copy(alpha = 0.40f))
                                     )
                                 }
                                 IconButton(
@@ -202,7 +204,7 @@ fun LyricsSourcesDialog(
                                     Icon(
                                         Icons.Rounded.KeyboardArrowDown,
                                         contentDescription = "Move down",
-                                        tint = if (index < orderedSources.lastIndex) Color.White else Color.White.copy(alpha = 0.15f)
+                                        tint = if (index < orderedSources.lastIndex) ObsidianChrome.neutral(Color.White, LightModalStyle.title) else ObsidianChrome.neutral(Color.White.copy(alpha = 0.15f), LightModalStyle.quiet.copy(alpha = 0.40f))
                                     )
                                 }
                             }

@@ -108,6 +108,11 @@ class YouTubeRestrictionAndBotCooldownTest {
             AudioStreamRepository.classifyPlayability("LOGIN_REQUIRED", "Please sign in"))
         assertTrue(AudioStreamRepository.StreamFailureReason.EXTRACT_COOLDOWN.isCooldownOnly)
         assertTrue(AudioStreamRepository.StreamFailureReason.EXTRACT_COOLDOWN.allowsAlternative)
+        assertTrue(AudioStreamRepository.StreamFailureReason.REGIONAL.allowsAlternative)
+        assertTrue(AudioStreamRepository.StreamFailureReason.RATE_LIMITED.allowsAlternative)
+        assertTrue(AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION.allowsAlternative)
+        assertTrue(AudioStreamRepository.StreamFailureReason.AGE_RESTRICTED.allowsAlternative)
+        assertTrue(AudioStreamRepository.StreamFailureReason.MUSIC_PREMIUM.allowsAlternative)
     }
 
     @Test

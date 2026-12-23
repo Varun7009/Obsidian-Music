@@ -514,7 +514,7 @@ fun KineticLyricsView(
                         alpha = eased
                         translationY = (1f - eased) * 44.dp.toPx()
                     }
-                    .backdropSource(effectiveHazeState)
+                    .backdropSource(effectiveHazeState, zIndex = 2f)
             ) {
                 AnimatedContent(
                     targetState = stageTarget,
@@ -966,7 +966,7 @@ private fun KineticStageList(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
@@ -1188,7 +1188,7 @@ private fun KineticStageList(
                         },
                         onClick = {
                             if (isTimelineSynced) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                performHaptic(com.varun.obsidian.core.components.HapticProfile.TICK)
                                 browsingByDrag = false
                                 onSeek(block.startTimeMs)
                             }
@@ -1215,7 +1215,7 @@ private fun KineticStageList(
                         },
                         onClick = {
                             if (isTimelineSynced) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                performHaptic(com.varun.obsidian.core.components.HapticProfile.TICK)
                                 browsingByDrag = false
                                 onSeek(block.startTimeMs)
                             }
@@ -1244,7 +1244,7 @@ private fun KineticStageList(
                     .border(1.dp, palette.accent.copy(alpha = 0.62f), CircleShape)
                     .pressableScale(pressedScale = 0.95f)
                     .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performHaptic(com.varun.obsidian.core.components.HapticProfile.NAV_TAB)
                         browsingByDrag = false
                         scope.launch {
                             val targetIdx = if (activeBlockIdx in blocks.indices) activeBlockIdx else focusBlockIdx

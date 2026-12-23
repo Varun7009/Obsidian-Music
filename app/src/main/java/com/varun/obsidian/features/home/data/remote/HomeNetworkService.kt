@@ -48,6 +48,11 @@ class HomeNetworkService @Inject constructor(
         private const val YT_ALBUM_SEARCH_PARAMS = "EgWKAQIYAWoKEAkQBRAKEAMQBA=="
         private const val YT_ARTIST_SEARCH_PARAMS = "EgWKAQIgAWoKEAkQBRAKEAMQBA=="
         private const val YT_SONG_SEARCH_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
+
+        internal fun isPodcastCategoryLabel(label: String?): Boolean {
+            val clean = label?.trim()?.lowercase() ?: return false
+            return clean == "podcast" || clean == "podcasts"
+        }
     }
 
     /** Helper to verify if a search result is strictly a music track (not a podcast/episode/voice clip). */
@@ -126,7 +131,8 @@ class HomeNetworkService @Inject constructor(
     private fun toHomeTrack(result: SearchResult): HomeTrack {
         val id = result.videoId
         val resolvedType = when {
-            result.type in setOf("album", "single", "ep", "playlist", "chart", "artist", "song", "video") -> result.type
+            result.type in setOf("album", "single", "ep", "playlist", "chart", "artist", "song", "video", "podcast", "episode") -> result.type
+            id.startsWith("MPSP") -> "podcast"
             id.startsWith("MPRE") || id.startsWith("OLAK") -> "album"
             id.startsWith("VL") || id.startsWith("PL") || id.startsWith("RDAMPL") -> "playlist"
             id.startsWith("UC") || id.startsWith("FE") -> "artist"
@@ -134,6 +140,7 @@ class HomeNetworkService @Inject constructor(
         }
         val resolvedBrowseId = when (resolvedType) {
             "album", "single", "ep" -> id.takeIf { it.startsWith("MPRE") || it.startsWith("OLAK") } ?: result.albumId
+            "podcast" -> id.takeIf { it.startsWith("MPSP") || it.startsWith("VL") || it.startsWith("PL") } ?: id
             "playlist", "chart" -> id.takeIf { it.startsWith("VL") || it.startsWith("PL") || it.startsWith("RDAMPL") } ?: id
             "artist" -> id.takeIf { it.startsWith("UC") || it.startsWith("FE") } ?: result.artistId
             else -> null
@@ -142,6 +149,8 @@ class HomeNetworkService @Inject constructor(
             result.uploader.isNotBlank() && result.uploader != "Unknown" -> result.uploader
             resolvedType == "album" -> "Album"
             resolvedType == "playlist" -> "Playlist"
+            resolvedType == "podcast" -> "Podcast"
+            resolvedType == "episode" -> "Episode"
             resolvedType == "artist" -> "Artist"
             else -> ""
         }
@@ -246,6 +255,7 @@ class HomeNetworkService @Inject constructor(
             addAll(historyVideoIds)
         }
 
+        val isPodcastTab = isPodcastCategoryLabel(categoryLabel)
         if (filterParams == null) {
             val now = System.currentTimeMillis()
             val currentDaypart = getDaypart(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
@@ -563,19 +573,54 @@ class HomeNetworkService @Inject constructor(
                 appendRemoteShelves(allRemoteSections, finalShelves, seenShelfTitles)
             }
         } else {
-            // Mood / Genre Filter Tab
+            // Mood / Genre / Podcasts Filter Tab
             try {
                 val filteredPage = musicService.getHome("FEmusic_home", filterParams = filterParams)
                 homeChips = filteredPage.chips
                 continuationToken = filteredPage.continuationToken
-                appendRemoteShelves(filteredPage.sections, finalShelves, seenShelfTitles)
+                appendRemoteShelves(filteredPage.sections, finalShelves, seenShelfTitles, allowPodcasts = isPodcastTab)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 ObsidianLog.w("Obsidian", "Filtered home fetch failed", e)
             }
 
-            // If YouTube's filtered browse returned few/no shelves, curate mood+artist discovery cleanly
-            if (finalShelves.size < 2 && !categoryLabel.isNullOrBlank()) {
+            if (isPodcastTab && finalShelves.size < 2) {
+                coroutineScope {
+                    val showsDeferred = async {
+                        discover { musicService.searchYouTubeMusic("popular podcasts").results }.orEmpty()
+                    }
+                    val episodesDeferred = async {
+                        discover { musicService.searchYouTubeMusic("trending podcast episodes").results }.orEmpty()
+                    }
+                    val shows = showsDeferred.await()
+                        .filter { it.type == "podcast" || it.videoId.startsWith("MPSP") || it.type == "playlist" }
+                        .map { toHomeTrack(it) }
+                    if (shows.isNotEmpty() && seenShelfTitles.add("popular podcasts")) {
+                        finalShelves.add(
+                            HomeShelf(
+                                id = "shelf_podcast_shows",
+                                title = "Popular Podcasts",
+                                tracks = shows.take(14),
+                                subtitle = "Shows to explore"
+                            )
+                        )
+                    }
+                    val episodes = episodesDeferred.await()
+                        .filter { AudioStreamRepository.isValidYouTubeVideoId(it.videoId) }
+                        .map { toHomeTrack(it.copy(type = if (it.type == "podcast") "episode" else it.type)) }
+                    if (episodes.isNotEmpty() && seenShelfTitles.add("podcast episodes")) {
+                        finalShelves.add(
+                            0,
+                            HomeShelf(
+                                id = "shelf_podcast_episodes",
+                                title = "Latest Episodes",
+                                tracks = episodes.take(14),
+                                subtitle = "Listen now"
+                            )
+                        )
+                    }
+                }
+            } else if (!isPodcastTab && finalShelves.size < 2 && !categoryLabel.isNullOrBlank()) {
                 val topArtist = historyRepository.getTopArtists(2).firstOrNull().orEmpty()
                 val songQuery = if (topArtist.isNotBlank()) "$categoryLabel $topArtist" else "$categoryLabel hits music"
                 val playlistQuery = "$categoryLabel mood mix"
@@ -623,7 +668,7 @@ class HomeNetworkService @Inject constructor(
             }
         }
 
-        if (finalShelves.isEmpty()) {
+        if (finalShelves.isEmpty() && !isPodcastTab) {
             try {
                 val fallback = discover { musicService.searchYouTubeMusic("Trending Global Music").results }
                 val fallbackTracks = fallback.orEmpty().filter {
@@ -639,7 +684,7 @@ class HomeNetworkService @Inject constructor(
             }
         }
 
-        if (finalShelves.isEmpty()) {
+        if (finalShelves.isEmpty() && !isPodcastTab) {
             throw Exception("Failed to fetch home feed content")
         }
 
@@ -649,12 +694,15 @@ class HomeNetworkService @Inject constructor(
     private fun appendRemoteShelves(
         sections: List<com.varun.obsidian.core.music.HomeSection>,
         target: MutableList<HomeShelf>,
-        seenShelfTitles: MutableSet<String>
+        seenShelfTitles: MutableSet<String>,
+        allowPodcasts: Boolean = false,
     ) {
         val regionalTitles = listOf("Top Charts", "Trending Now", "Popular Artists", "Featured Playlists", "New Releases")
         var titleIndex = 0
         sections.forEachIndexed { index, section ->
-            val tracks = section.items.filter { isStrictMusicTrack(it) }.map { toHomeTrack(it) }
+            val tracks = section.items
+                .filter { allowPodcasts || isStrictMusicTrack(it) }
+                .map { toHomeTrack(it) }
             if (tracks.isNotEmpty()) {
                 val rawTitle = section.title.takeIf { it.isNotBlank() && it != "Section" }
                     ?: if (titleIndex < regionalTitles.size) regionalTitles[titleIndex++] else "Recommended"
@@ -666,11 +714,13 @@ class HomeNetworkService @Inject constructor(
         }
     }
 
-    suspend fun fetchMoreHome(continuationToken: String): HomeFeedResult = withContext(Dispatchers.IO) {
+    suspend fun fetchMoreHome(continuationToken: String, allowPodcasts: Boolean = false): HomeFeedResult = withContext(Dispatchers.IO) {
         try {
             val page = musicService.getHome(continuationToken = continuationToken)
             val remoteShelves = page.sections.mapIndexedNotNull { index, section ->
-                val tracks = section.items.filter { isStrictMusicTrack(it) }.map { toHomeTrack(it) }
+                val tracks = section.items
+                    .filter { allowPodcasts || isStrictMusicTrack(it) }
+                    .map { toHomeTrack(it) }
                 if (tracks.isNotEmpty()) {
                     HomeShelf("shelf_more_${System.currentTimeMillis()}_$index", section.title, tracks, subtitle = section.subtitle)
                 } else null

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
@@ -83,6 +84,7 @@ import com.varun.obsidian.core.components.pressableScale
 import com.varun.obsidian.core.shows.ArtistShow
 import com.varun.obsidian.core.shows.ArtistShowsResult
 import com.varun.obsidian.core.utils.ArtworkUtils
+import com.varun.obsidian.theme.ObsidianChrome
 import com.varun.obsidian.theme.SectionHeadingFontFamily
 import kotlin.math.roundToInt
 
@@ -108,8 +110,9 @@ fun ArtistShowsSection(
     if (showsResult.shows.isEmpty()) return
 
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
     val heading = "Upcoming Shows"
+    val light = ObsidianChrome.lightMode
 
     Column(
         modifier = modifier
@@ -119,7 +122,7 @@ fun ArtistShowsSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp),
+                .padding(start = if (light) 16.dp else 18.dp, end = if (light) 16.dp else 18.dp, top = 6.dp, bottom = if (light) 8.dp else 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -127,17 +130,18 @@ fun ArtistShowsSection(
                 text = heading,
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontFamily = SectionHeadingFontFamily,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = if (light) FontWeight.SemiBold else FontWeight.Bold
                 ),
-                color = Color.White
+                color = if (light) ObsidianChrome.lightInk else Color.White
             )
             if (!showsResult.artistUrl.isNullOrBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .then(if (light) Modifier.heightIn(min = 48.dp) else Modifier)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performHaptic(com.varun.obsidian.core.components.HapticProfile.TAP)
                             openExternalUrl(context, showsResult.artistUrl)
                         }
                         .padding(horizontal = 6.dp, vertical = 4.dp)
@@ -159,8 +163,8 @@ fun ArtistShowsSection(
         }
 
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(horizontal = if (light) 16.dp else 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (light) 8.dp else 12.dp)
         ) {
             items(showsResult.shows, key = { it.id }) { show ->
                 ArtistShowCard(
@@ -185,23 +189,24 @@ private fun ArtistShowCard(
     rootCoordinates: LayoutCoordinates?,
     onClick: (Rect?) -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val light = ObsidianChrome.lightMode
+    val performHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
     var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     Column(
         modifier = Modifier
-            .width(CardWidthDp)
+            .width(if (light) 184.dp else CardWidthDp)
             .onGloballyPositioned { coords -> cardCoords = coords }
             .graphicsLayer { alpha = if (isHiddenForMorph) 0f else 1f }
             .clip(RoundedCornerShape(CardCornerDp))
-            .background(Color.White.copy(alpha = 0.06f))
-            .border(1.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(CardCornerDp))
+            .background(if (light) ObsidianChrome.lightRaised else Color.White.copy(alpha = 0.06f))
+            .border(1.dp, if (light) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.11f), RoundedCornerShape(CardCornerDp))
             .pressableScale(pressedScale = 0.96f, hapticsEnabled = false)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    performHaptic(com.varun.obsidian.core.components.HapticProfile.CONFIRM)
                     val coords = cardCoords?.takeIf { it.isAttached }
                     val root = rootCoordinates?.takeIf { it.isAttached }
                     val bounds = when {
@@ -216,7 +221,7 @@ private fun ArtistShowCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(CardImageHeightDp)
+                .height(if (light) 96.dp else CardImageHeightDp)
         ) {
             ShowArtworkImage(
                 primaryUrl = show.imageUrl,
@@ -255,7 +260,7 @@ private fun ArtistShowCard(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.6.sp
                     ),
-                    color = accentColor
+                    color = if (light) Color.White else accentColor
                 )
                 Text(
                     text = show.badgeDay,
@@ -305,7 +310,7 @@ private fun ArtistShowCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
+                .padding(horizontal = 12.dp, vertical = if (light) 8.dp else 11.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             // WHEN
@@ -326,7 +331,7 @@ private fun ArtistShowCard(
                         show.formattedShortDate
                     },
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White.copy(alpha = 0.94f),
+                    color = if (light) ObsidianChrome.lightInk else Color.White.copy(alpha = 0.94f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -340,7 +345,7 @@ private fun ArtistShowCard(
                 Icon(
                     imageVector = Icons.Rounded.LocationOn,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.65f),
+                    tint = if (light) ObsidianChrome.lightMuted else Color.White.copy(alpha = 0.65f),
                     modifier = Modifier
                         .padding(top = 2.dp)
                         .size(13.dp)
@@ -349,7 +354,7 @@ private fun ArtistShowCard(
                     Text(
                         text = show.venueName,
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
+                        color = if (light) ObsidianChrome.lightInk else Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -360,7 +365,7 @@ private fun ArtistShowCard(
                     Text(
                         text = placeLine,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.66f),
+                        color = if (light) ObsidianChrome.lightMuted else Color.White.copy(alpha = 0.66f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -390,7 +395,7 @@ fun ArtistShowMorphOverlay(
     var latchedShow by remember { mutableStateOf<ArtistShow?>(null) }
     var latchedBounds by remember { mutableStateOf<Rect?>(null) }
     val progress = remember { Animatable(0f) }
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
     val context = LocalContext.current
 
     LaunchedEffect(show?.id, isExpanded) {
@@ -422,7 +427,7 @@ fun ArtistShowMorphOverlay(
     val p = progress.value.coerceIn(0f, 1f)
 
     BackHandler(enabled = isExpanded) {
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        performHaptic(com.varun.obsidian.core.components.HapticProfile.TAP)
         onDismissRequest()
     }
 
@@ -467,7 +472,7 @@ fun ArtistShowMorphOverlay(
                 .pointerInput(isExpanded) {
                     detectTapGestures {
                         if (isExpanded) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performHaptic(com.varun.obsidian.core.components.HapticProfile.TAP)
                             onDismissRequest()
                         }
                     }
@@ -561,7 +566,7 @@ fun ArtistShowMorphOverlay(
                         .background(Color.Black.copy(alpha = 0.56f))
                         .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         .obsidianClickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performHaptic(com.varun.obsidian.core.components.HapticProfile.TAP)
                             onDismissRequest()
                         }
                 ) {

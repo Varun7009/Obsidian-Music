@@ -1,5 +1,6 @@
 ﻿package com.varun.obsidian.core.components
 
+import com.varun.obsidian.theme.ObsidianChrome
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,30 @@ fun LiquidSelectionPill(
     modifier: Modifier = Modifier
 ) {
     val validItemCount = itemCount.coerceAtLeast(1)
+
+    if (ObsidianChrome.lightMode) {
+        // One stable opaque layer during rest, drag and settle. Avoid a threshold-gated
+        // shadow/rim over frosted glass, which flashes when lift reaches zero.
+        Box(
+            modifier = modifier
+                .fillMaxHeight()
+                .fillMaxWidth(1f / validItemCount)
+                .graphicsLayer {
+                    translationX = size.width * motion.position
+                    scaleX = (1f + 0.035f * motion.liftX) * (1f + 0.65f * motion.deviation)
+                    scaleY = (1f + 0.035f * motion.liftY) * (1f - 0.65f * motion.deviation)
+                }
+                .shadow(2.dp, CircleShape, ambientColor = Color(0x24171920), spotColor = Color(0x28171920))
+                .clip(CircleShape)
+                .background(Brush.verticalGradient(listOf(Color(0xFFF2F3F6), Color(0xFFE6E8EE))))
+                .border(
+                    0.75.dp,
+                    Brush.verticalGradient(listOf(Color.White, Color(0xFFC9CDD7))),
+                    CircleShape
+                )
+        )
+        return
+    }
 
     Box(
         modifier = modifier

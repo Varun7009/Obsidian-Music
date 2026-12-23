@@ -1,5 +1,8 @@
 ﻿package com.varun.obsidian.features.profile
 
+import com.varun.obsidian.core.components.lightModalTextFieldColors
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.core.components.LightModalStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -50,8 +53,8 @@ fun TranslationLanguageDialog(
 
     ObsidianDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.Black,
-        borderColor = Color.White.copy(alpha = 0.10f),
+        containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+        borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
         title = "Translation language",
         showButtons = false,
         modifier = Modifier.fillMaxWidth(0.92f),
@@ -66,12 +69,12 @@ fun TranslationLanguageDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search languages", color = Color(0xFF6B7280)) },
+                    placeholder = { Text("Search languages", color = ObsidianChrome.neutral(Color(0xFF6B7280), LightModalStyle.quiet)) },
                     leadingIcon = {
-                        Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF9CA3AF))
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = ObsidianChrome.neutral(Color(0xFF9CA3AF), LightModalStyle.supporting))
                     },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
+                    colors = if (ObsidianChrome.lightMode) lightModalTextFieldColors() else OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
                         focusedBorderColor = Color.White.copy(alpha = 0.5f),
@@ -98,7 +101,7 @@ fun TranslationLanguageDialog(
                                     .fillMaxWidth()
                                     .padding(vertical = 3.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                                    .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                                     .clickable {
                                         userPreferencesManager.translationLanguage = ""
                                         onDismiss()
@@ -109,11 +112,11 @@ fun TranslationLanguageDialog(
                                 Text(
                                     text = "App language",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color.White,
+                                    color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                                     modifier = Modifier.weight(1f)
                                 )
                                 if (isSelected) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = ObsidianChrome.neutral(Color.White, LightModalStyle.selected), modifier = Modifier.size(20.dp))
                                 }
                             }
                         }
@@ -126,7 +129,7 @@ fun TranslationLanguageDialog(
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                                .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                                 .clickable {
                                     userPreferencesManager.translationLanguage = lang.code
                                     onDismiss()
@@ -137,11 +140,11 @@ fun TranslationLanguageDialog(
                             Text(
                                 text = localizedName,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
+                                color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                                 modifier = Modifier.weight(1f)
                             )
                             if (isSelected) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = ObsidianChrome.neutral(Color.White, LightModalStyle.selected), modifier = Modifier.size(20.dp))
                             }
                         }
                     }

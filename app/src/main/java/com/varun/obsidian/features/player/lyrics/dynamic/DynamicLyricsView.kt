@@ -305,7 +305,7 @@ fun DynamicLyricsView(
                 isSynced = syncedLyrics,
                 modifier = Modifier
                     .fillMaxSize()
-                    .backdropSource(effectiveHazeState)
+                    .backdropSource(effectiveHazeState, zIndex = 2f)
                     .fadingEdges()
             )
         }

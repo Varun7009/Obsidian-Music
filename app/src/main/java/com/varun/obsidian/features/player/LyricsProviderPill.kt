@@ -57,7 +57,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.HazeInputScale
-import com.varun.obsidian.core.ui.optimizedHazeEffect
+import com.varun.obsidian.core.ui.backdropEffect
 import com.varun.obsidian.core.ui.LocalHazeState
 
 /**
@@ -150,20 +150,22 @@ fun LyricsProviderPill(
     }
 
     val morphSettledState = LocalPlayerMorphSettled.current
+    val buttonsBlurActiveState = LocalPlayerButtonsBlurActive.current
     Box(
         modifier = modifier
             .size(width = widthAnim, height = heightAnim)
             .clip(pillShape)
             .then(
                 if (effectiveHazeState != null) {
-                    Modifier.optimizedHazeEffect(
+                    Modifier.backdropEffect(
                         state = effectiveHazeState,
-                        style = hazeStyle
+                        style = hazeStyle,
+                        useStyleFallback = true,
                     ) {
-                        val settled = morphSettledState?.value ?: true
+                        val active = buttonsBlurActiveState?.value ?: (morphSettledState?.value ?: true)
                         inputScale = HazeInputScale.Fixed(0.5f)
-                        blurEnabled = settled
-                        canDrawArea = { settled }
+                        blurEnabled = active
+                        canDrawArea = { active }
                     }
                 } else Modifier
             )

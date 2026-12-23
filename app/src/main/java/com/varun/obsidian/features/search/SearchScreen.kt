@@ -1,5 +1,11 @@
 package com.varun.obsidian.features.search
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.theme.ObsidianChrome
+
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.varun.obsidian.core.components.TrackActionRow
@@ -93,7 +99,6 @@ import com.varun.obsidian.core.music.MoodGenre
 import com.varun.obsidian.core.music.MoodGenreSection
 import com.varun.obsidian.core.music.MoodCategoryCurator
 import com.varun.obsidian.core.music.CuratedMoodInfo
-import com.varun.obsidian.theme.SectionHeadingFontFamily
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -254,7 +259,7 @@ fun SearchScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF000000))) {
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.obsidian.bgCanvas)) {
         val recordAudioPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
             contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
         ) { isGranted ->
@@ -384,7 +389,7 @@ fun SearchScreen(
                                 LazyColumn(
                                     state = typeaheadListState,
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = 8.dp, bottom = 160.dp)
+                                    contentPadding = PaddingValues(top = 8.dp, bottom = LocalBottomChromeClearance.current)
                                 ) {
                                     itemsIndexed(
                                         items = searchSuggestions.take(4),
@@ -415,7 +420,7 @@ fun SearchScreen(
                                             HorizontalDivider(
                                                 modifier = Modifier
                                                     .elasticListOverscrollItem(typeaheadOverscroll, "typeahead_divider")
-                                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                                                    .padding(horizontal = 16.dp, vertical = 6.dp),
                                                 thickness = 0.5.dp,
                                                 color = Color.White.copy(alpha = 0.15f)
                                             )
@@ -506,7 +511,7 @@ fun SearchScreen(
                             LazyColumn(
                                 state = idleListState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 8.dp, bottom = 160.dp)
+                                contentPadding = PaddingValues(top = 8.dp, bottom = LocalBottomChromeClearance.current)
                             ) {
                                 // 1. Recents section directly below search box (shows latest 5 songs)
                                 if (recentSearches.isNotEmpty()) {
@@ -515,18 +520,17 @@ fun SearchScreen(
                                             modifier = Modifier
                                                 .elasticListOverscrollItem(idleOverscroll, "recents_header")
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                                                .padding(horizontal = 16.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
                                                 text = "Recents",
                                                 style = MaterialTheme.typography.headlineLarge.copy(
-                                                    fontFamily = SectionHeadingFontFamily,
                                                     fontSize = 20.sp,
                                                     fontWeight = FontWeight.Bold
                                                 ),
-                                                color = Color.White
+                                                color = MaterialTheme.obsidian.textPrimary
                                             )
                                             if (isSearchFocused) {
                                                 Text(
@@ -570,12 +574,11 @@ fun SearchScreen(
                                         Text(
                                             text = "Browse Categories",
                                             style = MaterialTheme.typography.headlineLarge.copy(
-                                                fontFamily = SectionHeadingFontFamily,
                                                 fontSize = 20.sp,
                                                 fontWeight = FontWeight.Bold,
                                             ),
-                                            color = Color.White,
-                                            modifier = browseMotion.padding(horizontal = 20.dp, vertical = 8.dp),
+                                            color = MaterialTheme.obsidian.textPrimary,
+                                            modifier = browseMotion.padding(horizontal = 16.dp, vertical = 8.dp),
                                         )
                                     }
                                     when (val currentExploreState = exploreState) {
@@ -654,7 +657,7 @@ fun SearchScreen(
                         }
                     }
 
-                    is SearchUiState.Loading -> SearchSkeletonLoader()
+                    is SearchUiState.Loading -> SearchSkeletonLoader(selectedFilter)
 
                     is SearchUiState.Success -> Column(modifier = Modifier.fillMaxSize()) {
                         if (state.spellCorrection != null) {
@@ -662,7 +665,7 @@ fun SearchScreen(
                                 text = "Showing results for: ${state.spellCorrection}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                             )
                         }
                         RealSearchResults(
@@ -698,12 +701,12 @@ fun SearchScreen(
                             Text(
                                 "No results found",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color(0xFF94A3B8)
+                                color = MaterialTheme.obsidian.textSecondary
                             )
                             Text(
                                 "Try a different search term",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF64748B)
+                                color = MaterialTheme.obsidian.textSecondary
                             )
                         }
                     }
@@ -723,13 +726,13 @@ fun SearchScreen(
                             Text(
                                 "Something went wrong",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color(0xFF94A3B8)
+                                color = MaterialTheme.obsidian.textSecondary
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 state.message,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF64748B),
+                                color = MaterialTheme.obsidian.textSecondary,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                         }
@@ -742,92 +745,78 @@ fun SearchScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
                 .landscapeSafeHorizontalPadding()
-                .padding(bottom = 160.dp)
+                .padding(bottom = LocalBottomChromeClearance.current)
         )
     }
 }
 
-/**
- * Shimmer skeleton loader — shows while search results are loading.
- * Uses an InfiniteTransition to animate a sweeping highlight gradient.
- */
 @Composable
-fun SearchSkeletonLoader() {
-    val shimmerTransition = rememberInfiniteTransition(label = "shimmer")
-    val shimmerX by shimmerTransition.animateFloat(
-        initialValue = -300f,
-        targetValue = 1200f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer_x"
-    )
-
-    val shimmerBrush = Brush.linearGradient(
-        colors = listOf(
-            Color(0xFF1A1D2B),
-            Color(0xFF262938),
-            Color(0xFF1A1D2B)
-        ),
-        start = Offset(shimmerX, 0f),
-        end = Offset(shimmerX + 400f, 200f)
-    )
-
+fun SearchSkeletonLoader(filter: SearchFilter = SearchFilter.ALL) {
+    val token = MaterialTheme.obsidian.bgSurfaceElevated
+    val onPanel = MaterialTheme.obsidian.textPrimary.copy(alpha = 0.10f)
+    val songRows = filter == SearchFilter.ALL || filter == SearchFilter.SONGS || filter == SearchFilter.VIDEOS
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 160.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        userScrollEnabled = false
+        modifier = Modifier.fillMaxSize().semantics { contentDescription = "Loading" },
+        contentPadding = PaddingValues(top = 8.dp, bottom = LocalBottomChromeClearance.current),
+        userScrollEnabled = false,
     ) {
-        items(8) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF141620))
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Thumbnail placeholder
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(shimmerBrush)
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    // Title placeholder
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.7f)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(shimmerBrush)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    // Subtitle placeholder
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.45f)
-                            .height(11.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(shimmerBrush)
-                    )
+        if (filter == SearchFilter.ALL) {
+            item {
+                Column {
+                    Box(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
+                        .size(width = 96.dp, height = 24.dp).background(token, RoundedCornerShape(5.dp)))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            .background(token, RoundedCornerShape(20.dp)).padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(76.dp).background(onPanel, RoundedCornerShape(12.dp)))
+                        Spacer(Modifier.width(16.dp))
+                        SearchLoadingTitleLines(Modifier.weight(1f), onPanel, topMatch = true)
+                        Spacer(Modifier.width(12.dp))
+                        Box(Modifier.size(46.dp).background(onPanel, CircleShape))
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(width = 66.dp, height = 24.dp).background(token, RoundedCornerShape(5.dp)))
+                        Box(Modifier.size(width = 52.dp, height = 16.dp).background(token, RoundedCornerShape(5.dp)))
+                    }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                // Play button placeholder
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(shimmerBrush)
-                )
             }
         }
+        items(8) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(52.dp).background(token,
+                    if (filter == SearchFilter.ARTISTS) CircleShape else RoundedCornerShape(8.dp)))
+                Spacer(Modifier.width(14.dp))
+                SearchLoadingTitleLines(Modifier.weight(1f), token)
+                if (songRows) {
+                    Spacer(Modifier.width(4.dp))
+                    Box(Modifier.size(36.dp).background(token, CircleShape))
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.size(36.dp).background(token, CircleShape))
+                } else {
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.size(width = 52.dp, height = 26.dp).background(token, RoundedCornerShape(10.dp)))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchLoadingTitleLines(modifier: Modifier, color: Color, topMatch: Boolean = false) {
+    Column(modifier) {
+        Box(Modifier.fillMaxWidth(0.66f).height(if (topMatch) 24.dp else 20.dp)
+            .background(color, RoundedCornerShape(5.dp)))
+        Spacer(Modifier.height(if (topMatch) 4.dp else 2.dp))
+        Box(Modifier.fillMaxWidth(0.42f).height(16.dp).background(color, RoundedCornerShape(4.dp)))
     }
 }
 
@@ -844,11 +833,12 @@ private fun TopMatchCard(
     val isArtist = item.type == "artist" && (item.videoId.startsWith("UC") || item.videoId.startsWith("FE"))
     val isAlbum = item.type == "album" && (item.videoId.startsWith("MPRE") || item.videoId.startsWith("OLAK5uy_"))
     val isSong = !isArtist && !isAlbum
+    val useLight = ObsidianChrome.lightMode
 
     FrostedGlassBox(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 16.dp),
         shape = RoundedCornerShape(20.dp),
         backgroundColor = Color(0xFF22242B).copy(alpha = 0.85f),
         borderColor = Color.Transparent,
@@ -865,6 +855,11 @@ private fun TopMatchCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(
+                    if (useLight) Modifier.background(
+                        Brush.horizontalGradient(listOf(Color(0xFF23252E), Color(0xFF333642)))
+                    ) else Modifier
+                )
                 .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -880,14 +875,14 @@ private fun TopMatchCard(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(if (isArtist) CircleShape else RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1E212E))
+                        .background(MaterialTheme.obsidian.bgSurfaceElevated)
                 )
             } else {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(if (isArtist) CircleShape else RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1E212E))
+                        .background(MaterialTheme.obsidian.bgSurfaceElevated)
                 )
             }
             if (isSong && isCurrent && isPlaying) {
@@ -900,7 +895,8 @@ private fun TopMatchCard(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.title,
-                color = if (isSong && isCurrent) PlayingAccent else Color.White,
+                color = if (useLight) Color(0xFFF6F7FC)
+                    else if (isSong && isCurrent) MaterialTheme.obsidian.accentPrimary else MaterialTheme.obsidian.textPrimary,
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp
@@ -920,7 +916,7 @@ private fun TopMatchCard(
                         if (item.uploader.isNotBlank()) "Song • ${item.uploader}$viewsPart" else "Song$viewsPart"
                     }
                 },
-                color = Color(0xFF94A3B8),
+                color = if (useLight) Color(0xFFCDD0DC) else MaterialTheme.obsidian.textSecondary,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -949,7 +945,7 @@ private fun TopMatchCard(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.08f))
+                    .background(MaterialTheme.obsidian.textPrimary.copy(alpha = 0.08f))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -1010,7 +1006,7 @@ fun SearchFilterTabs(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(scrollState)
-            .padding(horizontal = 20.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1020,8 +1016,8 @@ fun SearchFilterTabs(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(
-                        if (selected) Color.White
-                        else Color(0xFF1E212E)
+                        if (selected) ObsidianChrome.neutral(Color.White, Color(0xFFE0E1E7))
+                        else MaterialTheme.obsidian.bgSurfaceElevated
                     )
                     .clickable {
                         onFilterChange(entry)
@@ -1035,7 +1031,7 @@ fun SearchFilterTabs(
                         fontSize = 13.sp
                     ),
                     color = if (selected) Color(0xFF0F111A)
-                    else Color(0xFFCBD5E1),
+                    else ObsidianChrome.neutral(Color(0xFFCBD5E1), MaterialTheme.obsidian.textSecondary),
                     maxLines = 1,
                 )
             }
@@ -1054,14 +1050,14 @@ private fun SearchSongRow(
 ) {
     SwipeToQueueContainer(
         onSwipeToQueue = { trackActionViewModel.addToQueue(item) },
-        surfaceColor = Color(0xFF000000)
+        surfaceColor = MaterialTheme.obsidian.bgCanvas
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF000000))
+                .background(MaterialTheme.obsidian.bgCanvas)
                 .clickable { onClick() }
-                .padding(horizontal = 20.dp, vertical = 7.dp),
+                .padding(horizontal = 16.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(52.dp)) {
@@ -1075,7 +1071,7 @@ private fun SearchSongRow(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF1E212A)),
+                        .background(ObsidianChrome.neutral(Color(0xFF1E212A), Color(0xFFF0EBE5))),
                 )
                 if (isCurrent && isPlaying) {
                     SearchPlayingBars(Modifier.align(Alignment.Center))
@@ -1089,7 +1085,7 @@ private fun SearchSongRow(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp
                     ),
-                    color = if (isCurrent) PlayingAccent else Color.White,
+                    color = if (isCurrent) MaterialTheme.obsidian.accentPrimary else MaterialTheme.obsidian.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1101,7 +1097,7 @@ private fun SearchSongRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                    color = Color(0xFF94A3B8),
+                    color = MaterialTheme.obsidian.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1110,14 +1106,15 @@ private fun SearchSongRow(
             TrackActionRow(
                 track = item,
                 iconSize = 18.dp,
-                showLikeButton = false
+                showLikeButton = false,
+                overflowTint = ObsidianChrome.neutral(Color(0xFF94A3B8), MaterialTheme.obsidian.textSecondary)
             )
             Spacer(Modifier.width(6.dp))
             Box(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(if (isCurrent && isPlaying) PlayingAccent.copy(alpha = 0.2f) else Color(0xFF1E212E))
+                    .background(if (isCurrent && isPlaying) MaterialTheme.obsidian.accentPrimary.copy(alpha = 0.2f) else MaterialTheme.obsidian.bgSurfaceElevated)
                     .clickable { onClick() },
                 contentAlignment = Alignment.Center
             ) {
@@ -1125,7 +1122,8 @@ private fun SearchSongRow(
                     isPlaying = isCurrent && isPlaying,
                     isBuffering = isBuffering,
                     iconSize = 18.dp,
-                    tint = if (isCurrent && isPlaying) PlayingAccent else Color.White
+                    tint = if (isCurrent && isPlaying) MaterialTheme.obsidian.accentPrimary
+                    else ObsidianChrome.neutral(Color.White, MaterialTheme.obsidian.textPrimary)
                 )
             }
         }
@@ -1142,7 +1140,7 @@ private fun SearchBrowseRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 20.dp, vertical = 7.dp),
+            .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val context = LocalContext.current
@@ -1155,7 +1153,7 @@ private fun SearchBrowseRow(
             modifier = Modifier
                 .size(52.dp)
                 .clip(if (isArtist) CircleShape else RoundedCornerShape(8.dp))
-                .background(Color(0xFF1E212A)),
+                .background(ObsidianChrome.neutral(Color(0xFF1E212A), Color(0xFFF0EBE5))),
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -1165,7 +1163,7 @@ private fun SearchBrowseRow(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp
                 ),
-                color = Color.White,
+                color = MaterialTheme.obsidian.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1175,7 +1173,7 @@ private fun SearchBrowseRow(
                     item.type.replaceFirstChar { it.uppercase() }
                 },
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                color = Color(0xFF94A3B8),
+                color = MaterialTheme.obsidian.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1184,7 +1182,7 @@ private fun SearchBrowseRow(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color.White.copy(alpha = 0.08f))
+                .background(MaterialTheme.obsidian.textPrimary.copy(alpha = 0.08f))
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -1194,7 +1192,7 @@ private fun SearchBrowseRow(
                     fontWeight = FontWeight.Medium,
                     fontSize = 11.sp
                 ),
-                color = Color(0xFFCBD5E1)
+                color = ObsidianChrome.neutral(Color(0xFFCBD5E1), MaterialTheme.obsidian.textSecondary)
             )
         }
         if (!isArtist) {
@@ -1247,7 +1245,7 @@ fun RealSearchResults(
             Text(
                 text = "No results found",
                 style = MaterialTheme.typography.bodyLarge,
-                color = Color(0xFF94A3B8)
+                color = MaterialTheme.obsidian.textSecondary
             )
         }
         return
@@ -1263,7 +1261,7 @@ fun RealSearchResults(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = 160.dp),
+                contentPadding = PaddingValues(start = 0.dp, end = 0.dp, top = 8.dp, bottom = LocalBottomChromeClearance.current),
             ) {
                 if (filter == SearchFilter.ALL) {
                     val effectiveTopMatch = topMatch ?: searchResults.firstOrNull()
@@ -1273,12 +1271,11 @@ fun RealSearchResults(
                                 Text(
                                     text = "Top Match",
                                     style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = SectionHeadingFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 18.sp
                                     ),
-                                    color = Color.White,
-                                    modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 8.dp)
+                                    color = MaterialTheme.obsidian.textPrimary,
+                                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
                                 )
 
                                 TopMatchCard(
@@ -1311,18 +1308,17 @@ fun RealSearchResults(
                                     modifier = Modifier
                                         .elasticListOverscrollItem(listOverscroll, "search_section_$title")
                                         .fillMaxWidth()
-                                        .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
+                                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
                                         text = title,
                                         style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = SectionHeadingFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 18.sp
                                         ),
-                                        color = Color.White
+                                        color = MaterialTheme.obsidian.textPrimary
                                     )
                                     section.filter?.let { targetFilter ->
                                         Text(
@@ -1331,7 +1327,7 @@ fun RealSearchResults(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 13.sp
                                             ),
-                                            color = Color(0xFF94A3B8),
+                                            color = MaterialTheme.obsidian.textSecondary,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable { onFilterChange(targetFilter) }
@@ -1372,9 +1368,9 @@ fun RealSearchResults(
 
                                 if (index < section.rows.lastIndex) {
                                     HorizontalDivider(
-                                        modifier = Modifier.padding(start = 86.dp, end = 20.dp),
+                                        modifier = Modifier.padding(start = 86.dp, end = 16.dp),
                                         thickness = 0.5.dp,
-                                        color = Color.White.copy(alpha = 0.08f)
+                                        color = MaterialTheme.obsidian.textPrimary.copy(alpha = 0.08f)
                                     )
                                 }
                             }
@@ -1412,9 +1408,9 @@ fun RealSearchResults(
 
                             if (index < searchResults.lastIndex) {
                                 HorizontalDivider(
-                                    modifier = Modifier.padding(start = 86.dp, end = 20.dp),
+                                    modifier = Modifier.padding(start = 86.dp, end = 16.dp),
                                     thickness = 0.5.dp,
-                                    color = Color.White.copy(alpha = 0.08f)
+                                    color = MaterialTheme.obsidian.textPrimary.copy(alpha = 0.08f)
                                 )
                             }
                         }
@@ -1440,7 +1436,7 @@ fun RealSearchResults(
                             Text(
                                 text = "Loading more...",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF64748B)
+                                color = MaterialTheme.obsidian.textSecondary
                             )
                         }
                     }
@@ -1470,18 +1466,17 @@ fun BrowseExploreCategories(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val columns = moodColumns(maxWidth)
         LazyColumn(
-            contentPadding = PaddingValues(top = 12.dp, bottom = 160.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = LocalBottomChromeClearance.current),
             modifier = Modifier.fillMaxSize()
         ) {
             item {
                 Text(
                     text = "Browse Categories",
                     style = MaterialTheme.typography.headlineLarge.copy(
-                        fontFamily = SectionHeadingFontFamily,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = Color.White,
+                    color = MaterialTheme.obsidian.textPrimary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
             }
@@ -1584,7 +1579,7 @@ private fun MoodGenreCard(
             .pressableScale(pressedScale = 0.96f, enabled = enabled, hapticsEnabled = false)
             .tapHapticClickable(enabled = enabled) { onClick(item.copy(title = info.title)) }
     ) {
-        // Real pipeline album artwork at bottom-right (tilted badge, only if resolved from pipeline)
+        // Real pipeline album artwork at bottom-right (tilted badge).
         if (!item.thumbnailUrl.isNullOrBlank()) {
             AsyncImage(
                 model = item.thumbnailUrl,
@@ -1604,7 +1599,6 @@ private fun MoodGenreCard(
         Text(
             text = info.title,
             style = MaterialTheme.typography.titleMedium.copy(
-                fontFamily = SectionHeadingFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp,
                 lineHeight = 20.sp,
@@ -1619,7 +1613,13 @@ private fun MoodGenreCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 14.dp, top = 14.dp, end = 44.dp)
+                .then(
+                    if (ObsidianChrome.lightMode) Modifier
+                        .padding(start = 10.dp, top = 10.dp, end = 24.dp)
+                        .background(ObsidianChrome.lightCategoryLabelScrim, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                    else Modifier.padding(start = 14.dp, top = 14.dp, end = 44.dp)
+                )
         )
     }
 }
@@ -1640,7 +1640,7 @@ private fun ExploreSkeletonRow(columns: Int, modifier: Modifier = Modifier) {
         repeat(columns) {
             Box(
                 modifier = Modifier.weight(1f).aspectRatio(MOOD_CARD_ASPECT)
-                    .clip(MOOD_CARD_SHAPE).background(Color.White.copy(alpha = 0.06f)),
+                    .clip(MOOD_CARD_SHAPE).background(MaterialTheme.obsidian.textPrimary.copy(alpha = 0.06f)),
             )
         }
     }
@@ -1658,7 +1658,7 @@ fun SearchHistoryItemRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable { onTrackClick(result) }
-            .padding(horizontal = 20.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -1686,7 +1686,7 @@ fun SearchHistoryItemRow(
                 text = result.title,
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = FontWeight.SemiBold,
-                    color = if (isPlaying) MaterialTheme.colorScheme.primary else Color.White
+                    color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.obsidian.textPrimary
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1694,7 +1694,7 @@ fun SearchHistoryItemRow(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Song • ${result.uploader}",
-                style = MaterialTheme.typography.bodyMedium.copy(color = Color.Gray),
+                style = MaterialTheme.typography.bodyMedium.copy(color = ObsidianChrome.muted),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1703,7 +1703,7 @@ fun SearchHistoryItemRow(
         Icon(
             imageVector = Icons.Rounded.Close,
             contentDescription = "Remove",
-            tint = Color.Gray,
+            tint = ObsidianChrome.muted,
             modifier = Modifier
                 .size(24.dp)
                 .clip(CircleShape)
@@ -1724,8 +1724,8 @@ fun SearchHistoryList(
         Text(
             text = "Recents",
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+            color = MaterialTheme.obsidian.textPrimary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
         )
         
         if (historyItems.isEmpty()) {
@@ -1734,7 +1734,7 @@ fun SearchHistoryList(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(bottom = 120.dp),
+                contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 itemsIndexed(
@@ -1770,12 +1770,12 @@ fun HorizontalShelf(
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp
             ),
-            color = Color.White,
-            modifier = Modifier.padding(start = 20.dp, bottom = 12.dp)
+            color = MaterialTheme.obsidian.textPrimary,
+            modifier = Modifier.padding(start = 16.dp, bottom = 12.dp)
         )
         
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             items(results) { result ->
@@ -1793,7 +1793,7 @@ fun HorizontalShelf(
                         modifier = Modifier
                             .size(if (isCircular) 100.dp else 120.dp)
                             .clip(if (isCircular) CircleShape else RoundedCornerShape(12.dp))
-                            .background(Color(0xFF1E212A))
+                            .background(ObsidianChrome.neutral(Color(0xFF1E212A), Color(0xFFF0EBE5)))
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
@@ -1807,7 +1807,7 @@ fun HorizontalShelf(
                         Text(
                             text = result.uploader,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF94A3B8),
+                            color = MaterialTheme.obsidian.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1868,7 +1868,7 @@ fun VoiceSearchFeedbackBanner(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp
                 ),
-                color = Color.White,
+                color = MaterialTheme.obsidian.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1878,7 +1878,7 @@ fun VoiceSearchFeedbackBanner(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Normal
                 ),
-                color = Color(0xFF94A3B8)
+                color = MaterialTheme.obsidian.textSecondary
             )
         }
 
@@ -1909,7 +1909,7 @@ fun VoiceSearchFeedbackBanner(
         Icon(
             imageVector = Icons.Rounded.Close,
             contentDescription = "Dismiss",
-            tint = Color(0xFF64748B),
+            tint = MaterialTheme.obsidian.textSecondary,
             modifier = Modifier
                 .size(24.dp)
                 .clip(CircleShape)
@@ -1919,7 +1919,6 @@ fun VoiceSearchFeedbackBanner(
     }
 }
 
-private val PlayingAccent = Color(0xFF6E6963)
 
 @Composable
 fun SearchPlayingBars(modifier: Modifier = Modifier) {
@@ -1987,20 +1986,20 @@ private fun SuggestionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = null,
-            tint = Color(0xFF94A3B8),
+            tint = MaterialTheme.obsidian.textSecondary,
             modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(16.dp))
         Text(
             text = if (isQueryAction) "Search \"$term\"" else term,
             style = MaterialTheme.typography.titleMedium,
-            color = Color.White,
+            color = MaterialTheme.obsidian.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -2016,7 +2015,7 @@ private fun SuggestionRow(
                 Icon(
                     imageVector = Icons.Rounded.NorthWest,
                     contentDescription = "Fill suggestion",
-                    tint = Color(0xFF94A3B8),
+                    tint = MaterialTheme.obsidian.textSecondary,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -2036,14 +2035,14 @@ private fun TypeaheadSongRow(
 ) {
     SwipeToQueueContainer(
         onSwipeToQueue = { trackActionViewModel.addToQueue(song) },
-        surfaceColor = Color(0xFF000000)
+        surfaceColor = MaterialTheme.obsidian.bgCanvas
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF000000))
+                .background(MaterialTheme.obsidian.bgCanvas)
                 .clickable(onClick = onClick)
-                .padding(horizontal = 20.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(52.dp)) {
@@ -2057,7 +2056,7 @@ private fun TypeaheadSongRow(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF1E212A)),
+                        .background(ObsidianChrome.neutral(Color(0xFF1E212A), Color(0xFFF0EBE5))),
                 )
                 if (isCurrent && isPlaying) {
                     SearchPlayingBars(Modifier.align(Alignment.Center))
@@ -2068,7 +2067,7 @@ private fun TypeaheadSongRow(
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = if (isCurrent) PlayingAccent else Color.White,
+                    color = if (isCurrent) MaterialTheme.obsidian.accentPrimary else MaterialTheme.obsidian.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2078,7 +2077,7 @@ private fun TypeaheadSongRow(
                 Text(
                     text = displaySubtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF94A3B8),
+                    color = MaterialTheme.obsidian.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2103,7 +2102,7 @@ private fun TypeaheadBrowseRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AsyncImage(
@@ -2113,14 +2112,14 @@ private fun TypeaheadBrowseRow(
             modifier = Modifier
                 .size(52.dp)
                 .clip(if (isCircle) CircleShape else RoundedCornerShape(8.dp))
-                .background(Color(0xFF1E212A)),
+                .background(ObsidianChrome.neutral(Color(0xFF1E212A), Color(0xFFF0EBE5))),
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = item.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
+                color = MaterialTheme.obsidian.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -2128,7 +2127,7 @@ private fun TypeaheadBrowseRow(
             Text(
                 text = item.uploader.ifBlank { item.type.replaceFirstChar { it.uppercase() } },
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF94A3B8),
+                color = MaterialTheme.obsidian.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

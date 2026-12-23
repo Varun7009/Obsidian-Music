@@ -1,5 +1,10 @@
 package com.varun.obsidian.features.library
 
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.theme.ObsidianLayout
+import com.varun.obsidian.theme.ObsidianChrome
+
 import com.varun.obsidian.core.components.detailBackGlass
 import com.varun.obsidian.core.components.detailBackGlassSource
 import com.varun.obsidian.core.ui.backdropSource
@@ -130,7 +135,7 @@ fun LikedSongsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF000000))
+            .background(ObsidianChrome.background)
             .landscapeSafeHorizontalPadding()
     ) {
         val backGlassBackdrop = remember { HazeState() }
@@ -142,8 +147,8 @@ fun LikedSongsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .detailBackGlassSource(backGlassBackdrop)
-                .background(Color(0xFF000000)),
-            contentPadding = PaddingValues(bottom = 120.dp)
+                .background(ObsidianChrome.background),
+            contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current)
         ) {
         item(key = "liked_hero_header") {
             // Hero Header
@@ -155,7 +160,7 @@ fun LikedSongsScreen(
                     Brush.verticalGradient(
                         colors = listOf(
                             Color(0xFF673AB7).copy(alpha = 0.6f),
-                            Color(0xFF000000)
+                            ObsidianChrome.background
                         )
                     )
                 )
@@ -178,7 +183,7 @@ fun LikedSongsScreen(
                     Text(
                         text = "Liked Songs",
                         style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        color = ObsidianChrome.ink,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -193,7 +198,7 @@ fun LikedSongsScreen(
                     Text(
                         text = trackCountText,
                         style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.7.sp),
-                        color = Color.White.copy(alpha = 0.70f),
+                        color = ObsidianChrome.ink.copy(alpha = 0.70f),
                         textAlign = TextAlign.Center
                     )
 
@@ -210,7 +215,7 @@ fun LikedSongsScreen(
                             modifier = Modifier
                                 .size(circleSize)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
+                                .background(ObsidianChrome.ink.copy(alpha = 0.14f))
                                 .pressableScale(hapticsEnabled = false)
                                 .tapHapticClickable {
                                     if (tracks.isNotEmpty()) {
@@ -225,7 +230,7 @@ fun LikedSongsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Shuffle,
                                 contentDescription = "Shuffle",
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -235,7 +240,7 @@ fun LikedSongsScreen(
                             modifier = Modifier
                                 .height(circleSize)
                                 .clip(RoundedCornerShape(25.dp))
-                                .background(Color.White)
+                                .background(ObsidianChrome.primaryButton)
                                 .pressableScale(hapticsEnabled = false)
                                 .tapHapticClickable {
                                     if (tracks.isNotEmpty()) {
@@ -255,14 +260,14 @@ fun LikedSongsScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = "Play",
-                                    tint = Color.Black,
+                                    tint = ObsidianChrome.onPrimaryButton,
                                     modifier = Modifier.size(26.dp)
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = "Play",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.Black
+                                    color = ObsidianChrome.onPrimaryButton
                                 )
                             }
                         }
@@ -272,7 +277,7 @@ fun LikedSongsScreen(
                             modifier = Modifier
                                 .size(circleSize)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
+                                .background(ObsidianChrome.ink.copy(alpha = 0.14f))
                                 .pressableScale(hapticsEnabled = false)
                                 .tapHapticClickable {
                                     showSearch = !showSearch
@@ -283,7 +288,7 @@ fun LikedSongsScreen(
                             Icon(
                                 imageVector = if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
                                 contentDescription = "Search",
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -293,7 +298,7 @@ fun LikedSongsScreen(
                             modifier = Modifier
                                 .size(circleSize)
                                 .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
+                            .background(ObsidianChrome.ink.copy(alpha = 0.14f))
                             .pressableScale(hapticsEnabled = false)
                             .tapHapticClickable {
                                 viewModel.startBatchDownload { msg ->
@@ -305,7 +310,7 @@ fun LikedSongsScreen(
                             Icon(
                                 imageVector = Icons.Rounded.FileDownload,
                                 contentDescription = "Download Playlist",
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -337,7 +342,7 @@ fun LikedSongsScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search in liked songs", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp) },
+                        placeholder = { Text("Search in liked songs", color = ObsidianChrome.ink.copy(alpha = 0.5f), fontSize = 14.sp) },
                         singleLine = true,
                         leadingIcon = {
                             Icon(
@@ -357,7 +362,7 @@ fun LikedSongsScreen(
                                     Icon(
                                         Icons.Rounded.Close,
                                         contentDescription = "Clear",
-                                        tint = Color.White.copy(alpha = 0.7f),
+                                        tint = ObsidianChrome.ink.copy(alpha = 0.7f),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -369,11 +374,11 @@ fun LikedSongsScreen(
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.15f),
-                            focusedContainerColor = Color(0xFF16181F),
-                            unfocusedContainerColor = Color(0xFF121318),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
+                            unfocusedBorderColor = ObsidianChrome.ink.copy(alpha = 0.15f),
+                            focusedContainerColor = ObsidianChrome.neutral(Color(0xFF16181F), MaterialTheme.obsidian.bgSurface),
+                            unfocusedContainerColor = ObsidianChrome.neutral(Color(0xFF121318), MaterialTheme.obsidian.bgSurfaceElevated),
+                            focusedTextColor = ObsidianChrome.ink,
+                            unfocusedTextColor = ObsidianChrome.ink,
                             cursorColor = MaterialTheme.colorScheme.primary
                         )
                     )
@@ -381,7 +386,7 @@ fun LikedSongsScreen(
                         Text(
                             text = "No songs match \"$searchQuery\" in liked songs",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.5f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.5f),
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp)
                         )
                     }
@@ -404,7 +409,7 @@ fun LikedSongsScreen(
                 SwipeToQueueContainer(
                     enabled = !isSelectionModeActive,
                     onSwipeToQueue = { trackActionViewModel.addToQueue(searchResult) },
-                    surfaceColor = Color(0xFF000000)
+                    surfaceColor = ObsidianChrome.background
                 ) {
                     LikedTrackItem(
                         track = track,
@@ -432,7 +437,7 @@ fun LikedSongsScreen(
                 .zIndex(30f)
                 .detailBackGlass(backGlassBackdrop)
         ) {
-            Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+            Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = ObsidianChrome.ink)
         }
 
         // Right-edge fast-scroll bar for the liked-songs list (drag or tap to jump).
@@ -459,7 +464,7 @@ fun LikedSongsScreen(
         Column {
             Text(
                 text = "Are you sure you want to remove '${trackToDelete?.title}'?",
-                color = Color.Gray,
+                color = ObsidianChrome.muted,
                 modifier = Modifier.padding(bottom = 24.dp)
             )
             Row(
@@ -467,7 +472,7 @@ fun LikedSongsScreen(
                 horizontalArrangement = Arrangement.End
             ) {
                 TextButton(onClick = { trackToDelete = null }) {
-                    Text("Cancel", color = Color.Gray)
+                    Text("Cancel", color = ObsidianChrome.muted)
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
@@ -475,7 +480,7 @@ fun LikedSongsScreen(
                         trackToDelete?.let { viewModel.removeTrack(it.videoId) }
                         trackToDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = ObsidianChrome.neutral(MaterialTheme.colorScheme.error, Color(0xFFAD2229)))
                 ) {
                     Text("Delete", color = Color.White)
                 }
@@ -493,7 +498,7 @@ fun LikedSongsScreen(
         Column {
             Text(
                 text = "Are you sure you want to remove the selected songs?",
-                color = Color.Gray,
+                color = ObsidianChrome.muted,
                 modifier = Modifier.padding(bottom = 24.dp)
             )
             Row(
@@ -501,7 +506,7 @@ fun LikedSongsScreen(
                 horizontalArrangement = Arrangement.End
             ) {
                 TextButton(onClick = { showBulkDeleteConfirm = false }) {
-                    Text("Cancel", color = Color.Gray)
+                    Text("Cancel", color = ObsidianChrome.muted)
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
@@ -511,7 +516,7 @@ fun LikedSongsScreen(
                         onSelectionModeChange(false)
                         showBulkDeleteConfirm = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = ObsidianChrome.neutral(MaterialTheme.colorScheme.error, Color(0xFFAD2229)))
                 ) {
                     Text("Delete", color = Color.White)
                 }
@@ -537,7 +542,7 @@ fun LikedTrackItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF000000))
+            .background(ObsidianChrome.background)
             .clickable { onClick() }
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -580,7 +585,7 @@ fun LikedTrackItem(
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
+                color = ObsidianChrome.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -596,7 +601,7 @@ fun LikedTrackItem(
                 Text(
                     text = track.artist,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.Gray,
+                    color = ObsidianChrome.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -611,8 +616,8 @@ fun LikedTrackItem(
                 onCheckedChange = onSelect,
                 colors = CheckboxDefaults.colors(
                     checkedColor = MaterialTheme.colorScheme.primary,
-                    uncheckedColor = Color.Gray,
-                    checkmarkColor = Color.White
+                    uncheckedColor = ObsidianChrome.muted,
+                    checkmarkColor = ObsidianChrome.ink
                 )
             )
         }

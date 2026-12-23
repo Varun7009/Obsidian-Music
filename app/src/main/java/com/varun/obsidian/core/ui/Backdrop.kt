@@ -137,11 +137,12 @@ internal fun Modifier.backdropSource(
 internal fun Modifier.backdropEffect(
     state: HazeState,
     style: HazeStyle,
+    useStyleFallback: Boolean = false,
     block: (HazeEffectScope.() -> Unit)? = null,
 ): Modifier = composed {
     if (nativeBackdrop()) return@composed this.hazeEffect(state, style) {
+        if (!useStyleFallback) fallbackTint = HazeTint(Color(0xE61A1C24))
         block?.invoke(this)
-        fallbackTint = HazeTint(Color(0xE61A1C24))
     }
     val backdrop = remember(state) { backdrops.getOrPut(state) { Backdrop() } }
     DisposableEffect(backdrop) {
@@ -152,15 +153,46 @@ internal fun Modifier.backdropEffect(
     onGloballyPositioned { origin = it.positionOnScreen() }
         .drawWithContent {
             clipRect {
-                drawRect(Color(0xF01A1C24))
-                if (origin.isSpecified) {
-                    for (frame in backdrop.previews) {
-                        val image = frame.image ?: continue
-                        if (!frame.origin.isSpecified || frame.dimensions == IntSize.Zero) continue
-                        drawImage(image, dstOffset = (frame.origin - origin).round(), dstSize = frame.dimensions)
+                if (useStyleFallback) {
+                    val base = style.backgroundColor.takeIf { it != Color.Unspecified } ?: Color.White.copy(alpha = 0.15f)
+                    var sampled = false
+                    val at = origin
+                    if (at.isSpecified) {
+                        for (frame in backdrop.previews) {
+                            val image = frame.image ?: continue
+                            val from = frame.origin
+                            val dimensions = frame.dimensions
+                            if (!from.isSpecified || dimensions == IntSize.Zero) continue
+                            val local = from - at
+                            if (local.x >= size.width || local.y >= size.height ||
+                                local.x + dimensions.width <= 0f || local.y + dimensions.height <= 0f
+                            ) continue
+                            sampled = true
+                            drawImage(
+                                image = image,
+                                dstOffset = local.round(),
+                                dstSize = dimensions,
+                                filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
+                            )
+                        }
                     }
+                    if (!sampled) drawRect(base)
+                    for (tint in style.tints) {
+                        if (tint.color != Color.Unspecified && tint.color.alpha > 0f) {
+                            drawRect(tint.color)
+                        }
+                    }
+                } else {
+                    drawRect(Color(0xF01A1C24))
+                    if (origin.isSpecified) {
+                        for (frame in backdrop.previews) {
+                            val image = frame.image ?: continue
+                            if (!frame.origin.isSpecified || frame.dimensions == IntSize.Zero) continue
+                            drawImage(image, dstOffset = (frame.origin - origin).round(), dstSize = frame.dimensions)
+                        }
+                    }
+                    drawRect(Color(0x700F1117))
                 }
-                drawRect(Color(0x700F1117))
             }
             drawContent()
         }

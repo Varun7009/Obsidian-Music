@@ -197,4 +197,133 @@ class MonochromeQualityTest {
         assertEquals(1_765_007_200L, MonochromeSource.normalizeSessionExpiryEpochSec(1_765_007_200L, now))
         assertEquals(1_765_007_200L, MonochromeSource.normalizeSessionExpiryEpochSec(1_765_007_200_000L, now))
     }
+
+    @Test
+    fun `extractSessionTokenFromUrl parses and decodes session parameter`() {
+        assertEquals(
+            "abc+123/xyz=",
+            MonochromeSource.extractSessionTokenFromUrl("https://apiv2.monochrome.st/listen/123?q=lossless&s=abc%2B123%2Fxyz%3D"),
+        )
+        assertEquals(
+            null,
+            MonochromeSource.extractSessionTokenFromUrl("https://apiv2.monochrome.st/listen/123?q=lossless"),
+        )
+        assertEquals(
+            null,
+            MonochromeSource.extractSessionTokenFromUrl(null),
+        )
+    }
+
+    @Test
+    fun `session manager renewal delay, backoff, and auto-verify policy handle expiry correctly`() {
+        val now = 1_765_000_000L
+
+        assertEquals(null, MonochromeSessionManager.computeRenewalDelayMs(0L, now))
+        assertEquals(
+            180_000L,
+            MonochromeSessionManager.computeRenewalDelayMs(now + 300L, now),
+        )
+        assertEquals(
+            1_000L,
+            MonochromeSessionManager.computeRenewalDelayMs(now + 30L, now),
+        )
+
+        assertEquals(0L, MonochromeSessionManager.nextBackoffMs(0))
+        assertEquals(30_000L, MonochromeSessionManager.nextBackoffMs(1))
+        assertEquals(60_000L, MonochromeSessionManager.nextBackoffMs(2))
+        assertEquals(120_000L, MonochromeSessionManager.nextBackoffMs(3))
+        assertEquals(MonochromeSessionManager.MAX_BACKOFF_MS, MonochromeSessionManager.nextBackoffMs(10))
+
+        // Disabled, offline, or waiting for interactive verification must not auto-verify
+        assertFalse(
+            MonochromeSessionManager.shouldAutoVerify(
+                selectedAnywhere = false,
+                hasValidSession = false,
+                sessionAlert = true,
+                interactiveRequired = false,
+                isOnline = true,
+                expiresAtSec = 0L,
+                nowEpochSec = now,
+            )
+        )
+        assertFalse(
+            MonochromeSessionManager.shouldAutoVerify(
+                selectedAnywhere = true,
+                hasValidSession = false,
+                sessionAlert = true,
+                interactiveRequired = false,
+                isOnline = false,
+                expiresAtSec = 0L,
+                nowEpochSec = now,
+            )
+        )
+        assertFalse(
+            MonochromeSessionManager.shouldAutoVerify(
+                selectedAnywhere = true,
+                hasValidSession = false,
+                sessionAlert = true,
+                interactiveRequired = true,
+                isOnline = true,
+                expiresAtSec = 0L,
+                nowEpochSec = now,
+            )
+        )
+
+        // Unverified, alerted, or near-expiry sessions must auto-verify
+        assertTrue(
+            MonochromeSessionManager.shouldAutoVerify(
+                selectedAnywhere = true,
+                hasValidSession = false,
+                sessionAlert = false,
+                interactiveRequired = false,
+                isOnline = true,
+                expiresAtSec = 0L,
+                nowEpochSec = now,
+            )
+        )
+        assertTrue(
+            MonochromeSessionManager.shouldAutoVerify(
+                selectedAnywhere = true,
+                hasValidSession = true,
+                sessionAlert = true,
+                interactiveRequired = false,
+                isOnline = true,
+                expiresAtSec = now + 3_600L,
+                nowEpochSec = now,
+            )
+        )
+        assertTrue(
+            MonochromeSessionManager.shouldAutoVerify(
+                selectedAnywhere = true,
+                hasValidSession = true,
+                sessionAlert = false,
+                interactiveRequired = false,
+                isOnline = true,
+                expiresAtSec = now + 90L,
+                nowEpochSec = now,
+            )
+        )
+        assertFalse(
+            MonochromeSessionManager.shouldAutoVerify(
+                selectedAnywhere = true,
+                hasValidSession = true,
+                sessionAlert = false,
+                interactiveRequired = false,
+                isOnline = true,
+                expiresAtSec = now + 3_600L,
+                nowEpochSec = now,
+            )
+        )
+
+        // Challenge resource error matcher ignores unrelated subresources
+        assertTrue(MonochromeSessionManager.isChallengeResourceError("https://monochrome.st/challenge", false))
+        assertTrue(MonochromeSessionManager.isChallengeResourceError("https://tauri.localhost/", true))
+        assertFalse(MonochromeSessionManager.isChallengeResourceError("https://example.com/favicon.ico", false))
+
+        // Shared challenge HTML contains expected origin guard & iframe URL
+        val html = MonochromeSessionManager.buildChallengeHtml("#FFFFFF")
+        assertTrue(html.contains("background:#FFFFFF"))
+        assertTrue(html.contains(MonochromeSource.CHALLENGE_URL))
+        assertTrue(html.contains("e.origin !== 'https://monochrome.st'"))
+    }
 }

@@ -28,7 +28,7 @@ fun Modifier.pressableScale(
     hapticsEnabled: Boolean = true,
 ): Modifier = composed {
     var isPressed by remember { mutableStateOf(false) }
-    val haptic = if (hapticsEnabled) LocalHapticFeedback.current else null
+    val performHaptic = if (hapticsEnabled) rememberObsidianHaptics() else null
 
     val scale by animateFloatAsState(
         targetValue = if (enabled && isPressed) pressedScale.coerceIn(0.85f, 1f) else 1f,
@@ -43,7 +43,7 @@ fun Modifier.pressableScale(
             scaleX = safeScale
             scaleY = safeScale
         }
-        .pointerInput(enabled, haptic) {
+        .pointerInput(enabled, performHaptic) {
             if (!enabled) {
                 isPressed = false
                 return@pointerInput
@@ -52,12 +52,12 @@ fun Modifier.pressableScale(
                 try {
                     awaitFirstDown(requireUnconsumed = false)
                     isPressed = true
-                    haptic?.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    performHaptic?.invoke(HapticProfile.PRESS_DOWN)
                     
                     val up = waitForUpOrCancellation()
                     isPressed = false
                     if (up != null) {
-                        haptic?.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performHaptic?.invoke(HapticProfile.PRESS_RELEASE)
                     }
                 } catch (_: Throwable) {
                     isPressed = false

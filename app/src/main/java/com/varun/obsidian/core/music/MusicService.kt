@@ -1118,19 +1118,20 @@ open class MusicService @Inject constructor(
         // Downloads or while offline.
         val isVideo = result.isVideo
         val isLocalSourceId = AudioStreamRepository.isLocalMediaId(result.videoId)
-        val allowDownloadedLocal = preferLocalDownload || !downloadRepository.isNetworkConnected()
-        val downloaded = if (allowDownloadedLocal) downloadRepository.getCompletedLocalAudioUri(result.videoId) else null
+        // Always play a verified downloaded copy directly from disk (even when online),
+        // so flaky/captive-portal/zero-data networks never break downloaded playback.
+        val downloaded = downloadRepository.getCompletedLocalAudioUri(result.videoId)
         val localAudioUri = downloaded ?: if (isLocalSourceId) {
             AudioStreamRepository.toLocalMediaUri(result.videoId).toString()
         } else null
-        val localArtworkUri = if (allowDownloadedLocal) {
+        val localArtworkUri = if (localAudioUri != null || preferLocalDownload || !downloadRepository.isNetworkConnected()) {
             downloadRepository.getCompletedLocalArtworkUri(result.videoId)
         } else {
             null
         }
         val extras = android.os.Bundle().apply {
             putBoolean("isVideo", isVideo)
-            putBoolean("isDownloaded", localAudioUri != null || preferLocalDownload)
+            putBoolean("isDownloaded", localAudioUri != null)
             putString("type", result.type)
             result.recordingLanguage?.let { putString("recordingLanguage", it) }
             result.albumId?.let { putString("albumId", it) }
@@ -1341,12 +1342,15 @@ open class MusicService @Inject constructor(
                                 }
                                 val twoRow = item?.optJSONObject("musicTwoRowItemRenderer")
                                 val responsive = item?.optJSONObject("musicResponsiveListItemRenderer")
+                                val multiRow = item?.optJSONObject("musicMultiRowListItemRenderer")
 
-                                val renderer = twoRow ?: responsive
-                                if (renderer != null) {
-                                    val parsed = parseHomeItem(renderer, twoRow != null)
-                                    if (parsed != null) sectionItems.add(parsed)
+                                val parsed = when {
+                                    multiRow != null -> parseMultiRowPodcastItem(multiRow)
+                                    twoRow != null -> parseHomeItem(twoRow, true)
+                                    responsive != null -> parseHomeItem(responsive, false)
+                                    else -> null
                                 }
+                                if (parsed != null) sectionItems.add(parsed)
                             }
                         }
                         if (nextToken.isNullOrBlank()) {
@@ -1593,12 +1597,14 @@ open class MusicService @Inject constructor(
         val isCollectionBrowseId = !browseId.isNullOrBlank() && (
             browseId.startsWith("VL") ||
                 browseId.startsWith("PL") ||
+                browseId.startsWith("MPSP") ||
                 browseId.startsWith("MPRE") ||
                 browseId.startsWith("OLAK") ||
                 browseId.startsWith("UC") ||
                 browseId.startsWith("FE") ||
                 "ALBUM" in browsePageType ||
                 "PLAYLIST" in browsePageType ||
+                "PODCAST" in browsePageType ||
                 "ARTIST" in browsePageType
             )
 
@@ -1621,7 +1627,9 @@ open class MusicService @Inject constructor(
             
         var uploader = "Unknown"
         var type = when {
+            !isCollectionBrowseId && "EPISODE" in browsePageType && AudioStreamRepository.isValidYouTubeVideoId(fallbackVideoId) -> "episode"
             !isCollectionBrowseId && AudioStreamRepository.isValidYouTubeVideoId(fallbackVideoId) -> "song"
+            "PODCAST" in browsePageType || videoId.startsWith("MPSP") -> "podcast"
             "ARTIST" in browsePageType || videoId.startsWith("UC") || videoId.startsWith("FEmusic_artist") -> "artist"
             "ALBUM" in browsePageType || videoId.startsWith("MPRE") || videoId.startsWith("OLAK5uy_") -> "album"
             "PLAYLIST" in browsePageType || videoId.startsWith("VL") || videoId.startsWith("PL") -> "playlist"
@@ -1780,6 +1788,83 @@ open class MusicService @Inject constructor(
             isrc = item.optString("isrc", "").takeIf { it.isNotBlank() && it != "null" },
             isExplicit = item.explicitRating(),
             recordingLanguage = item.recordingLanguage()
+        )
+    }
+
+    internal fun parseMultiRowPodcastItem(
+        item: org.json.JSONObject,
+        fallbackArtist: String? = null,
+    ): SearchResult? {
+        val titleObj = item.optJSONObject("title")
+        val titleRuns = titleObj?.optJSONArray("runs")
+        val title = extractTextField(titleObj).ifBlank { "Unknown" }
+
+        val navEndpoint = item.optJSONObject("onTap")
+            ?: titleRuns?.optJSONObject(0)?.optJSONObject("navigationEndpoint")
+            ?: item.optJSONObject("navigationEndpoint")
+        val watchVideoId = navEndpoint?.optJSONObject("watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: item.optJSONObject("overlay")
+                ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("musicPlayButtonRenderer")
+                ?.optJSONObject("playNavigationEndpoint")
+                ?.optJSONObject("watchEndpoint")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotBlank() }
+            ?: item.optJSONObject("playbackProgress")
+                ?.optJSONObject("musicPlaybackProgressRenderer")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotBlank() }
+
+        val browseEndpoint = navEndpoint?.optJSONObject("browseEndpoint")
+            ?: titleRuns?.optJSONObject(0)?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+        val browseId = browseEndpoint?.optString("browseId")?.takeIf { it.isNotBlank() }
+
+        val isPodcastShow = !AudioStreamRepository.isValidYouTubeVideoId(watchVideoId) &&
+            browseId != null && (browseId.startsWith("MPSP") || browseId.startsWith("VL") || browseId.startsWith("PL"))
+        val resolvedId = if (AudioStreamRepository.isValidYouTubeVideoId(watchVideoId)) {
+            watchVideoId!!
+        } else if (isPodcastShow) {
+            browseId!!
+        } else {
+            return null
+        }
+
+        val secondTitle = extractTextField(item.optJSONObject("secondTitle"))
+        val subtitleText = extractTextField(item.optJSONObject("subtitle"))
+        val uploader = secondTitle.takeIf { it.isNotBlank() }
+            ?: subtitleText.split("•", "·").firstOrNull()?.trim()?.takeIf { it.isNotBlank() && !isGenericReleaseSubtitleToken(it) }
+            ?: fallbackArtist?.takeIf { it.isNotBlank() }
+            ?: "Podcast"
+
+        val thumbs = item.optJSONObject("thumbnail")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+            ?: item.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val rawThumb = thumbs?.takeIf { it.length() > 0 }?.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
+        val thumbUrl = when {
+            rawThumb.isNotBlank() -> ArtworkUtils.getFastThumbnailUrl(rawThumb) ?: rawThumb
+            AudioStreamRepository.isValidYouTubeVideoId(resolvedId) -> "https://i.ytimg.com/vi/$resolvedId/hqdefault.jpg"
+            else -> ""
+        }
+
+        return SearchResult(
+            videoId = resolvedId,
+            title = title,
+            uploader = uploader,
+            thumbnailUrl = thumbUrl,
+            views = 0,
+            type = if (isPodcastShow) "podcast" else "episode",
+            playableId = watchVideoId,
+            canonicalId = generateCanonicalId(title, uploader),
+            language = "en",
+            qualityScore = 0,
+            durationSeconds = 0,
+            recencyScore = 0f,
+            trendingScore = 0f,
+            subtitle = subtitleText.takeIf { it.isNotBlank() },
+            albumId = browseId?.takeIf { it.startsWith("MPSP") },
         )
     }
 
@@ -2820,31 +2905,34 @@ data class SearchSuggestionsData(
                                 val item = contents.optJSONObject(j)
                                 val responsive = item.optJSONObject("musicResponsiveListItemRenderer")
                                 val twoRow = item.optJSONObject("musicTwoRowItemRenderer")
-                                val renderer = responsive ?: twoRow
-                                
-                                if (renderer != null) {
-                                    val artistName = title.takeIf { it != "Unknown" } ?: trueArtist ?: ""
-                                    val parsed = parseHomeItem(renderer, twoRow != null, fallbackArtist = artistName.ifBlank { null })
-                                    if (parsed != null) {
-                                        if (isLatestReleaseShelf) {
-                                            if (latestRelease == null) latestRelease = parsed
-                                        } else if (isSinglesShelf) {
-                                            val uploader = normalizeArtistReleaseUploader(parsed.uploader, artistName)
-                                            singles.add(parsed.copy(uploader = uploader))
-                                        } else if (isAlbumsShelf) {
-                                            val uploader = normalizeArtistReleaseUploader(parsed.uploader, artistName)
-                                            albums.add(parsed.copy(uploader = if (artistName.isNotBlank()) artistName else uploader))
-                                        } else if (isFeaturedShelf) {
-                                            featuredOn.add(parsed)
-                                        } else if (isSimilarShelf) {
-                                            similarArtists.add(parsed)
-                                        } else if (isArtistPage && parsed.type == "artist" && (parsed.videoId.startsWith("UC") || parsed.videoId.startsWith("FE"))) {
-                                            similarArtists.add(parsed)
-                                        } else if ((parsed.type == "song" || parsed.type == "video") && AudioStreamRepository.isValidYouTubeVideoId(parsed.videoId)) {
-                                            val trackThumb = if (parsed.thumbnailUrl.isNotBlank()) parsed.thumbnailUrl else thumbnailUrl
-                                            val trackArtist = if (parsed.uploader.isNotBlank() && parsed.uploader != "Unknown") parsed.uploader else (artistName.ifBlank { "Unknown" })
-                                            tracks.add(parsed.copy(thumbnailUrl = trackThumb, uploader = trackArtist))
-                                        }
+                                val multiRow = item.optJSONObject("musicMultiRowListItemRenderer")
+                                val artistName = title.takeIf { it != "Unknown" } ?: trueArtist ?: ""
+                                val parsed = when {
+                                    multiRow != null -> parseMultiRowPodcastItem(multiRow, fallbackArtist = artistName.ifBlank { null })
+                                    responsive != null -> parseHomeItem(responsive, false, fallbackArtist = artistName.ifBlank { null })
+                                    twoRow != null -> parseHomeItem(twoRow, true, fallbackArtist = artistName.ifBlank { null })
+                                    else -> null
+                                }
+
+                                if (parsed != null) {
+                                    if (isLatestReleaseShelf) {
+                                        if (latestRelease == null) latestRelease = parsed
+                                    } else if (isSinglesShelf) {
+                                        val uploader = normalizeArtistReleaseUploader(parsed.uploader, artistName)
+                                        singles.add(parsed.copy(uploader = uploader))
+                                    } else if (isAlbumsShelf) {
+                                        val uploader = normalizeArtistReleaseUploader(parsed.uploader, artistName)
+                                        albums.add(parsed.copy(uploader = if (artistName.isNotBlank()) artistName else uploader))
+                                    } else if (isFeaturedShelf) {
+                                        featuredOn.add(parsed)
+                                    } else if (isSimilarShelf) {
+                                        similarArtists.add(parsed)
+                                    } else if (isArtistPage && parsed.type == "artist" && (parsed.videoId.startsWith("UC") || parsed.videoId.startsWith("FE"))) {
+                                        similarArtists.add(parsed)
+                                    } else if ((parsed.type == "song" || parsed.type == "video" || parsed.type == "episode") && AudioStreamRepository.isValidYouTubeVideoId(parsed.videoId)) {
+                                        val trackThumb = if (parsed.thumbnailUrl.isNotBlank()) parsed.thumbnailUrl else thumbnailUrl
+                                        val trackArtist = if (parsed.uploader.isNotBlank() && parsed.uploader != "Unknown") parsed.uploader else (artistName.ifBlank { "Unknown" })
+                                        tracks.add(parsed.copy(thumbnailUrl = trackThumb, uploader = trackArtist))
                                     }
                                 }
                             }

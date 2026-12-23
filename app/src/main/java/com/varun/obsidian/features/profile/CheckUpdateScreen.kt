@@ -1,5 +1,8 @@
 package com.varun.obsidian.features.profile
 
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.theme.ObsidianChrome
+
 import android.os.Build
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -54,7 +57,8 @@ enum class ButtonFeedbackState {
     IDLE,
     SCANNING,
     ALREADY_LATEST,
-    UPDATE_FOUND
+    UPDATE_FOUND,
+    CHECK_FAILED
 }
 
 @Composable
@@ -103,7 +107,7 @@ fun CheckUpdateScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF000000))
+            .background(MaterialTheme.obsidian.bgCanvas)
             .animatedStatusBarsPadding()
     ) {
         // Top Navigation Bar with Back Chevron
@@ -118,14 +122,14 @@ fun CheckUpdateScreen(
                     .size(40.dp)
                     .shadow(elevation = 6.dp, shape = CircleShape)
                     .clip(CircleShape)
-                    .background(Color.White)
+                    .background(ObsidianChrome.primaryButton)
                     .clickable { onNavigateBack() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color.Black,
+                    tint = ObsidianChrome.onPrimaryButton,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -143,7 +147,7 @@ fun CheckUpdateScreen(
                     .fillMaxWidth()
                     .aspectRatio(2f) // Exact 2:1 ratio matching the 1280x640 banner
                     .clip(RoundedCornerShape(20.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
                     .background(Color(0xFF101116)),
                 contentAlignment = Alignment.Center
             ) {
@@ -187,7 +191,7 @@ fun CheckUpdateScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.3).sp
                 ),
-                color = Color.White
+                color = ObsidianChrome.ink
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -209,13 +213,13 @@ fun CheckUpdateScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF000000))
+                .background(ObsidianChrome.background)
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 24.dp, top = 8.dp)
         ) {
             HorizontalDivider(
-                color = Color.White.copy(alpha = 0.12f),
+                color = ObsidianChrome.ink.copy(alpha = if (ObsidianChrome.lightMode) 0.21f else 0.12f),
                 thickness = 0.8.dp,
                 modifier = Modifier.padding(bottom = 14.dp)
             )
@@ -226,7 +230,7 @@ fun CheckUpdateScreen(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 ),
-                color = Color.White
+                color = ObsidianChrome.ink
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -262,7 +266,7 @@ fun CheckUpdateScreen(
                                 feedbackState = ButtonFeedbackState.UPDATE_FOUND
                             }
                             is CheckResult.Error -> {
-                                feedbackState = ButtonFeedbackState.ALREADY_LATEST
+                                feedbackState = ButtonFeedbackState.CHECK_FAILED
                                 delay(2000)
                                 feedbackState = ButtonFeedbackState.IDLE
                             }
@@ -286,7 +290,7 @@ fun CheckUpdateScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF000000))
+                .background(MaterialTheme.obsidian.bgCanvas)
                 .animatedStatusBarsPadding()
                 .landscapeSafeHorizontalPadding()
                 .navigationBarsPadding()
@@ -302,14 +306,14 @@ fun CheckUpdateScreen(
                         .size(38.dp)
                         .shadow(elevation = 6.dp, shape = CircleShape)
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(ObsidianChrome.primaryButton)
                         .clickable { onNavigateBack() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color.Black,
+                        tint = ObsidianChrome.onPrimaryButton,
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -336,7 +340,7 @@ fun CheckUpdateScreen(
                             .fillMaxWidth()
                             .aspectRatio(2f)
                             .clip(RoundedCornerShape(16.dp))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                            .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
                             .background(Color(0xFF101116)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -395,7 +399,7 @@ fun CheckUpdateScreen(
                                             feedbackState = ButtonFeedbackState.UPDATE_FOUND
                                         }
                                         is CheckResult.Error -> {
-                                            feedbackState = ButtonFeedbackState.ALREADY_LATEST
+                                            feedbackState = ButtonFeedbackState.CHECK_FAILED
                                             delay(2000)
                                             feedbackState = ButtonFeedbackState.IDLE
                                         }
@@ -426,7 +430,7 @@ fun CheckUpdateScreen(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.3).sp
                         ),
-                        color = Color.White
+                        color = ObsidianChrome.ink
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Column(
@@ -493,7 +497,7 @@ fun FormattedChangelog(
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         ),
-                        color = Color.White
+                        color = ObsidianChrome.ink
                     )
                     Text(
                         text = item.title,
@@ -503,7 +507,7 @@ fun FormattedChangelog(
                             letterSpacing = (-0.2).sp,
                             lineHeight = 21.sp
                         ),
-                        color = Color.White
+                        color = ObsidianChrome.ink
                     )
                 }
 
@@ -516,7 +520,7 @@ fun FormattedChangelog(
                             fontWeight = FontWeight.Normal,
                             lineHeight = 20.sp
                         ),
-                        color = Color(0xFFD1D5DB),
+                        color = ObsidianChrome.neutral(Color(0xFFD1D5DB), MaterialTheme.obsidian.textSecondary),
                         modifier = Modifier.padding(start = 14.dp)
                     )
                 }
@@ -533,7 +537,7 @@ fun FormattedChangelog(
                 fontSize = 12.5.sp,
                 lineHeight = 18.sp
             ),
-            color = Color(0xFF8E95A5)
+            color = ObsidianChrome.neutral(Color(0xFF8E95A5), MaterialTheme.obsidian.textSecondary)
         )
     }
 }
@@ -549,17 +553,18 @@ private fun InfoBullet(label: String, value: String) {
         Text(
             text = "• ",
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-            color = Color(0xFF8E95A5)
+            color = ObsidianChrome.neutral(Color(0xFF8E95A5), MaterialTheme.obsidian.textSecondary)
         )
         Text(
             text = "$label: ",
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Normal),
-            color = Color(0xFF9E9EA7)
+            color = ObsidianChrome.neutral(Color(0xFF9E9EA7), MaterialTheme.obsidian.textSecondary)
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-            color = Color(0xFFE2E8F0)
+            color = ObsidianChrome.neutral(Color(0xFFE2E8F0), MaterialTheme.obsidian.textPrimary),
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -574,6 +579,8 @@ fun AdaptiveUpdateButton(
     onInstallClicked: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val statusFill = ObsidianChrome.neutral(Color(0xFF161820), MaterialTheme.obsidian.bgSurfaceElevated)
+    val statusInk = MaterialTheme.obsidian.textPrimary
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -588,8 +595,8 @@ fun AdaptiveUpdateButton(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(26.dp))
-                        .background(Color(0xFF161820))
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(26.dp))
+                        .background(statusFill)
+                        .border(1.dp, statusInk.copy(alpha = 0.25f), RoundedCornerShape(26.dp))
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -600,15 +607,16 @@ fun AdaptiveUpdateButton(
                     ) {
                         Text(
                             text = "Downloading Update...",
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            color = statusInk
                         )
                         Text(
                             text = "${(progress * 100).toInt()}%",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = statusInk
                         )
                     }
 
@@ -620,8 +628,8 @@ fun AdaptiveUpdateButton(
                             .fillMaxWidth()
                             .height(8.dp)
                             .clip(CircleShape),
-                        color = Color.White,
-                        trackColor = Color.White.copy(alpha = 0.12f)
+                        color = statusInk,
+                        trackColor = statusInk.copy(alpha = 0.12f)
                     )
                 }
             }
@@ -631,24 +639,28 @@ fun AdaptiveUpdateButton(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(ObsidianChrome.primaryButton)
                         .pressableScale(0.97f, hapticsEnabled = false)
                         .tapHapticClickable { onInstallClicked() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Download,
                             contentDescription = null,
-                            tint = Color.Black,
+                            tint = ObsidianChrome.onPrimaryButton,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Install Update",
-                            color = Color.Black,
+                            color = ObsidianChrome.onPrimaryButton,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
@@ -661,24 +673,28 @@ fun AdaptiveUpdateButton(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(ObsidianChrome.primaryButton)
                         .pressableScale(0.97f, hapticsEnabled = false)
                         .tapHapticClickable { onUpdateClicked() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.SystemUpdate,
                             contentDescription = null,
-                            tint = Color.Black,
+                            tint = ObsidianChrome.onPrimaryButton,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Update Now",
-                            color = Color.Black,
+                            color = ObsidianChrome.onPrimaryButton,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
@@ -691,23 +707,27 @@ fun AdaptiveUpdateButton(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF161820))
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                        .background(statusFill)
+                        .border(1.dp, statusInk.copy(alpha = 0.35f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = statusInk,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Already on latest version",
-                            color = Color.White,
+                            color = statusInk,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 15.sp
                         )
@@ -720,20 +740,24 @@ fun AdaptiveUpdateButton(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF161820)),
+                        .background(statusFill),
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         SwirlingLoader(
                             modifier = Modifier.size(20.dp),
-                            color = Color.White
+                            color = statusInk
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = "Checking for updates...",
-                            color = Color.White,
+                            color = statusInk,
                             fontWeight = FontWeight.Medium,
                             fontSize = 15.sp
                         )
@@ -741,29 +765,53 @@ fun AdaptiveUpdateButton(
                 }
             }
 
-            // State 6: Default Idle -> "Check For Update" button (Pure Black & White)
+            feedbackState == ButtonFeedbackState.CHECK_FAILED -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(CircleShape)
+                        .background(statusFill)
+                        .border(1.dp, statusInk.copy(alpha = 0.25f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Could not check for updates",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        color = statusInk,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                }
+            }
+
+            // State 6: Default idle -> check for updates
             else -> {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(ObsidianChrome.primaryButton)
                         .pressableScale(0.97f, hapticsEnabled = false)
                         .tapHapticClickable { onCheckClicked() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = null,
-                            tint = Color.Black,
+                            tint = ObsidianChrome.onPrimaryButton,
                             modifier = Modifier.size(19.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Check For Update",
-                            color = Color.Black,
+                            color = ObsidianChrome.onPrimaryButton,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )

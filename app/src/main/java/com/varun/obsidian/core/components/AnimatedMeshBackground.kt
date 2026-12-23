@@ -212,6 +212,110 @@ private fun extractAccurateMeshColors(bitmap: Bitmap): Array<Color> {
     return Array(4) { Color(chosenRgbs[it]) }
 }
 
+/**
+ * Computes 4 corner-aware ambient glow colors (top-left, top-right, bottom-left, bottom-right)
+ * from a downsampled ARGB pixel buffer, tuned like YouTube Ambient Mode: gently boosted chroma
+ * for chromatic frames and capped lightness so bright video flashes never wash out white player UI.
+ */
+internal fun extractAmbientQuadrantColors(
+    argbPixels: IntArray,
+    width: Int,
+    height: Int,
+): List<Color>? {
+    if (width <= 0 || height <= 0 || argbPixels.size < width * height) return null
+    val halfW = (width / 2).coerceAtLeast(1)
+    val halfH = (height / 2).coerceAtLeast(1)
+    val rSum = LongArray(4)
+    val gSum = LongArray(4)
+    val bSum = LongArray(4)
+    val counts = IntArray(4)
+
+    for (y in 0 until height) {
+        val bottom = if (y >= halfH && height > 1) 2 else 0
+        val rowOffset = y * width
+        for (x in 0 until width) {
+            val pixel = argbPixels[rowOffset + x]
+            val alpha = (pixel ushr 24) and 0xFF
+            if (alpha < 16) continue
+            val q = bottom + if (x >= halfW && width > 1) 1 else 0
+            rSum[q] += (pixel ushr 16) and 0xFF
+            gSum[q] += (pixel ushr 8) and 0xFF
+            bSum[q] += pixel and 0xFF
+            counts[q]++
+        }
+    }
+
+    if (counts.any { it == 0 }) return null
+    return List(4) { q ->
+        val r = (rSum[q].toFloat() / counts[q]) / 255f
+        val g = (gSum[q].toFloat() / counts[q]) / 255f
+        val b = (bSum[q].toFloat() / counts[q]) / 255f
+        tuneAmbientGlowColor(r, g, b)
+    }
+}
+
+private fun tuneAmbientGlowColor(r: Float, g: Float, b: Float): Color {
+    val maxC = maxOf(r, g, b)
+    val minC = minOf(r, g, b)
+    val delta = maxC - minC
+    val l = (maxC + minC) * 0.5f
+    val s = if (delta == 0f) 0f else delta / (1f - abs(2f * l - 1f)).coerceAtLeast(1e-5f)
+    val h = when {
+        delta == 0f -> 0f
+        maxC == r -> 60f * (((g - b) / delta) % 6f)
+        maxC == g -> 60f * (((b - r) / delta) + 2f)
+        else -> 60f * (((r - g) / delta) + 4f)
+    }.let { if (it < 0f) it + 360f else it }
+
+    val tunedS = if (s < 0.08f) s else (s * 1.18f).coerceAtMost(0.92f)
+    val tunedL = l.coerceIn(0.10f, 0.54f)
+    return hslToComposeColor(h, tunedS, tunedL)
+}
+
+private fun hslToComposeColor(h: Float, s: Float, l: Float): Color {
+    val c = (1f - abs(2f * l - 1f)) * s
+    val x = c * (1f - abs(((h / 60f) % 2f) - 1f))
+    val m = l - c * 0.5f
+    val (r1, g1, b1) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+}
+
+fun extractAmbientQuadrantColors(bitmap: Bitmap): List<Color>? {
+    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+    val sample = if (bitmap.config == Bitmap.Config.HARDWARE) {
+        bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+    } else bitmap
+    val shouldRecycle = sample !== bitmap
+    return try {
+        val w = sample.width.coerceAtMost(32)
+        val h = sample.height.coerceAtMost(32)
+        val scaled = if (sample.width != w || sample.height != h) {
+            Bitmap.createScaledBitmap(sample, w, h, true)
+        } else sample
+        try {
+            val pixels = IntArray(w * h)
+            scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+            extractAmbientQuadrantColors(pixels, w, h)
+        } finally {
+            if (scaled !== sample && scaled !== bitmap) scaled.recycle()
+        }
+    } finally {
+        if (shouldRecycle) sample.recycle()
+    }
+}
+
 suspend fun extractMeshColors(context: android.content.Context, artworkUri: String): Array<Color>? {
     paletteCache[artworkUri]?.let { return it }
     return withContext(Dispatchers.IO) {
@@ -329,7 +433,8 @@ fun AnimatedMeshBackground(
     artworkUri: String?,
     modifier: Modifier = Modifier,
     isAnimating: Boolean = true,
-    thermalStatus: Int = 0
+    thermalStatus: Int = 0,
+    liveAmbientColors: List<Color>? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -363,16 +468,19 @@ fun AnimatedMeshBackground(
         }
     }
 
-    // Luxurious 1400ms cubic bezier color morphing spec for fluid track-to-track color transitions
+    val activeAmbient = liveAmbientColors?.takeIf { it.size == 4 }
+    val displayColors = activeAmbient ?: targetColors.toList()
+
+    // Smooth 1400ms transitions between tracks; gentler 850ms glide when tracking live video ambient light.
     val colorTransitionSpec = tween<Color>(
-        durationMillis = 1400,
+        durationMillis = if (activeAmbient != null) 850 else 1400,
         easing = CubicBezierEasing(0.35f, 0.0f, 0.25f, 1.0f)
     )
 
-    val ac1 by animateColorAsState(targetColors[0], animationSpec = colorTransitionSpec, label = "c1")
-    val ac2 by animateColorAsState(targetColors[1], animationSpec = colorTransitionSpec, label = "c2")
-    val ac3 by animateColorAsState(targetColors[2], animationSpec = colorTransitionSpec, label = "c3")
-    val ac4 by animateColorAsState(targetColors[3], animationSpec = colorTransitionSpec, label = "c4")
+    val ac1 by animateColorAsState(displayColors[0], animationSpec = colorTransitionSpec, label = "c1")
+    val ac2 by animateColorAsState(displayColors[1], animationSpec = colorTransitionSpec, label = "c2")
+    val ac3 by animateColorAsState(displayColors[2], animationSpec = colorTransitionSpec, label = "c3")
+    val ac4 by animateColorAsState(displayColors[3], animationSpec = colorTransitionSpec, label = "c4")
 
     // Lifecycle gate: the infinite frame loop below must pause only when activity stops / goes to background.
     var isStarted by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }

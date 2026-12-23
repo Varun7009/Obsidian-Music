@@ -44,6 +44,9 @@ class HomeRepository @Inject constructor(
             shelves.any { it.id != "shelf_listen_again" && it.id != "shelf_user_playlists" && it.tracks.isNotEmpty() }
     }
 
+    private val discoveryPages = kotlinx.coroutines.flow.MutableStateFlow<List<HomeTrack>>(emptyList())
+    internal fun discoverFromPagedHome(): List<HomeTrack> = discoveryPages.value
+
     /**
      * Offline-first home feed with adaptive recommendations.
      * All shelves are saved to the Room database cache for offline availability.
@@ -114,9 +117,13 @@ class HomeRepository @Inject constructor(
         emit(result)
     }.flowOn(Dispatchers.IO)
 
-    suspend fun loadMoreHome(continuationToken: String): HomeFeedResult = withContext(Dispatchers.IO) {
-        val feedResult = networkService.fetchMoreHome(continuationToken)
+    suspend fun loadMoreHome(continuationToken: String, allowPodcasts: Boolean = false): HomeFeedResult = withContext(Dispatchers.IO) {
+        val feedResult = networkService.fetchMoreHome(continuationToken, allowPodcasts = allowPodcasts)
         val filtered = filterAndDeduplicateShelves(feedResult.shelves)
+        if (!allowPodcasts) {
+            discoveryPages.value = (discoveryPages.value + filtered.flatMap { it.tracks })
+                .distinctBy { it.videoId }.takeLast(160)
+        }
         HomeFeedResult(filtered, feedResult.continuationToken)
     }
 

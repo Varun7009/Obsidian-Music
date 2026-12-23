@@ -25,10 +25,19 @@ interface PlaylistDao {
                p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
-          AND NOT EXISTS (
-              SELECT 1 FROM playlist_tracks pt 
-              WHERE pt.playlistId = p.id 
-                AND (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
+          AND (
+              p.isLikedSongs = 1
+              OR p.spotifyPlaylistId IS NOT NULL
+              OR NOT EXISTS (
+                  SELECT 1 FROM playlist_tracks pt 
+                  WHERE pt.playlistId = p.id 
+                    AND (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
+              )
+              OR EXISTS (
+                  SELECT 1 FROM playlist_tracks pt 
+                  WHERE pt.playlistId = p.id 
+                    AND NOT (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
+              )
           )
         ORDER BY p.isLikedSongs DESC, p.lastPlayedTimestamp DESC, p.id DESC
     """)
@@ -40,10 +49,17 @@ interface PlaylistDao {
                p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
+          AND p.isLikedSongs = 0
+          AND p.spotifyPlaylistId IS NULL
           AND EXISTS (
               SELECT 1 FROM playlist_tracks pt 
               WHERE pt.playlistId = p.id 
                 AND (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM playlist_tracks pt 
+              WHERE pt.playlistId = p.id 
+                AND NOT (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
           )
         ORDER BY p.lastPlayedTimestamp DESC, p.id DESC
     """)
@@ -67,6 +83,15 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlists WHERE isLikedSongs = 1 LIMIT 1")
     suspend fun getLikedSongsPlaylist(): PlaylistEntity?
+
+    // Project only the fields needed for complete Discover exclusions and taste signals.
+    @Query("""
+        SELECT t.videoId, t.title, t.artist, p.isLikedSongs AS liked, p.name AS playlist,
+               COALESCE(p.spotifyPlaylistId, '') LIKE 'artist:%' AS artistCollection
+        FROM playlist_tracks t INNER JOIN playlists p ON p.id = t.playlistId
+        ORDER BY t.timestamp DESC, t.id DESC
+    """)
+    fun discoveryLibrary(): Flow<List<DiscoveryLibraryTrack>>
 
     @Insert
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
@@ -284,11 +309,18 @@ interface PlaylistDao {
     @Query("""
         SELECT p.* FROM playlists p 
         WHERE p.isDownloadFolder = 0 
+          AND p.isLikedSongs = 0
+          AND p.spotifyPlaylistId IS NULL
           AND LOWER(TRIM(p.name)) = LOWER(TRIM(:name))
           AND EXISTS (
               SELECT 1 FROM playlist_tracks pt 
               WHERE pt.playlistId = p.id 
                 AND (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM playlist_tracks pt 
+              WHERE pt.playlistId = p.id 
+                AND NOT (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
           )
         LIMIT 1
     """)
@@ -324,10 +356,19 @@ interface PlaylistDao {
                p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
-          AND NOT EXISTS (
-              SELECT 1 FROM playlist_tracks pt 
-              WHERE pt.playlistId = p.id 
-                AND (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
+          AND (
+              p.isLikedSongs = 1
+              OR p.spotifyPlaylistId IS NOT NULL
+              OR NOT EXISTS (
+                  SELECT 1 FROM playlist_tracks pt 
+                  WHERE pt.playlistId = p.id 
+                    AND (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
+              )
+              OR EXISTS (
+                  SELECT 1 FROM playlist_tracks pt 
+                  WHERE pt.playlistId = p.id 
+                    AND NOT (pt.videoId LIKE 'content:%' OR pt.videoId LIKE 'file:%' OR pt.videoId LIKE '/%' OR pt.videoId LIKE 'local:%')
+              )
           )
         ORDER BY p.isLikedSongs DESC, p.lastPlayedTimestamp DESC, p.id DESC
     """)
@@ -384,3 +425,8 @@ internal fun likeChanges(
     val remove = previous.keys.filterTo(hashSetOf()) { it !in remote && previous[it] == current[it] }
     return add to remove
 }
+
+data class DiscoveryLibraryTrack(
+    val videoId: String, val title: String, val artist: String,
+    val liked: Boolean, val artistCollection: Boolean, val playlist: String,
+)

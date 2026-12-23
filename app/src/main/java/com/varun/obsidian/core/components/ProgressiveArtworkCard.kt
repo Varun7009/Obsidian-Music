@@ -1,5 +1,11 @@
 ﻿package com.varun.obsidian.core.components
 
+import androidx.compose.ui.graphics.luminance
+
+import androidx.compose.material3.MaterialTheme
+
+import com.varun.obsidian.theme.ObsidianChrome
+
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -76,8 +82,9 @@ fun MusicCardSkeleton(
         label = "skeleton_icon_pulse"
     )
 
-    val baseColor = Color(0xFF131622)
-    val highlightColor = Color(0xFF262B3E)
+    val lightPlaceholder = ObsidianChrome.lightMode && MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val baseColor = if (lightPlaceholder) Color(0xFFE9E3D9) else Color(0xFF131622)
+    val highlightColor = if (lightPlaceholder) Color(0xFFF6F2EA) else Color(0xFF262B3E)
 
     val shimmerBrush = Brush.linearGradient(
         colors = listOf(baseColor, highlightColor, baseColor),
@@ -95,7 +102,7 @@ fun MusicCardSkeleton(
             Icon(
                 imageVector = Icons.Rounded.MusicNote,
                 contentDescription = null,
-                tint = Color(0xFF8B94AB).copy(alpha = iconAlpha),
+                tint = if (lightPlaceholder) Color(0xFF625D54) else Color(0xFF8B94AB).copy(alpha = iconAlpha),
                 modifier = Modifier.fillMaxSize(0.38f)
             )
         }

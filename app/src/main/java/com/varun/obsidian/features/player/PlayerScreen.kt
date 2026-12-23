@@ -2,6 +2,8 @@
 
 package com.varun.obsidian.features.player
 
+
+import com.varun.obsidian.theme.ObsidianChrome
 import com.varun.obsidian.core.ui.backdropSource
 import com.varun.obsidian.core.ui.detailBackdropPreview
 import androidx.compose.material3.ripple
@@ -14,6 +16,7 @@ import com.varun.obsidian.core.data.local.LyricsStyleNormalizer
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asAndroidBitmap
 
 import com.varun.obsidian.features.player.lyrics.dynamic.DynamicLyricLine
 
@@ -476,6 +479,7 @@ import com.varun.obsidian.core.music.SearchResult
 import com.varun.obsidian.core.components.pressableScale
 
 import com.varun.obsidian.core.components.LikeButton
+import com.varun.obsidian.core.components.PlayerHeaderGlassAction
 
 import com.varun.obsidian.core.components.obsidianGlassEffect
 
@@ -557,6 +561,7 @@ fun buildBlurredBackgroundModel(context: android.content.Context, url: String?):
 
 private val LocalCanvasLiveHazeTick = androidx.compose.runtime.compositionLocalOf<androidx.compose.runtime.State<Int>?> { null }
 internal val LocalPlayerMorphSettled = androidx.compose.runtime.compositionLocalOf<androidx.compose.runtime.State<Boolean>?> { null }
+internal val LocalPlayerButtonsBlurActive = androidx.compose.runtime.compositionLocalOf<androidx.compose.runtime.State<Boolean>?> { null }
 
 @OptIn(dev.chrisbanes.haze.ExperimentalHazeApi::class)
 fun Modifier.whiteGlassEffect(
@@ -565,12 +570,13 @@ fun Modifier.whiteGlassEffect(
 
     shape: androidx.compose.ui.graphics.Shape,
 
-    blurRadius: androidx.compose.ui.unit.Dp = 20.dp
+    blurRadius: androidx.compose.ui.unit.Dp = 24.dp
 
 ): Modifier = composed {
 
     val effectiveHazeState = hazeState ?: LocalHazeState.current
     val morphSettledState = LocalPlayerMorphSettled.current
+    val buttonsBlurActiveState = LocalPlayerButtonsBlurActive.current
 
     val style = remember(blurRadius) {
 
@@ -578,13 +584,13 @@ fun Modifier.whiteGlassEffect(
 
             blurRadius = blurRadius,
 
-            backgroundColor = Color.White.copy(alpha = 0.15f),
+            backgroundColor = Color.White.copy(alpha = 0.14f),
 
-            tint = HazeTint(Color.White.copy(alpha = 0.1f)),
+            tint = HazeTint(Color.White.copy(alpha = 0.10f)),
 
             noiseFactor = 0f,
 
-            fallbackTint = HazeTint(Color.White.copy(alpha = 0.15f))
+            fallbackTint = HazeTint(Color.White.copy(alpha = 0.14f))
 
         )
 
@@ -596,18 +602,20 @@ fun Modifier.whiteGlassEffect(
 
             state = effectiveHazeState,
 
-            style = style
+            style = style,
+
+            useStyleFallback = true,
 
         ) {
-            val settled = morphSettledState?.value ?: true
+            val active = buttonsBlurActiveState?.value ?: (morphSettledState?.value ?: true)
             inputScale = dev.chrisbanes.haze.HazeInputScale.Fixed(0.5f)
-            blurEnabled = settled
-            canDrawArea = { settled }
+            blurEnabled = active
+            canDrawArea = { active }
         }
 
     } else {
 
-        this.clip(shape).background(Color.White.copy(alpha = 0.15f), shape)
+        this.clip(shape).background(Color.White.copy(alpha = 0.14f), shape)
 
     }
 
@@ -615,9 +623,111 @@ fun Modifier.whiteGlassEffect(
 
 
 
+private val PLAYER_MOTION_TITLE_NOISE_REGEX = Regex(
+    """\s*(?:\([^)]*(?:official|lyric|audio|video|visualizer|music video|feat\.?|ft\.?|remaster|extended|radio edit|4k|hd|explicit|clean)[^)]*\)|\[[^\]]*(?:official|lyric|audio|video|visualizer|music video|feat\.?|ft\.?|remaster|extended|radio edit|4k|hd|explicit|clean)[^\]]*])""",
+    RegexOption.IGNORE_CASE,
+)
+private val PLAYER_MOTION_FEAT_SUFFIX_REGEX = Regex(
+    """\s+(?:feat\.?|ft\.?|featuring)\s+.+$""",
+    RegexOption.IGNORE_CASE,
+)
+private val PLAYER_MOTION_PRIMARY_ARTIST_REGEX = Regex(
+    """\s+(?:feat\.?|ft\.?|featuring|with|x)\s+|\s*[,&/]\s*""",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Generates Apple Music motion-loop lookup candidates for the full-screen player.
+ * Tries the raw (artist, title) pair first so Discover cache keys hit instantly, then falls back
+ * to stripped YouTube title noise and primary artist so far more tracks resolve cleanly.
+ */
+internal fun motionArtworkQueryCandidates(artist: String, title: String): List<Pair<String, String>> {
+    val rawArtist = artist.trim()
+    val rawTitle = title.trim()
+    if (rawArtist.isBlank() || rawTitle.isBlank()) return emptyList()
+
+    val cleanTitle = rawTitle
+        .substringBefore(" | ")
+        .replace(PLAYER_MOTION_TITLE_NOISE_REGEX, "")
+        .replace(PLAYER_MOTION_FEAT_SUFFIX_REGEX, "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .ifBlank { rawTitle }
+
+    val primaryArtist = rawArtist
+        .split(PLAYER_MOTION_PRIMARY_ARTIST_REGEX)
+        .firstOrNull()
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+        ?: rawArtist
+
+    return linkedSetOf(
+        rawArtist to rawTitle,
+        rawArtist to cleanTitle,
+        primaryArtist to cleanTitle,
+    ).toList()
+}
+
+private class PlayerHeaderRenderState(
+    val visible: Boolean,
+    val lyricsOpen: Boolean,
+    val collapseInteractive: Boolean,
+    val likeEnabled: Boolean,
+    val track: SearchResult,
+    val topControlsAlpha: Float,
+    val effectiveTopOffsetY: androidx.compose.ui.unit.Dp,
+    val isLandscape: Boolean,
+    val useUnifiedMorphSlots: Boolean,
+    val hazeState: dev.chrisbanes.haze.HazeState,
+    val onCollapseClick: () -> Unit,
+    val onLikeClick: () -> Unit,
+    val expansionProgressProvider: () -> Float,
+)
+
 private fun Modifier.playerActionFrost(hazeState: dev.chrisbanes.haze.HazeState): Modifier =
     this.clip(CircleShape)
         .detailBackdropPreview(hazeState, fallback = Color.White.copy(alpha = 0.11f))
+
+internal enum class PlayerCollapseAction { Hidden, CloseLyrics, Collapse }
+
+internal fun resolvePlayerCollapseAction(
+    active: Boolean,
+    viewportReady: Boolean,
+    modalOpen: Boolean,
+    lyricsOpen: Boolean,
+    immersive: Boolean = false,
+): PlayerCollapseAction = when {
+    !active || !viewportReady || modalOpen -> PlayerCollapseAction.Hidden
+    lyricsOpen -> PlayerCollapseAction.CloseLyrics
+    immersive -> PlayerCollapseAction.Hidden
+    else -> PlayerCollapseAction.Collapse
+}
+
+@Composable
+private fun PlayerCollapseButton(
+    lyricsOpen: Boolean,
+    interactive: Boolean,
+    hazeState: dev.chrisbanes.haze.HazeState,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    PlayerHeaderGlassAction(
+        label = if (lyricsOpen) "Close lyrics" else "Collapse player",
+        hazeState = hazeState,
+        interactive = interactive,
+        modifier = modifier,
+        onClick = onClick,
+    ) {
+        Crossfade(targetState = lyricsOpen, label = "back_icon") { isOpen ->
+            Icon(
+                imageVector = if (isOpen) Icons.Rounded.Close else Icons.Rounded.ArrowDownward,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
 
 private class CrossfadeVisualState {
 
@@ -1594,6 +1704,9 @@ fun PlayerScreen(
     val isMorphSettledState = remember(useUnifiedMorphSlots, isPlayerExpandedSettled) {
         derivedStateOf { !useUnifiedMorphSlots || isPlayerExpandedSettledProvider() }
     }
+    val isButtonsBlurActiveState = remember(useUnifiedMorphSlots) {
+        derivedStateOf { !useUnifiedMorphSlots || expansionProgressProvider() > 0.26f }
+    }
     NonInlineBlock {
         val statusBarGate = isMorphSettledState.value
         androidx.compose.runtime.DisposableEffect(window, view, lifecycleOwner, statusBarGate) {
@@ -1676,47 +1789,78 @@ fun PlayerScreen(
 
     }
 
-    LaunchedEffect(currentArtist) {
+    val motionTrackKey = playbackState.nowPlaying.mediaId?.takeIf { it.isNotBlank() }
+        ?: "$currentArtist|$currentTitle"
+    var motionArtworkEntry by remember(motionTrackKey) {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    var motionLookupDoneKey by remember(motionTrackKey) {
+        mutableStateOf<String?>(null)
+    }
 
+    LaunchedEffect(motionTrackKey, currentTitle, currentArtist, showCanvas, isCurrentVideo) {
+        if (!showCanvas || isCurrentVideo) {
+            motionArtworkEntry = null
+            motionLookupDoneKey = motionTrackKey
+            return@LaunchedEffect
+        }
+        if (motionArtworkEntry?.first == motionTrackKey) {
+            motionLookupDoneKey = motionTrackKey
+            return@LaunchedEffect
+        }
+        if (currentArtist.isNotBlank() && currentArtist != "Unknown" &&
+            currentTitle.isNotBlank() && currentTitle != "No Track"
+        ) {
+            var found: String? = null
+            for ((candidateArtist, candidateTitle) in motionArtworkQueryCandidates(currentArtist, currentTitle)) {
+                found = MotionArtistArtRepository.motionArtworkFor(candidateArtist, candidateTitle)
+                if (found != null) break
+            }
+            if (found != null) {
+                motionArtworkEntry = motionTrackKey to found
+            }
+        }
+        motionLookupDoneKey = motionTrackKey
+    }
+
+    LaunchedEffect(currentArtist, motionLookupDoneKey, motionTrackKey, showCanvas, isCurrentVideo) {
         if (currentArtist.isNotBlank() && currentArtist != "Unknown") {
-
+            // Let track-specific Apple Music motion art finish before firing artist hero scrapes on the same pool.
+            if (showCanvas && !isCurrentVideo && motionLookupDoneKey != motionTrackKey) {
+                kotlinx.coroutines.delay(1500L)
+            }
             motionArt = MotionArtistArtRepository.artFor(currentArtist) ?: motionArt
-
         }
-
     }
 
-
-
-    // Official track-specific motion artwork (avoids artist-wide video mismatch)
-
-    val motionTrackId = playbackState.nowPlaying.mediaId
-    var motionArtworkVideoUrl by remember(motionTrackId, currentTitle, currentArtist) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(motionTrackId, currentTitle, currentArtist, showCanvas, isCurrentVideo, currentCanvasUrl) {
-
-        motionArtworkVideoUrl = null
-
-        if (showCanvas && !isCurrentVideo && currentCanvasUrl.isNullOrBlank() && currentArtist.isNotBlank() && currentArtist != "Unknown" && currentTitle.isNotBlank() && currentTitle != "No Track") {
-
-            motionArtworkVideoUrl = MotionArtistArtRepository.motionArtworkFor(currentArtist, currentTitle)
-
-        }
-
-    }
-
-
+    val resolvedMotionArtworkUrl = motionArtworkEntry
+        ?.takeIf { it.first == motionTrackKey }
+        ?.second
 
     val currentMotionLoopUrl = when {
 
         !showCanvas || isCurrentVideo -> null
 
-        !currentCanvasUrl.isNullOrEmpty() && !isSpotifyCanvasUrl(currentCanvasUrl) -> currentCanvasUrl
+        !resolvedMotionArtworkUrl.isNullOrEmpty() -> resolvedMotionArtworkUrl
 
-        !motionArtworkVideoUrl.isNullOrEmpty() -> motionArtworkVideoUrl
+        motionLookupDoneKey == motionTrackKey && !currentCanvasUrl.isNullOrEmpty() && !isSpotifyCanvasUrl(currentCanvasUrl) -> currentCanvasUrl
 
         else -> null
 
+    }
+
+    var liveAmbientColors by remember { mutableStateOf<List<Color>?>(null) }
+    var liveAmbientSourceKey by remember { mutableStateOf<String?>(null) }
+    var lastCanvasAmbientSampleMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+
+    LaunchedEffect(motionTrackKey, isLiveBackgroundEnabled, showCanvas, isCurrentVideo, currentMotionLoopUrl, isCanvasActive) {
+        if (!isLiveBackgroundEnabled || !showCanvas || isCurrentVideo ||
+            (currentMotionLoopUrl.isNullOrEmpty() && !isCanvasActive) ||
+            liveAmbientSourceKey != motionTrackKey
+        ) {
+            liveAmbientColors = null
+            lastCanvasAmbientSampleMs = 0L
+        }
     }
 
     LaunchedEffect(isCanvasActive, retainedCanvasUrl, currentMotionLoopUrl) {
@@ -2795,16 +2939,144 @@ fun PlayerScreen(
         LocalHazeState provides localHazeState,
         LocalCanvasLiveHazeTick provides canvasFrameHolder.frameTickState,
         LocalPlayerMorphSettled provides isMorphSettledState,
+        LocalPlayerButtonsBlurActive provides isButtonsBlurActiveState,
     ) {
+        val topControlsImmersive = isImmersive && !mainContentState.isLyricsOpen
+        val topControlsAlpha = when {
+            mainContentState.isLyricsOpen -> 1f
+            isCanvasMode -> (1f - canvasMinimizeProgress).coerceIn(0f, 1f)
+            else -> topHeaderAlpha
+        }
+        val effectiveTopOffsetY = if (isCanvasMode && !mainContentState.isLyricsOpen) (-16.dp * canvasMinimizeProgress) else 0.dp
+        val collapseViewportReady by remember(useUnifiedMorphSlots, morphController) {
+            derivedStateOf {
+                !useUnifiedMorphSlots || (
+                    expansionProgressProvider() >= 0.94f &&
+                        morphController?.isDragging != true &&
+                        morphController?.isCollapsingToDock != true
+                    )
+            }
+        }
+        val collapseModalOpen = mainContentState.showPlaylistSheet ||
+            mainContentState.showQueueSheet || mainContentState.showMenuSheet ||
+            mainContentState.showDownloadSheet || mainContentState.showAudioPipelineDialog
+        val action = resolvePlayerCollapseAction(
+            active = isPlayerActive,
+            viewportReady = collapseViewportReady,
+            modalOpen = collapseModalOpen,
+            lyricsOpen = mainContentState.isLyricsOpen,
+            immersive = topControlsImmersive,
+        )
+        // A fading arrow is drawn during the original header transition, but cannot
+        // receive pointers or be focused until the mode actually permits interaction.
+        // Keep the top header (arrow down + heart) visible and un-dimmed above modal scrims
+        // while staying below popup cards so tall sheets (like Queue) never overlap it.
+        val collapseWithinVisualMorph by remember(useUnifiedMorphSlots) {
+            derivedStateOf { !useUnifiedMorphSlots || expansionProgressProvider() > 0.30f }
+        }
+        val headerVisible = isPlayerActive && collapseWithinVisualMorph &&
+            (action != PlayerCollapseAction.Hidden || topControlsAlpha > 0.01f)
+        val latestHeaderState by rememberUpdatedState(
+            PlayerHeaderRenderState(
+                visible = headerVisible,
+                lyricsOpen = mainContentState.isLyricsOpen,
+                collapseInteractive = action != PlayerCollapseAction.Hidden,
+                likeEnabled = action == PlayerCollapseAction.Collapse,
+                track = SearchResult(
+                    videoId = currentMediaItem?.mediaId ?: "",
+                    title = currentTitle,
+                    uploader = currentArtist,
+                    thumbnailUrl = artworkUri ?: ""
+                ),
+                topControlsAlpha = topControlsAlpha,
+                effectiveTopOffsetY = effectiveTopOffsetY,
+                isLandscape = isLandscape,
+                useUnifiedMorphSlots = useUnifiedMorphSlots,
+                hazeState = localHazeState,
+                onCollapseClick = {
+                    mainContentState.interactionCounter++
+                    if (mainContentState.isLyricsOpen) {
+                        mainContentState.isLyricsOpen = false
+                    } else if (morphController?.isCollapsingToDock != true) {
+                        onBack()
+                    }
+                },
+                onLikeClick = { mainContentState.interactionCounter++ },
+                expansionProgressProvider = expansionProgressProvider,
+            )
+        )
+        val headerContent = remember {
+            androidx.compose.runtime.movableContentOf {
+                val hs = latestHeaderState
+                if (hs.visible) {
+                    Box(Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .animatedStatusBarsPadding()
+                                .landscapeSafeHorizontalPadding()
+                                .padding(horizontal = if (hs.isLandscape) 20.dp else 28.dp)
+                                .height(if (hs.isLandscape) 56.dp else 72.dp)
+                                .graphicsLayer {
+                                    val topReveal = if (hs.useUnifiedMorphSlots) {
+                                        FluidMorphCurve.transform(phaseProgress(hs.expansionProgressProvider(), 0.30f, 0.86f))
+                                    } else 1f
+                                    alpha = hs.topControlsAlpha * topReveal
+                                    translationY = hs.effectiveTopOffsetY.toPx() + if (hs.useUnifiedMorphSlots) 18.dp.toPx() * (1f - topReveal) else 0f
+                                },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayerCollapseButton(
+                                lyricsOpen = hs.lyricsOpen,
+                                interactive = hs.collapseInteractive,
+                                hazeState = hs.hazeState,
+                                onClick = hs.onCollapseClick,
+                            )
+
+                            val likeAlpha by animateFloatAsState(
+                                targetValue = if (hs.lyricsOpen) 0f else 1f,
+                                animationSpec = tween(200),
+                                label = "like_button_alpha",
+                            )
+                            if (likeAlpha > 0.01f) {
+                                LikeButton(
+                                    track = hs.track,
+                                    modifier = Modifier.graphicsLayer { alpha = likeAlpha },
+                                    iconSize = 20.dp,
+                                    unlikedColor = Color.White,
+                                    likedColor = Color.White,
+                                    hazeState = hs.hazeState,
+                                    enabled = hs.likeEnabled,
+                                    onClick = hs.onLikeClick,
+                                    usePlayerHeaderShell = true,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        var playlistOverlayMounted by remember { mutableStateOf(false) }
+        var menuOverlayMounted by remember { mutableStateOf(false) }
+        var queueOverlayMounted by remember { mutableStateOf(false) }
+        val activeHeaderOverlay = when {
+            menuOverlayMounted -> "menu"
+            playlistOverlayMounted -> "playlist"
+            queueOverlayMounted -> "queue"
+            else -> null
+        }
 
         with(sharedTransitionScope) {
 
+        // The collapse hit target is a sibling of this drag surface, never its descendant.
+        Box(Modifier.fillMaxSize().onGloballyPositioned { playerRootCoordsHolder.value = it }) {
         Box(
 
             modifier = Modifier
 
                 .fillMaxSize()
-                .onGloballyPositioned { playerRootCoordsHolder.value = it }
                 .pointerInput(morphController, dragTravelPx, mainContentState.isLyricsOpen) {
                     if (mainContentState.isLyricsOpen) return@pointerInput
                     val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
@@ -2919,8 +3191,11 @@ fun PlayerScreen(
                 )
 
                 .graphicsLayer {
-                    // The moving clip owns glass until the fullscreen background is ready to take over.
-                    alpha = if (useUnifiedMorphSlots) FluidMorphCurve.transform(phaseProgress(expansionProgressProvider(), 0.40f, 0.87f)) else 1f
+                    // Light mode holds the pill color until the fullscreen background takes over (0.40..0.87).
+                    // Dark mode reveals the live gradient right away so tapping the mini-player never flashes black.
+                    val startP = if (ObsidianChrome.lightMode) 0.40f else 0.0f
+                    val endP = if (ObsidianChrome.lightMode) 0.87f else 0.35f
+                    alpha = if (useUnifiedMorphSlots) FluidMorphCurve.transform(phaseProgress(expansionProgressProvider(), startP, endP)) else 1f
                 }
 
                 .drawWithContent {
@@ -3037,6 +3312,9 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxSize(),
 
                         thermalStatus = thermalStatus,
+                        liveAmbientColors = liveAmbientColors.takeIf {
+                            isLiveMeshActive && liveAmbientSourceKey == motionTrackKey
+                        },
                         isAnimating = !isMorphingOrDragging && com.varun.obsidian.core.components.shouldAnimateMeshBackground(
                             isLiveBackgroundEnabled = isLiveMeshActive,
                             isPlaying = playbackState.isPlaying,
@@ -3214,6 +3492,18 @@ fun PlayerScreen(
                             if (canCapture) {
                                 canvasFrameHolder.frame = capturedBitmap
                                 canvasFrameHolder.frameTick++
+                                if (isLiveMeshActive && !mainContentState.xfadeState.isTransitioning) {
+                                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                                    if (nowMs - lastCanvasAmbientSampleMs >= 400L) {
+                                        lastCanvasAmbientSampleMs = nowMs
+                                        com.varun.obsidian.core.components.extractAmbientQuadrantColors(
+                                            capturedBitmap.asAndroidBitmap()
+                                        )?.let { sampled ->
+                                            liveAmbientSourceKey = motionTrackKey
+                                            liveAmbientColors = sampled
+                                        }
+                                    }
+                                }
                             }
                         },
                         onLightingCaptured = { lightingData ->
@@ -3281,10 +3571,10 @@ fun PlayerScreen(
                                     fallbackTint = HazeTint(Color.Transparent),
                                 ),
                             ) {
-                                val settled = isMorphSettledState.value
+                                val active = isButtonsBlurActiveState.value
                                 inputScale = dev.chrisbanes.haze.HazeInputScale.Fixed(0.33f)
-                                blurEnabled = settled
-                                canDrawArea = { settled }
+                                blurEnabled = active
+                                canDrawArea = { active }
                                 mask = Brush.verticalGradient(
                                     0.00f to Color.Transparent,
                                     0.28f to Color.Black,
@@ -3507,6 +3797,12 @@ fun PlayerScreen(
                             canvasFrameHolder.frameTick++
                         }
                     } else null,
+                    onMotionLoopAmbientColorsCaptured = if (isLiveMeshActive && allowPlayerLoop && !isCanvasActive && !currentMotionLoopUrl.isNullOrEmpty() && visibleNow) {
+                        { sampled ->
+                            liveAmbientSourceKey = motionTrackKey
+                            liveAmbientColors = sampled
+                        }
+                    } else null,
                 ),
                 morphConfig = PlayerArtworkMorphConfig(
                     isArtworkTransitioning = isArtworkTransitioning,
@@ -3639,7 +3935,9 @@ fun PlayerScreen(
 
                     nextArtworkUri = if (mainContentState.xfadeState.isTransitioning) (mainContentState.xfadeState.incomingArtworkSnapshot ?: crossfadeLiveState.incomingArtworkUri) else null,
 
-                    nextPositionFlow = mainContentState.nextPositionFlow
+                    nextPositionFlow = mainContentState.nextPositionFlow,
+
+                    hazeState = localHazeState
 
                 )
 
@@ -3715,7 +4013,7 @@ fun PlayerScreen(
 
                         artworkUri = artworkUri,
 
-                        hazeState = hazeState
+                        hazeState = localHazeState
 
                     )
 
@@ -3833,46 +4131,6 @@ fun PlayerScreen(
 
         ) {
 
-            val canvasTopAlpha = (1f - canvasMinimizeProgress).coerceIn(0f, 1f)
-
-            val effectiveTopAlpha = if (mainContentState.isLyricsOpen) {
-
-                1f
-
-            } else if (isCanvasMode) {
-
-                canvasTopAlpha
-
-            } else {
-
-                topHeaderAlpha
-
-            }
-
-            val effectiveTopOffsetY = if (isCanvasMode && !mainContentState.isLyricsOpen) (-16.dp * canvasMinimizeProgress) else 0.dp
-
-            val isLayer2Interactive by remember {
-                derivedStateOf { !useUnifiedMorphSlots || expansionProgressProvider() > 0.55f }
-            }
-
-            val isTopBarInteractive = if (!isLayer2Interactive) {
-                false
-            } else if (mainContentState.isLyricsOpen) {
-
-                true
-
-            } else if (isCanvasMode) {
-
-                canvasMinimizeProgress < 0.2f
-
-            } else {
-
-                !mainContentState.isArtworkExpanded && topHeaderAlpha > 0.8f
-
-            }
-
-
-
             // Top bar (floating at the top)
 
             Box(
@@ -3894,7 +4152,7 @@ fun PlayerScreen(
                     .graphicsLayer {
 
                         val topReveal = if (useUnifiedMorphSlots) FluidMorphCurve.transform(phaseProgress(expansionProgressProvider(), 0.30f, 0.86f)) else 1f
-                        alpha = effectiveTopAlpha * topReveal
+                        alpha = topControlsAlpha * topReveal
 
                         translationY = effectiveTopOffsetY.toPx() + if (useUnifiedMorphSlots) 18.dp.toPx() * (1f - topReveal) else 0f
 
@@ -3902,78 +4160,13 @@ fun PlayerScreen(
 
             ) {
 
-                // Keep the tap target stationary while the glass face animates.
-                val lyricsStillFading by remember(lyricsAnimProgressProvider) {
-                    derivedStateOf { lyricsAnimProgressProvider() > 0.01f }
-                }
-                val lyricsOpen = mainContentState.isLyricsOpen
-                val headerActionEnabled = isTopBarInteractive && (lyricsOpen || !lyricsStillFading)
                 Row(
                     modifier = Modifier.align(Alignment.CenterStart),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .semantics {
-                                contentDescription = if (lyricsOpen) "Close Lyrics" else "Back"
-                            }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = headerActionEnabled,
-                                role = Role.Button,
-                                onClick = {
-                                    mainContentState.interactionCounter++
-                                    if (mainContentState.isLyricsOpen) {
-                                        mainContentState.isLyricsOpen = false
-                                    } else if (!lyricsOpen && !lyricsStillFading) {
-                                        onBack()
-                                    }
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .pressableScale(enabled = headerActionEnabled)
-                                .clip(CircleShape)
-                                .then(
-                                    if (useUnifiedMorphSlots) Modifier.playerActionFrost(localHazeState)
-                                    else Modifier.then(
-                                    Modifier.optimizedHazeEffect(
-                                        state = localHazeState,
-                                        style = HazeStyle(
-                                            backgroundColor = Color.Transparent,
-                                            tints = listOf(HazeTint(Color.White.copy(alpha = 0.08f))),
-                                            blurRadius = 24.dp,
-                                            noiseFactor = 0f,
-                                            fallbackTint = HazeTint(Color.Transparent)
-                                        )
-                                    ) {
-                                        val settled = isMorphSettledState.value
-                                        inputScale = dev.chrisbanes.haze.HazeInputScale.Fixed(0.5f)
-                                        blurEnabled = settled
-                                        canDrawArea = { settled }
-                                    }
-                                )
-                                .background(Color.White.copy(alpha = 0.06f), CircleShape)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Crossfade(targetState = lyricsOpen, label = "back_icon") { isOpen ->
-                                Icon(
-                                    imageVector = if (isOpen) Icons.Rounded.Close else Icons.Rounded.ArrowDownward,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-
+                    // Reserve space beside the separate collapse hit layer for translation.
+                    Spacer(Modifier.width(48.dp))
 
                     // Translate Button positioned near the X button
 
@@ -4029,67 +4222,7 @@ fun PlayerScreen(
 
 
 
-                // Right side: Like button anchored at CenterEnd with smooth alpha fade
-
-                val likeButtonAlpha by androidx.compose.animation.core.animateFloatAsState(
-
-                    targetValue = if (!mainContentState.isLyricsOpen) 1f else 0f,
-
-                    animationSpec = androidx.compose.animation.core.tween(durationMillis = 200),
-
-                    label = "like_button_alpha"
-
-                )
-
-                if (likeButtonAlpha > 0.01f) {
-
-                    Box(
-
-                        modifier = Modifier
-
-                            .align(Alignment.CenterEnd)
-
-                            .graphicsLayer { alpha = likeButtonAlpha }
-
-                    ) {
-
-                        LikeButton(
-
-                            track = SearchResult(
-
-                                videoId = currentMediaItem?.mediaId ?: "",
-
-                                title = currentTitle,
-
-                                uploader = currentArtist,
-
-                                thumbnailUrl = artworkUri ?: ""
-
-                            ),
-
-                            iconSize = 20.dp,
-
-                            showBackground = true,
-
-                            unlikedColor = Color.White,
-
-                            likedColor = Color.White,
-
-                            hazeState = localHazeState,
-
-                            enabled = isTopBarInteractive && !mainContentState.isLyricsOpen,
-
-                            onClick = { mainContentState.interactionCounter++ }
-
-                        )
-
-                    }
-
-                }
-
             }
-
-            
 
             var pendingShatterSkipJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
             val dispatchSkipWithShatterNormalMode: (() -> Unit) -> Unit = { skipAction ->
@@ -4227,7 +4360,14 @@ fun PlayerScreen(
                 .zIndex(30f)
         )
 
-    } // closes Box
+    } // closes the draggable player content
+
+        if (activeHeaderOverlay == null && headerVisible) {
+            Box(Modifier.fillMaxSize().zIndex(31f)) {
+                headerContent()
+            }
+        }
+    } // closes the player and separate collapse hit layer
 
     } // closes with(sharedTransitionScope)
 
@@ -4242,7 +4382,9 @@ fun PlayerScreen(
             actionViewModel = actionViewModel,
             onAlert = mainContentState::showAlert,
             liquidSourceBounds = mainContentState.playlistTriggerBounds,
-            onLiquidTriggerAlpha = { mainContentState.playlistTriggerAlpha = it }
+            onLiquidTriggerAlpha = { mainContentState.playlistTriggerAlpha = it },
+            betweenScrimAndCard = if (activeHeaderOverlay == "playlist") headerContent else null,
+            onOverlayMountedChanged = { playlistOverlayMounted = it },
         )
     }
 
@@ -4259,7 +4401,9 @@ fun PlayerScreen(
             actionViewModel = actionViewModel,
             onAlert = mainContentState::showAlert,
             liquidSourceBounds = mainContentState.menuTriggerBounds,
-            onLiquidTriggerAlpha = { mainContentState.menuTriggerAlpha = it }
+            onLiquidTriggerAlpha = { mainContentState.menuTriggerAlpha = it },
+            betweenScrimAndCard = if (activeHeaderOverlay == "menu") headerContent else null,
+            onOverlayMountedChanged = { menuOverlayMounted = it },
         )
     }
 
@@ -4273,7 +4417,9 @@ fun PlayerScreen(
             onMoveQueueItem = onMoveQueueItem,
             onRemoveQueueItem = onRemoveQueueItem,
             liquidSourceBounds = mainContentState.queueTriggerBounds,
-            onLiquidTriggerAlpha = { mainContentState.queueTriggerAlpha = it }
+            onLiquidTriggerAlpha = { mainContentState.queueTriggerAlpha = it },
+            betweenScrimAndCard = if (activeHeaderOverlay == "queue") headerContent else null,
+            onOverlayMountedChanged = { queueOverlayMounted = it },
         )
     }
 
@@ -4435,7 +4581,7 @@ fun QueueTrackItem(
 
     val artworkUri = mediaItem.mediaMetadata.artworkUri?.toString() ?: ""
 
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
     val density = LocalDensity.current
     val viewConfig = LocalViewConfiguration.current
     val scope = rememberCoroutineScope()
@@ -4528,7 +4674,7 @@ fun QueueTrackItem(
                             if (nowCrossed != didCrossThreshold) {
                                 didCrossThreshold = nowCrossed
                                 if (nowCrossed) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    performHaptic(com.varun.obsidian.core.components.HapticProfile.CONFIRM)
                                 }
                             }
                         }
@@ -4680,7 +4826,7 @@ fun QueueTrackItem(
                                 delay(95L)
                                 if (pointerActive && !dragStarted) {
                                     dragStarted = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    performHaptic(com.varun.obsidian.core.components.HapticProfile.DRAG_GRAB)
                                     currentOnDragStart?.invoke(down.id)
                                 }
                             }
@@ -4707,7 +4853,7 @@ fun QueueTrackItem(
                                         if (absDy > touchSlop * 0.4f && absDy >= absDx) {
                                             holdJob.cancel()
                                             dragStarted = true
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            performHaptic(com.varun.obsidian.core.components.HapticProfile.DRAG_GRAB)
                                             currentOnDragStart?.invoke(down.id)
                                         }
                                     }
@@ -5837,7 +5983,9 @@ fun SyncedLyricsView(
 
                 state = listState,
 
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (hazeState != null) Modifier.backdropSource(hazeState, zIndex = 2f) else Modifier),
 
                 contentPadding = PaddingValues(
 
@@ -6603,83 +6751,27 @@ private fun PlayerProgressRow(
                 .fillMaxWidth()
                 .onGloballyPositioned { coords -> onSliderBoundsChanged?.invoke(coords) }
         ) {
-        if (progressBarStyle == "Linear") {
-
             com.varun.obsidian.core.components.ObsidianSlider(
-
                 value = sliderProgress,
-
-                onValueChange = { newProgress ->
-
-                    if (duration > 0) {
-
-                        val newPosition = (newProgress * duration).toLong()
-
-                        onSeek(newPosition)
-
-                    }
-
+                onValueChange = { progress ->
+                    if (duration > 0) onSeek((progress * duration).toLong())
                 },
-
-                activeColor = Color.White,
-
-                inactiveColor = Color.White.copy(alpha = 0.15f),
-
-                thumbColor = Color.White,
-
-                transitionWindow = crossfadeState.transitionWindow,
-
-                isMixing = isMixing,
-
-                mixPulse = mixPulse,
-
-                modifier = Modifier.fillMaxWidth()
-
-            )
-
-        } else {
-
-            com.varun.obsidian.core.components.SquigglySlider(
-
-                value = sliderProgress,
-
-                onValueChange = { newProgress ->
-
-                    if (duration > 0) {
-
-                        val newPosition = (newProgress * duration).toLong()
-
-                        onSeek(newPosition)
-
-                    }
-
-                },
-
-                isPlaying = com.varun.obsidian.core.components.shouldAnimateSquigglySlider(
+                wavy = progressBarStyle != "Linear",
+                animateWave = com.varun.obsidian.core.components.shouldAnimateSquigglySlider(
                     isPlaying = isPlaying,
                     isBuffering = isBuffering,
                     isReducedMotion = isReducedMotion,
-                    isPlayerVisible = isPlayerVisible
+                    isPlayerVisible = isPlayerVisible,
                 ),
-
+                reducedMotion = isReducedMotion,
+                enabled = duration > 0,
                 activeColor = Color.White,
-
-                inactiveColor = Color.White.copy(alpha = 0.15f),
-
+                inactiveColor = Color.White.copy(alpha = 0.23f),
                 thumbColor = Color.White,
-
                 transitionWindow = crossfadeState.transitionWindow,
-
-                isMixing = isMixing,
-
                 mixPulse = mixPulse,
-
-                modifier = Modifier.fillMaxWidth()
-
+                modifier = Modifier.fillMaxWidth(),
             )
-
-        }
-
         }
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -7072,7 +7164,11 @@ private fun PlayerQueueSheetDialog(
 
     liquidSourceBounds: androidx.compose.ui.geometry.Rect? = null,
 
-    onLiquidTriggerAlpha: ((Float) -> Unit)? = null
+    onLiquidTriggerAlpha: ((Float) -> Unit)? = null,
+
+    betweenScrimAndCard: (@Composable () -> Unit)? = null,
+
+    onOverlayMountedChanged: ((Boolean) -> Unit)? = null
 
 ) {
 
@@ -7094,6 +7190,10 @@ private fun PlayerQueueSheetDialog(
 
         onLiquidTriggerAlpha = onLiquidTriggerAlpha,
 
+        betweenScrimAndCard = betweenScrimAndCard,
+
+        onOverlayMountedChanged = onOverlayMountedChanged,
+
         liquidTriggerContent = {
             val compactDeck = LocalConfiguration.current.let {
                 it.screenWidthDp > it.screenHeightDp && it.screenHeightDp < 480
@@ -7106,7 +7206,9 @@ private fun PlayerQueueSheetDialog(
             )
         },
 
-        modifier = Modifier.fillMaxWidth(0.9f).fillMaxHeight(0.85f)
+        modifier = Modifier.fillMaxWidth(0.9f).fillMaxHeight(
+            if (LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }) 0.70f else 0.76f
+        )
 
     ) {
 
@@ -7234,7 +7336,7 @@ private fun PlayerQueueSheetDialog(
 
             val queueLazyListState = rememberLazyListState()
 
-            val queueHaptic = LocalHapticFeedback.current
+            val performQueueHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
 
             val density = LocalDensity.current
 
@@ -7343,7 +7445,7 @@ private fun PlayerQueueSheetDialog(
                     draggedCurrentPos = targetPos
                     dragOffsetY = nextDelta
                     draggedOffset = targetBounds.first
-                    queueHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    performQueueHaptic(com.varun.obsidian.core.components.HapticProfile.TICK)
                     // One swap per layout pass; snapshotFlow on visibleItemsInfo immediately chains subsequent swaps cleanly
                     break
                 }
@@ -7470,7 +7572,7 @@ private fun PlayerQueueSheetDialog(
 
                         style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.5.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
 
-                        color = MaterialTheme.colorScheme.primary,
+                        color = ObsidianChrome.neutral(MaterialTheme.colorScheme.primary, Color(0xFFBAC8FF)),
 
                         modifier = Modifier.padding(bottom = 8.dp)
 
@@ -7548,7 +7650,7 @@ private fun PlayerQueueSheetDialog(
 
                                         strokeWidth = 1.5.dp,
 
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = ObsidianChrome.neutral(MaterialTheme.colorScheme.primary, Color(0xFFBAC8FF))
 
                                     )
 
@@ -7562,7 +7664,7 @@ private fun PlayerQueueSheetDialog(
 
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
 
-                                color = Color(0xFF6B7280)
+                                color = ObsidianChrome.neutral(Color(0xFF6B7280), Color(0xFFA4A8B2))
 
                             )
 
@@ -7703,7 +7805,7 @@ private fun PlayerQueueSheetDialog(
 
                             style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.5.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
 
-                            color = Color(0xFF6B7280),
+                            color = ObsidianChrome.neutral(Color(0xFF6B7280), Color(0xFFA4A8B2)),
 
                             modifier = Modifier.padding(bottom = 8.dp)
 
@@ -7768,7 +7870,7 @@ private fun PlayerQueueSheetDialog(
 
                             style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.5.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
 
-                            color = Color(0xFF6B7280),
+                            color = ObsidianChrome.neutral(Color(0xFF6B7280), Color(0xFFA4A8B2)),
 
                             modifier = Modifier.padding(bottom = 8.dp)
 
@@ -7800,7 +7902,7 @@ private fun PlayerQueueSheetDialog(
 
                                     strokeWidth = 2.dp,
 
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = ObsidianChrome.neutral(MaterialTheme.colorScheme.primary, Color(0xFFBAC8FF))
 
                                 )
 
@@ -7874,6 +7976,7 @@ private fun LyricsTranslateButton(
 
         val hazeState = LocalHazeState.current
         val morphSettledState = LocalPlayerMorphSettled.current
+        val buttonsBlurActiveState = LocalPlayerButtonsBlurActive.current
 
         Box(
 
@@ -7887,7 +7990,7 @@ private fun LyricsTranslateButton(
 
                     if (hazeState != null) {
 
-                        Modifier.optimizedHazeEffect(
+                        Modifier.backdropEffect(
 
                             state = hazeState,
 
@@ -7913,15 +8016,17 @@ private fun LyricsTranslateButton(
 
                                 fallbackTint = HazeTint(Color.Transparent)
 
-                            )
+                            ),
+
+                            useStyleFallback = true,
 
                         ) {
 
-                            val settled = morphSettledState?.value ?: true
+                            val active = buttonsBlurActiveState?.value ?: (morphSettledState?.value ?: true)
                             inputScale = dev.chrisbanes.haze.HazeInputScale.Fixed(0.5f)
 
-                            blurEnabled = settled
-                            canDrawArea = { settled }
+                            blurEnabled = active
+                            canDrawArea = { active }
 
                         }
 
@@ -8045,7 +8150,11 @@ private fun PlayerAddToPlaylistDialog(
 
     liquidSourceBounds: androidx.compose.ui.geometry.Rect? = null,
 
-    onLiquidTriggerAlpha: ((Float) -> Unit)? = null
+    onLiquidTriggerAlpha: ((Float) -> Unit)? = null,
+
+    betweenScrimAndCard: (@Composable () -> Unit)? = null,
+
+    onOverlayMountedChanged: ((Boolean) -> Unit)? = null
 
 ) {
 
@@ -8092,6 +8201,10 @@ private fun PlayerAddToPlaylistDialog(
         liquidAnchorEdge = LiquidAnchorEdge.BOTTOM_CENTER,
 
         onLiquidTriggerAlpha = onLiquidTriggerAlpha,
+
+        betweenScrimAndCard = betweenScrimAndCard,
+
+        onOverlayMountedChanged = onOverlayMountedChanged,
 
         liquidTriggerContent = {
             val compactDeck = LocalConfiguration.current.let {
@@ -8427,7 +8540,11 @@ private fun PlayerMenuSheetDialog(
 
     liquidSourceBounds: androidx.compose.ui.geometry.Rect? = null,
 
-    onLiquidTriggerAlpha: ((Float) -> Unit)? = null
+    onLiquidTriggerAlpha: ((Float) -> Unit)? = null,
+
+    betweenScrimAndCard: (@Composable () -> Unit)? = null,
+
+    onOverlayMountedChanged: ((Boolean) -> Unit)? = null
 
 ) {
 
@@ -8469,6 +8586,10 @@ private fun PlayerMenuSheetDialog(
         liquidAnchorEdge = LiquidAnchorEdge.TOP_END,
 
         onLiquidTriggerAlpha = onLiquidTriggerAlpha,
+
+        betweenScrimAndCard = betweenScrimAndCard,
+
+        onOverlayMountedChanged = onOverlayMountedChanged,
 
         liquidTriggerContent = {
             Icon(
@@ -8596,7 +8717,7 @@ private fun PlayerMenuSheetDialog(
 
                                 contentDescription = "Sleep Timer",
 
-                                tint = if (playbackState.sleepTimerActive) MaterialTheme.colorScheme.primary else Color.White,
+                                tint = if (playbackState.sleepTimerActive) ObsidianChrome.neutral(MaterialTheme.colorScheme.primary, Color(0xFFBAC8FF)) else Color.White,
 
                                 modifier = Modifier.size(24.dp)
 
@@ -8708,7 +8829,7 @@ private fun PlayerMenuSheetDialog(
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = "Upgrade Quality",
-                                tint = if (isLocalTrack) Color.White.copy(alpha = 0.4f) else MaterialTheme.colorScheme.primary,
+                                tint = if (isLocalTrack) ObsidianChrome.neutral(Color.White.copy(alpha = 0.4f), Color.White.copy(alpha = 0.5f)) else ObsidianChrome.neutral(MaterialTheme.colorScheme.primary, Color(0xFFBAC8FF)),
                                 modifier = Modifier.size(24.dp)
                             )
                             Spacer(modifier = Modifier.width(16.dp))
@@ -9118,7 +9239,7 @@ private fun PlayerMenuSheetDialog(
 
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
 
-                                color = MaterialTheme.colorScheme.primary
+                                color = ObsidianChrome.neutral(MaterialTheme.colorScheme.primary, Color(0xFFBAC8FF))
 
                             )
 
@@ -11158,30 +11279,6 @@ private fun PlayerMainContent(
 
                                 ) { showControls ->
 
-                                    val blurRadius by transition.animateDp(
-
-                                        transitionSpec = {
-
-                                            androidx.compose.animation.core.spring(
-
-                                                dampingRatio = 0.78f,
-
-                                                stiffness = 300f
-
-                                            )
-
-                                        },
-
-                                        label = "blurRadius"
-
-                                    ) { state ->
-
-                                        if (state == androidx.compose.animation.EnterExitState.Visible) 0.dp else 14.dp
-
-                                    }
-
-                                    
-
                                     if (showControls) {
 
                                         Row(
@@ -11189,8 +11286,6 @@ private fun PlayerMainContent(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
 
                                             verticalAlignment = Alignment.CenterVertically,
-
-                                            modifier = Modifier.blur(blurRadius)
 
                                         ) {
 
@@ -11607,6 +11702,7 @@ private data class PlayerArtworkMediaConfig(
         if (useSketchTransition) com.varun.obsidian.core.data.local.TrackTransitionStyle.SKETCH else com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC,
     val motionLoopVideoUrl: String? = null,
     val onMotionLoopFrameCaptured: ((androidx.compose.ui.graphics.ImageBitmap) -> Unit)? = null,
+    val onMotionLoopAmbientColorsCaptured: ((List<Color>) -> Unit)? = null,
 )
 
 @androidx.compose.runtime.Immutable
@@ -11804,8 +11900,10 @@ private fun PlayerArtworkCardContent(
             suppressMotionLoop = isMixTransition && !isIncomingCanvas,
             artworkRadius = geometry.artworkRadius,
             isPlaying = playbackState.isPlaying,
+            isVideoPlaying = playbackState.isPlaying || playbackState.isBuffering,
             motionLoopVideoUrl = if (isMixTransition) null else mediaConfig.motionLoopVideoUrl,
             onMotionLoopFrameCaptured = mediaConfig.onMotionLoopFrameCaptured,
+            onMotionLoopAmbientColorsCaptured = if (isMixTransition) null else mediaConfig.onMotionLoopAmbientColorsCaptured,
             sharedSketchSession = morphConfig.sharedSketchSession,
             onSketchActiveChanged = { active -> st.isArtworkSketchActive = active },
         )
@@ -11855,6 +11953,7 @@ private fun Modifier.playerArtworkMorphModifiers(
                 timelineBackdropMorphProvider != null
         }
     }
+    val classicDockGeometry = com.varun.obsidian.theme.LocalClassicMiniPlayerDock.current
     val settleThreshold = com.varun.obsidian.core.components.ShatterWaveMath.SETTLE_PHASE_FRACTION
     return this
         .graphicsLayer {
@@ -11866,8 +11965,8 @@ private fun Modifier.playerArtworkMorphModifiers(
                 val targetH = size.height.coerceAtLeast(1f)
                 val targetLeft = (screenWidthDp.toPx() - artworkPaddingEnd.toPx() - targetW)
                 val targetTop = topPadding.toPx()
-                val startMarginX = if (isCircle) 7.dp.toPx() else 6.dp.toPx()
-                val startMarginY = 7.dp.toPx()
+                val startMarginX = (when { classicDockGeometry && isCircle -> 7.dp; classicDockGeometry -> 6.dp; isCircle -> 9.dp; else -> 8.dp }).toPx()
+                val startMarginY = (sr.height - (if (classicDockGeometry) 44.dp else 40.dp).toPx()) / 2f
                 val curvedPos = computeMorphArtworkOffset(
                     startX = sr.left + startMarginX,
                     startY = sr.top + startMarginY,
@@ -11890,10 +11989,10 @@ private fun Modifier.playerArtworkMorphModifiers(
                     shape = androidx.compose.ui.graphics.RectangleShape
                 } else {
                     val axisP = FluidMorphCurve.transform(p)
-                    val startSize = 44.dp.toPx()
+                    val startSize = (if (classicDockGeometry) 44.dp else 40.dp).toPx()
                     val curW = lerpFloat(startSize, targetW, axisP)
                     val curH = lerpFloat(startSize, targetH, axisP)
-                    val curRadius = lerpFloat(startSize * 0.5f, clampedRadius.toPx(), axisP)
+                    val curRadius = lerpFloat(if (isCircle || classicDockGeometry) startSize * 0.5f else 8.dp.toPx(), clampedRadius.toPx(), axisP)
                     clip = true
                     shape = MorphRoundRectShape(
                         left = 0f,
@@ -12253,8 +12352,10 @@ private fun PlayerArtworkSteadyCard(
     suppressMotionLoop: Boolean,
     artworkRadius: androidx.compose.ui.unit.Dp,
     isPlaying: Boolean,
+    isVideoPlaying: Boolean = isPlaying,
     motionLoopVideoUrl: String?,
     onMotionLoopFrameCaptured: ((androidx.compose.ui.graphics.ImageBitmap) -> Unit)?,
+    onMotionLoopAmbientColorsCaptured: ((List<Color>) -> Unit)? = null,
     sharedSketchSession: SketchTransitionSession? = null,
     onSketchActiveChanged: ((Boolean) -> Unit)? = null,
 ) {
@@ -12499,8 +12600,9 @@ private fun PlayerArtworkSteadyCard(
                 ) {
                     ArtistCanvasPlayer(
                         videoUrl = motionLoopVideoUrl,
-                        isPlaying = isPlaying,
+                        isPlaying = isVideoPlaying,
                         onFrameCaptured = onMotionLoopFrameCaptured,
+                        onAmbientColorsCaptured = onMotionLoopAmbientColorsCaptured,
                         onSnapshotProviderChanged = { provider -> captureLoopFrameFn = provider },
                         modifier = Modifier.fillMaxSize().clip(radiusShape)
                     )

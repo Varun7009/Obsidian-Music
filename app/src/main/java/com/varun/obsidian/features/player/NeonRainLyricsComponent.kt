@@ -84,6 +84,9 @@ import com.varun.obsidian.core.components.CrossfadingLyricsContainer
 import com.varun.obsidian.core.music.LyricLine
 import com.varun.obsidian.core.music.hasComplexScript
 import com.varun.obsidian.core.playback.PlaybackState
+import com.varun.obsidian.core.ui.LocalHazeState
+import com.varun.obsidian.core.ui.backdropSource
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
 
 private fun String.isInstrumentalLine(): Boolean {
@@ -311,7 +314,8 @@ fun NeonRainLyricsComponent(
     outgoingLyrics: List<LyricLine> = emptyList(),
     incomingLyrics: List<LyricLine> = emptyList(),
     nextArtworkUri: String? = null,
-    nextPositionFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null
+    nextPositionFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    hazeState: HazeState? = LocalHazeState.current,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -361,7 +365,12 @@ fun NeonRainLyricsComponent(
 
     val obsidianRounded = remember { FontFamily(Font(R.font.obsidian_rounded_bold)) }
 
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .then(if (hazeState != null) Modifier.backdropSource(hazeState, zIndex = 2f) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
 
         // Layer 1: Background (Smoothly crossfades between tracks during crossfade!)
         if (showBlurredCanvas) {

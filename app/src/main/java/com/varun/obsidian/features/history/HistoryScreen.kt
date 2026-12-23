@@ -1,5 +1,10 @@
 package com.varun.obsidian.features.history
 
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.theme.ObsidianLayout
+import com.varun.obsidian.theme.ObsidianChrome
+
 import android.graphics.drawable.BitmapDrawable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -122,7 +127,7 @@ fun HistoryScreen(
     }
 
     val animatedThemeColor by animateColorAsState(
-        targetValue = themeColor,
+        targetValue = ObsidianChrome.artworkWash(themeColor),
         animationSpec = tween(700, easing = FastOutSlowInEasing),
         label = "themeColor"
     )
@@ -135,7 +140,7 @@ fun HistoryScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.obsidian.bgCanvas)
     ) {
         AnimatedContent(
             targetState = activeCardPage,
@@ -165,11 +170,11 @@ fun HistoryScreen(
                             modifier = Modifier
                                 .size(42.dp)
                                 .clip(CircleShape)
-                                .background(Color.Black)
-                                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                .background(ObsidianChrome.background)
+                                .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.22f), CircleShape)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.2f)),
+                                    indication = ripple(bounded = true, color = ObsidianChrome.ink.copy(alpha = 0.2f)),
                                     onClick = onNavigateBack
                                 ),
                             contentAlignment = Alignment.Center
@@ -177,7 +182,7 @@ fun HistoryScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = "Back",
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -188,11 +193,11 @@ fun HistoryScreen(
                                 modifier = Modifier
                                     .size(42.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black)
-                                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                    .background(ObsidianChrome.background)
+                                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.22f), CircleShape)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.2f)),
+                                        indication = ripple(bounded = true, color = ObsidianChrome.ink.copy(alpha = 0.2f)),
                                         onClick = { showClearDialog = true }
                                     ),
                                 contentAlignment = Alignment.Center
@@ -200,7 +205,7 @@ fun HistoryScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
                                     contentDescription = "Clear History",
-                                    tint = Color.White,
+                                    tint = ObsidianChrome.ink,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -215,7 +220,7 @@ fun HistoryScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .landscapeSafeHorizontalPadding(),
-                        contentPadding = PaddingValues(bottom = 120.dp)
+                        contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current)
                     ) {
                         // ── 1. Grand History Header (Above Most Listened Card) ─
                         item(key = "grand_history_header") {
@@ -239,13 +244,13 @@ fun HistoryScreen(
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 30.sp
                                         ),
-                                        color = Color.White
+                                        color = ObsidianChrome.ink
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = if (historyItems.isEmpty()) "Your listening activity will be tracked here" else "${historyItems.size} tracks played",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White.copy(alpha = 0.60f)
+                                        color = ObsidianChrome.ink.copy(alpha = 0.60f)
                                     )
                                 }
                             }
@@ -265,13 +270,13 @@ fun HistoryScreen(
                                         Brush.linearGradient(
                                             listOf(
                                                 animatedThemeColor.copy(alpha = 0.45f),
-                                                Color(0xFF161822)
+                                                ObsidianChrome.neutral(Color(0xFF161822), ObsidianChrome.lightRaised)
                                             )
                                         )
                                     )
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.15f)),
+                                        indication = ripple(bounded = true, color = ObsidianChrome.ink.copy(alpha = 0.15f)),
                                         onClick = {
                                             stats.topSong?.let { viewModel.playEntity(it) }
                                         }
@@ -314,7 +319,7 @@ fun HistoryScreen(
                                         modifier = Modifier
                                             .size(132.dp)
                                             .clip(RoundedCornerShape(16.dp))
-                                            .background(Color(0xFF1A1C24)),
+                                            .background(ObsidianChrome.neutral(Color(0xFF1A1C24), Color(0xFFEDE8E0))),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (topArtworkUrl.isNotBlank()) {
@@ -331,7 +336,7 @@ fun HistoryScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.MusicNote,
                                                 contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.35f),
+                                                tint = ObsidianChrome.ink.copy(alpha = 0.35f),
                                                 modifier = Modifier.size(48.dp)
                                             )
                                         }
@@ -391,7 +396,7 @@ fun HistoryScreen(
                                                 Icon(
                                                     imageVector = Icons.Rounded.PlayCircle,
                                                     contentDescription = null,
-                                                    tint = animatedThemeColor.copy(alpha = 0.90f),
+                                                    tint = if (ObsidianChrome.lightMode) Color.White.copy(alpha = 0.90f) else animatedThemeColor.copy(alpha = 0.90f),
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
@@ -443,25 +448,25 @@ fun HistoryScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 18.sp
                                             ),
-                                            color = Color.White
+                                            color = ObsidianChrome.ink
                                         )
                                         Text(
                                             text = "Tap any card to view detailed breakdown",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.50f)
+                                            color = ObsidianChrome.ink.copy(alpha = 0.50f)
                                         )
                                     }
 
                                     // Active card position indicator pill
                                     Surface(
                                         shape = CircleShape,
-                                        color = Color.White.copy(alpha = 0.10f),
+                                        color = ObsidianChrome.ink.copy(alpha = 0.10f),
                                         modifier = Modifier.padding(start = 8.dp)
                                     ) {
                                         Text(
                                             text = "${pagerState.currentPage + 1} of 4",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = Color.White.copy(alpha = 0.85f),
+                                            color = ObsidianChrome.ink.copy(alpha = 0.85f),
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
@@ -476,9 +481,10 @@ fun HistoryScreen(
                                 ) {
                                     VerticalPager(
                                         state = pagerState,
+                                        contentPadding = PaddingValues(vertical = if (ObsidianChrome.lightMode) 6.dp else 0.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(185.dp)
+                                            .height(if (ObsidianChrome.lightMode) 197.dp else 185.dp)
                                     ) { page ->
                                         val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
                                         val absOffset = pageOffset.absoluteValue.coerceIn(0f, 1f)
@@ -530,7 +536,7 @@ fun HistoryScreen(
                                                         icon = Icons.Rounded.MusicNote,
                                                         gradientColors = listOf(
                                                             Color(0xFF89F7FE),
-                                                            Color(0xFF66A6FF),
+                                                            ObsidianChrome.artworkWash(Color(0xFF66A6FF)),
                                                             Color(0xFF533885),
                                                             animatedThemeColor
                                                         ),
@@ -551,7 +557,7 @@ fun HistoryScreen(
                                                         icon = Icons.Rounded.Person,
                                                         gradientColors = listOf(
                                                             Color(0xFFFF9A9E),
-                                                            Color(0xFFF6416C),
+                                                            ObsidianChrome.artworkWash(Color(0xFFF6416C)),
                                                             Color(0xFF48285B),
                                                             animatedThemeColor
                                                         ),
@@ -572,7 +578,7 @@ fun HistoryScreen(
                                                         icon = Icons.Rounded.Album,
                                                         gradientColors = listOf(
                                                             Color(0xFFB19FFF),
-                                                            Color(0xFF7A68FA),
+                                                            ObsidianChrome.artworkWash(Color(0xFF7A68FA)),
                                                             Color(0xFF382963),
                                                             animatedThemeColor
                                                         ),
@@ -611,7 +617,7 @@ fun HistoryScreen(
                                                     .width(5.dp)
                                                     .height(dotHeight)
                                                     .clip(RoundedCornerShape(3.dp))
-                                                    .background(Color.White.copy(alpha = dotAlpha))
+                                                    .background(ObsidianChrome.ink.copy(alpha = dotAlpha))
                                                     .clickable {
                                                         coroutineScope.launch {
                                                             pagerState.animateScrollToPage(index)
@@ -640,14 +646,14 @@ fun HistoryScreen(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 18.sp
                                     ),
-                                    color = Color.White
+                                    color = ObsidianChrome.ink
                                 )
 
                                 if (historyItems.isNotEmpty()) {
                                     Text(
                                         text = "${historyItems.size} items",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.45f)
+                                        color = ObsidianChrome.ink.copy(alpha = 0.45f)
                                     )
                                 }
                             }
@@ -666,20 +672,20 @@ fun HistoryScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.History,
                                             contentDescription = null,
-                                            tint = Color.White.copy(alpha = 0.30f),
+                                            tint = ObsidianChrome.ink.copy(alpha = 0.30f),
                                             modifier = Modifier.size(48.dp)
                                         )
                                         Spacer(modifier = Modifier.height(12.dp))
                                         Text(
                                             text = "No History Yet",
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color.White.copy(alpha = 0.70f)
+                                            color = ObsidianChrome.ink.copy(alpha = 0.70f)
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
                                             text = "Tracks you play will appear here",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.40f)
+                                            color = ObsidianChrome.ink.copy(alpha = 0.40f)
                                         )
                                     }
                                 }
@@ -747,7 +753,7 @@ fun HistoryScreen(
             visible = showClearDialog,
             useDialogWindow = false,
             hazeState = null, // Zero blur
-            containerColor = Color.Black, // 100% Solid Black, not transparent, not purple
+            containerColor = ObsidianChrome.background, // 100% Solid Black, not transparent, not purple
             onDismissRequest = { showClearDialog = false },
             title = "Clear All History?",
             confirmText = "Clear",
@@ -761,7 +767,7 @@ fun HistoryScreen(
             Text(
                 text = "This will permanently remove all playback history, recorded plays, and listening statistics from this device.",
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                color = Color(0xFF94A3B8),
+                color = ObsidianChrome.neutral(Color(0xFF94A3B8), ObsidianChrome.lightMuted),
                 modifier = Modifier.padding(bottom = 12.dp)
             )
         }
@@ -784,10 +790,10 @@ private fun TopSongsDetailPage(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        Color(0xFF081B2E),
-                        Color(0xFF040E18),
-                        Color(0xFF06090E),
-                        Color.Black
+                        ObsidianChrome.artworkWash(Color(0xFF081B2E)),
+                        ObsidianChrome.artworkWash(Color(0xFF040E18)),
+                        ObsidianChrome.artworkWash(Color(0xFF06090E)),
+                        ObsidianChrome.background
                     )
                 )
             )
@@ -805,11 +811,11 @@ private fun TopSongsDetailPage(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(Color.Black)
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                    .background(ObsidianChrome.background)
+                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.22f), CircleShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.2f)),
+                        indication = ripple(bounded = true, color = ObsidianChrome.ink.copy(alpha = 0.2f)),
                         onClick = onBack
                     ),
                 contentAlignment = Alignment.Center
@@ -817,7 +823,7 @@ private fun TopSongsDetailPage(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color.White,
+                    tint = ObsidianChrome.ink,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -831,7 +837,7 @@ private fun TopSongsDetailPage(
             modifier = Modifier
                 .fillMaxSize()
                 .landscapeSafeHorizontalPadding(),
-            contentPadding = PaddingValues(bottom = 120.dp)
+            contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current)
         ) {
             item(key = "top_songs_spacer") {
                 Spacer(
@@ -853,8 +859,8 @@ private fun TopSongsDetailPage(
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        Color(0xFF66A6FF).copy(alpha = 0.85f),
-                                        Color(0xFF1E2028)
+                                        ObsidianChrome.artworkWash(Color(0xFF66A6FF)).copy(alpha = 0.85f),
+                                        ObsidianChrome.artworkWash(Color(0xFF1E2028))
                                     )
                                 )
                             )
@@ -873,19 +879,19 @@ private fun TopSongsDetailPage(
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 1.4.sp
                                     ),
-                                    color = Color.White.copy(alpha = 0.85f)
+                                    color = ObsidianChrome.ink.copy(alpha = 0.85f)
                                 )
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Black),
+                                        .background(ObsidianChrome.background),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.MusicNote,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = ObsidianChrome.ink,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -899,7 +905,7 @@ private fun TopSongsDetailPage(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 26.sp
                                 ),
-                                color = Color.White,
+                                color = ObsidianChrome.ink,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -909,7 +915,7 @@ private fun TopSongsDetailPage(
                             Text(
                                 text = "${topSong.uploader} • ${topSong.playCount} plays",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.75f)
+                                color = ObsidianChrome.ink.copy(alpha = 0.75f)
                             )
                         }
                     }
@@ -923,7 +929,7 @@ private fun TopSongsDetailPage(
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
                     ),
-                    color = Color.White,
+                    color = ObsidianChrome.ink,
                     modifier = Modifier
                         .elasticListOverscrollItem(topSongsOverscroll, "top_songs_heading")
                         .padding(horizontal = 20.dp, vertical = 14.dp)
@@ -945,7 +951,7 @@ private fun TopSongsDetailPage(
                     Text(
                         text = "${index + 1}",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (index == 0) Color(0xFF66A6FF) else Color.White.copy(alpha = 0.40f),
+                        color = if (index == 0) ObsidianChrome.artworkWash(Color(0xFF66A6FF)) else ObsidianChrome.ink.copy(alpha = 0.40f),
                         modifier = Modifier.width(32.dp)
                     )
 
@@ -953,7 +959,7 @@ private fun TopSongsDetailPage(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1E2028)),
+                            .background(ObsidianChrome.artworkWash(Color(0xFF1E2028))),
                         contentAlignment = Alignment.Center
                     ) {
                         if (song.thumbnailUrl.isNotBlank()) {
@@ -967,7 +973,7 @@ private fun TopSongsDetailPage(
                             Icon(
                                 imageVector = Icons.Rounded.MusicNote,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.40f),
+                                tint = ObsidianChrome.ink.copy(alpha = 0.40f),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -979,14 +985,14 @@ private fun TopSongsDetailPage(
                         Text(
                             text = song.title,
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
+                            color = ObsidianChrome.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = song.uploader,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.60f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.60f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -994,12 +1000,12 @@ private fun TopSongsDetailPage(
 
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.08f)
+                        color = ObsidianChrome.ink.copy(alpha = 0.08f)
                     ) {
                         Text(
                             text = "${song.playCount} plays",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White.copy(alpha = 0.70f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.70f),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -1026,10 +1032,10 @@ private fun TopArtistsDetailPage(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        Color(0xFF2A0D1B),
-                        Color(0xFF16060E),
-                        Color(0xFF0D060A),
-                        Color.Black
+                        ObsidianChrome.artworkWash(Color(0xFF2A0D1B)),
+                        ObsidianChrome.artworkWash(Color(0xFF16060E)),
+                        ObsidianChrome.artworkWash(Color(0xFF0D060A)),
+                        ObsidianChrome.background
                     )
                 )
             )
@@ -1047,11 +1053,11 @@ private fun TopArtistsDetailPage(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(Color.Black)
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                    .background(ObsidianChrome.background)
+                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.22f), CircleShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.2f)),
+                        indication = ripple(bounded = true, color = ObsidianChrome.ink.copy(alpha = 0.2f)),
                         onClick = onBack
                     ),
                 contentAlignment = Alignment.Center
@@ -1059,7 +1065,7 @@ private fun TopArtistsDetailPage(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color.White,
+                    tint = ObsidianChrome.ink,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1073,7 +1079,7 @@ private fun TopArtistsDetailPage(
             modifier = Modifier
                 .fillMaxSize()
                 .landscapeSafeHorizontalPadding(),
-            contentPadding = PaddingValues(bottom = 120.dp)
+            contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current)
         ) {
             item(key = "top_artists_spacer") {
                 Spacer(
@@ -1095,8 +1101,8 @@ private fun TopArtistsDetailPage(
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        Color(0xFFF6416C).copy(alpha = 0.85f),
-                                        Color(0xFF1E2028)
+                                        ObsidianChrome.artworkWash(Color(0xFFF6416C)).copy(alpha = 0.85f),
+                                        ObsidianChrome.artworkWash(Color(0xFF1E2028))
                                     )
                                 )
                             )
@@ -1115,19 +1121,19 @@ private fun TopArtistsDetailPage(
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 1.4.sp
                                     ),
-                                    color = Color.White.copy(alpha = 0.85f)
+                                    color = ObsidianChrome.ink.copy(alpha = 0.85f)
                                 )
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Black),
+                                        .background(ObsidianChrome.background),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Person,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = ObsidianChrome.ink,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -1141,7 +1147,7 @@ private fun TopArtistsDetailPage(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 28.sp
                                 ),
-                                color = Color.White,
+                                color = ObsidianChrome.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1151,7 +1157,7 @@ private fun TopArtistsDetailPage(
                             Text(
                                 text = "${topArtist.totalPlays} total plays across ${topArtist.trackCount} tracks",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.75f)
+                                color = ObsidianChrome.ink.copy(alpha = 0.75f)
                             )
                         }
                     }
@@ -1165,7 +1171,7 @@ private fun TopArtistsDetailPage(
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
                     ),
-                    color = Color.White,
+                    color = ObsidianChrome.ink,
                     modifier = Modifier
                         .elasticListOverscrollItem(topArtistsOverscroll, "top_artists_heading")
                         .padding(horizontal = 20.dp, vertical = 14.dp)
@@ -1187,7 +1193,7 @@ private fun TopArtistsDetailPage(
                     Text(
                         text = "${index + 1}",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (index == 0) Color(0xFFF6416C) else Color.White.copy(alpha = 0.40f),
+                        color = if (index == 0) ObsidianChrome.artworkWash(Color(0xFFF6416C)) else ObsidianChrome.ink.copy(alpha = 0.40f),
                         modifier = Modifier.width(32.dp)
                     )
 
@@ -1196,7 +1202,7 @@ private fun TopArtistsDetailPage(
                         modifier = Modifier
                             .size(46.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF1E2028)),
+                            .background(ObsidianChrome.artworkWash(Color(0xFF1E2028))),
                         contentAlignment = Alignment.Center
                     ) {
                         if (!artist.artworkUrl.isNullOrBlank()) {
@@ -1210,7 +1216,7 @@ private fun TopArtistsDetailPage(
                             Icon(
                                 imageVector = Icons.Rounded.Person,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.40f),
+                                tint = ObsidianChrome.ink.copy(alpha = 0.40f),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -1222,14 +1228,14 @@ private fun TopArtistsDetailPage(
                         Text(
                             text = artist.name,
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
+                            color = ObsidianChrome.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${artist.trackCount} tracks in history",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.60f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.60f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1237,12 +1243,12 @@ private fun TopArtistsDetailPage(
 
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.08f)
+                        color = ObsidianChrome.ink.copy(alpha = 0.08f)
                     ) {
                         Text(
                             text = "${artist.totalPlays} plays",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White.copy(alpha = 0.70f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.70f),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -1269,10 +1275,10 @@ private fun TopAlbumsDetailPage(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        Color(0xFF1A0E30),
-                        Color(0xFF0D0619),
-                        Color(0xFF0A0612),
-                        Color.Black
+                        ObsidianChrome.artworkWash(Color(0xFF1A0E30)),
+                        ObsidianChrome.artworkWash(Color(0xFF0D0619)),
+                        ObsidianChrome.artworkWash(Color(0xFF0A0612)),
+                        ObsidianChrome.background
                     )
                 )
             )
@@ -1290,11 +1296,11 @@ private fun TopAlbumsDetailPage(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(Color.Black)
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                    .background(ObsidianChrome.background)
+                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.22f), CircleShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.2f)),
+                        indication = ripple(bounded = true, color = ObsidianChrome.ink.copy(alpha = 0.2f)),
                         onClick = onBack
                     ),
                 contentAlignment = Alignment.Center
@@ -1302,7 +1308,7 @@ private fun TopAlbumsDetailPage(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color.White,
+                    tint = ObsidianChrome.ink,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1316,7 +1322,7 @@ private fun TopAlbumsDetailPage(
             modifier = Modifier
                 .fillMaxSize()
                 .landscapeSafeHorizontalPadding(),
-            contentPadding = PaddingValues(bottom = 120.dp)
+            contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current)
         ) {
             item(key = "top_albums_spacer") {
                 Spacer(
@@ -1338,8 +1344,8 @@ private fun TopAlbumsDetailPage(
                             .background(
                                 Brush.verticalGradient(
                                     listOf(
-                                        Color(0xFF7A68FA).copy(alpha = 0.85f),
-                                        Color(0xFF1E2028)
+                                        ObsidianChrome.artworkWash(Color(0xFF7A68FA)).copy(alpha = 0.85f),
+                                        ObsidianChrome.artworkWash(Color(0xFF1E2028))
                                     )
                                 )
                             )
@@ -1358,19 +1364,19 @@ private fun TopAlbumsDetailPage(
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 1.4.sp
                                     ),
-                                    color = Color.White.copy(alpha = 0.85f)
+                                    color = ObsidianChrome.ink.copy(alpha = 0.85f)
                                 )
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Black),
+                                        .background(ObsidianChrome.background),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Album,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = ObsidianChrome.ink,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -1384,7 +1390,7 @@ private fun TopAlbumsDetailPage(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 26.sp
                                 ),
-                                color = Color.White,
+                                color = ObsidianChrome.ink,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1394,7 +1400,7 @@ private fun TopAlbumsDetailPage(
                             Text(
                                 text = "${topAlbum.artist} • ${topAlbum.totalPlays} plays across ${topAlbum.trackCount} track${if (topAlbum.trackCount > 1) "s" else ""}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.75f)
+                                color = ObsidianChrome.ink.copy(alpha = 0.75f)
                             )
                         }
                     }
@@ -1408,7 +1414,7 @@ private fun TopAlbumsDetailPage(
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
                     ),
-                    color = Color.White,
+                    color = ObsidianChrome.ink,
                     modifier = Modifier
                         .elasticListOverscrollItem(topAlbumsOverscroll, "top_albums_heading")
                         .padding(horizontal = 20.dp, vertical = 14.dp)
@@ -1429,7 +1435,7 @@ private fun TopAlbumsDetailPage(
                     Text(
                         text = "${index + 1}",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (index == 0) Color(0xFF7A68FA) else Color.White.copy(alpha = 0.40f),
+                        color = if (index == 0) ObsidianChrome.artworkWash(Color(0xFF7A68FA)) else ObsidianChrome.ink.copy(alpha = 0.40f),
                         modifier = Modifier.width(32.dp)
                     )
 
@@ -1438,7 +1444,7 @@ private fun TopAlbumsDetailPage(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1E2028)),
+                            .background(ObsidianChrome.artworkWash(Color(0xFF1E2028))),
                         contentAlignment = Alignment.Center
                     ) {
                         if (!album.artworkUrl.isNullOrBlank()) {
@@ -1452,7 +1458,7 @@ private fun TopAlbumsDetailPage(
                             Icon(
                                 imageVector = Icons.Rounded.Album,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.40f),
+                                tint = ObsidianChrome.ink.copy(alpha = 0.40f),
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -1464,14 +1470,14 @@ private fun TopAlbumsDetailPage(
                         Text(
                             text = album.title,
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
+                            color = ObsidianChrome.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${album.artist} • ${album.trackCount} track${if (album.trackCount > 1) "s" else ""}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.60f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.60f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1479,12 +1485,12 @@ private fun TopAlbumsDetailPage(
 
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.08f)
+                        color = ObsidianChrome.ink.copy(alpha = 0.08f)
                     ) {
                         Text(
                             text = "${album.totalPlays} plays",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White.copy(alpha = 0.70f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.70f),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -1518,9 +1524,10 @@ private fun ListeningExperienceCreditCard(
     val endX = 750f - 160f * cos(angle)
     val endY = 550f - 60f * sin(angle)
 
-    val liveBrush = remember(gradientColors, offsetFraction) {
+    val lightMode = ObsidianChrome.lightMode
+    val liveBrush = remember(gradientColors, offsetFraction, lightMode) {
         Brush.linearGradient(
-            colors = gradientColors,
+            colors = gradientColors.map(ObsidianChrome::artworkWash),
             start = Offset(startX, startY),
             end = Offset(endX, endY)
         )
@@ -1530,14 +1537,23 @@ private fun ListeningExperienceCreditCard(
         modifier = modifier
             .fillMaxWidth()
             .height(185.dp)
-            .shadow(16.dp, RoundedCornerShape(22.dp), clip = false)
+            .then(
+                if (lightMode) Modifier.shadow(
+                    elevation = 3.dp,
+                    shape = RoundedCornerShape(22.dp),
+                    clip = false,
+                    ambientColor = Color(0x150F172A),
+                    spotColor = Color(0x24152034)
+                ) else Modifier.shadow(16.dp, RoundedCornerShape(22.dp), clip = false)
+            )
             .clip(RoundedCornerShape(22.dp))
             .background(liveBrush)
+            .then(if (lightMode) Modifier.border(1.dp, Color(0x150F172A), RoundedCornerShape(22.dp)) else Modifier)
             .then(
                 if (onClick != null) {
                     Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.20f)),
+                        indication = ripple(bounded = true, color = ObsidianChrome.ink.copy(alpha = 0.20f)),
                         onClick = onClick
                     )
                 } else Modifier
@@ -1549,9 +1565,9 @@ private fun ListeningExperienceCreditCard(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.20f),
-                        0.45f to Color.Black.copy(alpha = 0.38f),
-                        1.0f to Color.Black.copy(alpha = 0.68f)
+                        0.0f to ObsidianChrome.neutral(Color.Black.copy(alpha = 0.20f), Color.Transparent),
+                        0.45f to ObsidianChrome.neutral(Color.Black.copy(alpha = 0.38f), Color.Transparent),
+                        1.0f to ObsidianChrome.neutral(Color.Black.copy(alpha = 0.68f), Color.Transparent)
                     )
                 )
         )
@@ -1574,7 +1590,7 @@ private fun ListeningExperienceCreditCard(
                         letterSpacing = 1.4.sp,
                         fontSize = 10.5.sp
                     ),
-                    color = Color.White.copy(alpha = 0.78f)
+                    color = ObsidianChrome.ink.copy(alpha = 0.78f)
                 )
 
                 // White symbol inside solid black circle
@@ -1582,13 +1598,13 @@ private fun ListeningExperienceCreditCard(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color.Black),
+                        .background(ObsidianChrome.background),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = ObsidianChrome.ink,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1604,7 +1620,7 @@ private fun ListeningExperienceCreditCard(
                     fontSize = 24.sp,
                     lineHeight = 28.sp
                 ),
-                color = Color.White,
+                color = ObsidianChrome.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1619,7 +1635,7 @@ private fun ListeningExperienceCreditCard(
                     letterSpacing = 1.6.sp,
                     fontSize = 10.sp
                 ),
-                color = Color.White.copy(alpha = 0.70f)
+                color = ObsidianChrome.ink.copy(alpha = 0.70f)
             )
 
             Spacer(modifier = Modifier.weight(0.9f))
@@ -1639,7 +1655,7 @@ private fun ListeningExperienceCreditCard(
                             letterSpacing = 1.2.sp,
                             fontSize = 11.sp
                         ),
-                        color = Color.White.copy(alpha = 0.90f),
+                        color = ObsidianChrome.ink.copy(alpha = 0.90f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1647,7 +1663,7 @@ private fun ListeningExperienceCreditCard(
                         Text(
                             text = detail,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = Color.White.copy(alpha = 0.65f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.65f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1684,7 +1700,7 @@ private fun HistoryTrackRow(
             .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.15f)),
+                indication = ripple(bounded = true, color = ObsidianChrome.ink.copy(alpha = 0.15f)),
                 onClick = onClick
             )
             .padding(vertical = 6.dp, horizontal = 4.dp),
@@ -1695,7 +1711,7 @@ private fun HistoryTrackRow(
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF1E2028)),
+                .background(ObsidianChrome.artworkWash(Color(0xFF1E2028))),
             contentAlignment = Alignment.Center
         ) {
             if (!item.result.thumbnailUrl.isNullOrBlank()) {
@@ -1709,7 +1725,7 @@ private fun HistoryTrackRow(
                 Icon(
                     imageVector = Icons.Rounded.MusicNote,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.50f),
+                    tint = ObsidianChrome.ink.copy(alpha = 0.50f),
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -1725,7 +1741,7 @@ private fun HistoryTrackRow(
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
-                color = Color.White,
+                color = ObsidianChrome.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1733,7 +1749,7 @@ private fun HistoryTrackRow(
             Text(
                 text = item.result.uploader.ifBlank { "Unknown Artist" },
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                color = Color.White.copy(alpha = 0.60f),
+                color = ObsidianChrome.ink.copy(alpha = 0.60f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1744,7 +1760,7 @@ private fun HistoryTrackRow(
             Text(
                 text = item.timestamp,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = Color.White.copy(alpha = 0.40f),
+                color = ObsidianChrome.neutral(Color.White.copy(alpha = 0.40f), Color(0xFF6A6258)),
                 modifier = Modifier.padding(horizontal = 6.dp)
             )
         }
@@ -1754,7 +1770,7 @@ private fun HistoryTrackRow(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f))
+                .background(ObsidianChrome.ink.copy(alpha = 0.08f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(bounded = true, color = Color(0xFFFF5252).copy(alpha = 0.30f)),
@@ -1765,7 +1781,7 @@ private fun HistoryTrackRow(
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Remove from history",
-                tint = Color.White.copy(alpha = 0.75f),
+                tint = ObsidianChrome.ink.copy(alpha = 0.75f),
                 modifier = Modifier.size(16.dp)
             )
         }

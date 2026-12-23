@@ -1,6 +1,7 @@
 ﻿package com.varun.obsidian.core.components
 
 import android.graphics.BlurMaskFilter
+import com.varun.obsidian.theme.ObsidianChrome
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
@@ -40,7 +41,7 @@ fun ObsidianSwitch(
     enabled: Boolean = true,
     activeColor: Color = MaterialTheme.colorScheme.primary
 ) {
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = rememberObsidianHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
@@ -88,13 +89,13 @@ fun ObsidianSwitch(
 
     // 4. Track background color & neon backglow
     val trackBgColor by animateColorAsState(
-        targetValue = if (checked) activeColor else Color(0xFF20232D),
+        targetValue = if (checked) activeColor else ObsidianChrome.neutral(Color(0xFF20232D), Color(0xFFE8E2D8)),
         animationSpec = tween(durationMillis = 260, easing = LinearOutSlowInEasing),
         label = "switch_track_bg"
     )
 
     val trackBorderColor by animateColorAsState(
-        targetValue = if (checked) (if (isMonochrome) Color.White else activeColor.copy(alpha = 0.55f)) else Color(0xFF333746),
+        targetValue = if (checked) (if (isMonochrome) Color.White else activeColor.copy(alpha = 0.55f)) else ObsidianChrome.neutral(Color(0xFF333746), Color(0xFFD5CBBE)),
         animationSpec = tween(durationMillis = 260),
         label = "switch_track_border"
     )
@@ -137,7 +138,7 @@ fun ObsidianSwitch(
                 interactionSource = interactionSource,
                 indication = null,
                 onValueChange = { newValue ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    performHaptic(if (newValue) HapticProfile.TOGGLE_ON else HapticProfile.TOGGLE_OFF)
                     onCheckedChange?.invoke(newValue)
                 }
             ),

@@ -299,8 +299,46 @@ class DownloadedSongResolutionLogicTest {
             DownloadManager.resolveEffectiveUserAgent("https://example.com/a.m4a", mapOf("user-agent" to "CustomAgent/1.0")),
         )
         assertTrue(DownloadManager.shouldFallbackDirectWithoutRange(useRange = true, offset = 0L, responseCode = 403, alreadyTriedDirect = false))
+        assertTrue(DownloadManager.shouldFallbackDirectWithoutRange(useRange = true, offset = 0L, responseCode = 400, alreadyTriedDirect = false))
+        assertTrue(DownloadManager.shouldFallbackDirectWithoutRange(useRange = true, offset = 0L, responseCode = 416, alreadyTriedDirect = false))
+        assertTrue(DownloadManager.shouldFallbackDirectWithoutRange(useRange = true, offset = 0L, responseCode = 501, alreadyTriedDirect = false))
         assertFalse(DownloadManager.shouldFallbackDirectWithoutRange(useRange = true, offset = 1024L, responseCode = 403, alreadyTriedDirect = false))
         assertFalse(DownloadManager.shouldFallbackDirectWithoutRange(useRange = true, offset = 0L, responseCode = 403, alreadyTriedDirect = true))
+        assertTrue(DownloadManager.isRefusalStatus(403))
+        assertTrue(DownloadManager.isRefusalStatus(404))
+        assertTrue(DownloadManager.isRefusalStatus(410))
+        assertFalse(DownloadManager.isRefusalStatus(500))
+        // Disguised manifests and random 0xFF 0xE0 garbage must be rejected.
+        assertEquals(
+            DownloadManager.Companion.SniffResult.Manifest,
+            DownloadManager.sniffContainer("#EXTM3U\n#EXT-X-VERSION:3".toByteArray(), "application/octet-stream")
+        )
+        assertEquals(
+            DownloadManager.Companion.SniffResult.Manifest,
+            DownloadManager.sniffContainer("ï»¿#EXTM3U\n".toByteArray(Charsets.ISO_8859_1), "")
+        )
+        assertEquals(
+            DownloadManager.Companion.SniffResult.Manifest,
+            DownloadManager.sniffContainer("<?xml version=\"1.0\"?><MPD></MPD>".toByteArray(), "application/octet-stream")
+        )
+        assertEquals(null, DownloadManager.sniffContainer(byteArrayOf(0xFF.toByte(), 0xE0.toByte(), 0x00, 0x00)))
+        assertEquals(null, DownloadManager.sniffContainer(byteArrayOf(0x1A.toByte(), 0x45.toByte(), 0x00, 0x00)))
+        assertEquals(
+            DownloadManager.Companion.SniffResult.Audio("webm", "audio/webm"),
+            DownloadManager.sniffContainer(byteArrayOf(0x1A.toByte(), 0x45.toByte(), 0xDF.toByte(), 0xA3.toByte(), 0x00))
+        )
+        assertEquals(
+            DownloadManager.Companion.SniffResult.Audio("aac", "audio/aac"),
+            DownloadManager.sniffContainer(byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, 0x80.toByte()))
+        )
+        assertEquals(
+            DownloadManager.Companion.SniffResult.Audio("mp3", "audio/mpeg"),
+            DownloadManager.sniffContainer(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x00))
+        )
+        assertEquals(
+            DownloadManager.Companion.SniffResult.Audio("mp3", "audio/mpeg"),
+            DownloadManager.sniffContainer("ID3\u0003\u0000\u0000\u0000\u0000\u0000\u0000".toByteArray(), statedCodec = "flac")
+        )
         val now = 500_000L
         assertTrue(DownloadManager.isRejectedCooldownActive(now + DownloadManager.REJECTED_403_COOLDOWN_MS, now))
         assertFalse(DownloadManager.isRejectedCooldownActive(now, now))

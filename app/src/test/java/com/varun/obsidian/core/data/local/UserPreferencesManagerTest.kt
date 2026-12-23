@@ -1,6 +1,11 @@
 package com.varun.obsidian.core.data.local
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -9,6 +14,128 @@ import org.junit.Test
  * must pass through untouched (never crash, never reset the user's choice).
  */
 class UserPreferencesManagerTest {
+    @Test
+    fun lightSurfaceAndArtworkLabelsMaintainContrastAcrossExtremeBackdrops() {
+        val chrome = com.varun.obsidian.theme.ObsidianChrome
+        fun contrast(a: Color, b: Color): Float {
+            val l1 = a.luminance()
+            val l2 = b.luminance()
+            return (maxOf(l1, l2) + 0.05f) / (minOf(l1, l2) + 0.05f)
+        }
+        val inactiveDockInk = chrome.lightMuted
+        for (backdrop in listOf(Color.Black, Color.Green, Color.Blue, Color.White)) {
+            val dock = chrome.lightDockStabilizer.compositeOver(backdrop)
+            org.junit.Assert.assertTrue("Dock glyph contrast $backdrop", contrast(inactiveDockInk, dock) >= 3f)
+            org.junit.Assert.assertTrue("Category title contrast $backdrop",
+                contrast(Color.White, chrome.lightCategoryLabelScrim.compositeOver(backdrop)) >= 4.5f)
+        }
+        org.junit.Assert.assertTrue(
+            contrast(chrome.lightInk, chrome.lightLibrarySelection) >= 4.5f
+        )
+    }
+
+    @Test
+    fun lightArtworkWashesStayDistinctAndLegibleAcrossArtworkColors() {
+        val chrome = com.varun.obsidian.theme.ObsidianChrome
+        val washes = listOf(Color.Black, Color.White, Color.Red, Color.Green, Color.Blue).map(chrome::detailWash)
+        org.junit.Assert.assertEquals(washes.size, washes.toSet().size)
+        for (wash in washes) {
+            org.junit.Assert.assertTrue("Light detail surface $wash", wash.luminance() > 0.65f)
+            org.junit.Assert.assertTrue("Detail text against $wash",
+                (wash.luminance() + 0.05f) / (chrome.lightMuted.luminance() + 0.05f) >= 4.5f)
+            val overVividArtwork = wash.copy(alpha = chrome.lightDockStabilizer.alpha).compositeOver(Color.Green)
+            org.junit.Assert.assertTrue("Dock glyph against $overVividArtwork",
+                (overVividArtwork.luminance() + 0.05f) / (chrome.lightInk.luminance() + 0.05f) >= 3f)
+        }
+    }
+
+    @Test
+    fun miniPlayerAndChipUseOppositeHighContrastColorsForEachMode() {
+        val colors = com.varun.obsidian.theme.ObsidianChrome
+        val black = androidx.compose.ui.graphics.Color.Black
+        val white = androidx.compose.ui.graphics.Color.White
+        assertEquals(black, colors.primaryButtonColor(true))
+        assertEquals(white, colors.onPrimaryButtonColor(true))
+        assertEquals(white, colors.primaryButtonColor(false))
+        assertEquals(black, colors.onPrimaryButtonColor(false))
+        assertEquals(true, colors.lightMiniPlayerTransition(true, 0f))
+        assertEquals(false, colors.lightMiniPlayerTransition(true, 1f))
+        assertEquals(false, colors.lightMiniPlayerTransition(false, 0f))
+
+        // Smooth morph ink curve holds 0 on light pill until gradient fade-in (0.40f), then eases to 1
+        assertEquals(0f, colors.morphInkProgress(true, 0f), 0.0001f)
+        assertEquals(0f, colors.morphInkProgress(true, 0.40f), 0.0001f)
+        val mid = colors.morphInkProgress(true, 0.59f)
+        assertTrue("Expected smooth mid blend, got $mid", mid in 0.45f..0.55f)
+        assertEquals(1f, colors.morphInkProgress(true, 0.78f), 0.0001f)
+        assertEquals(1f, colors.morphInkProgress(true, 1f), 0.0001f)
+        assertEquals(1f, colors.morphInkProgress(false, 0f), 0.0001f)
+
+        // Exact pill surface colors match mode and preserve detail tint in light mode
+        val detailTint = androidx.compose.ui.graphics.Color(0xFFE8EFEA)
+        assertEquals(colors.lightBase, colors.exactPillSurfaceColor(true, androidx.compose.ui.graphics.Color.Unspecified))
+        assertEquals(detailTint, colors.exactPillSurfaceColor(true, detailTint))
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF08080A), colors.exactPillSurfaceColor(false, detailTint))
+    }
+
+    @Test
+    fun themeDefaultsDarkAndPersistsAllChoicesOnReopen() {
+        val context = createFakeContext()
+        val manager = UserPreferencesManager(context)
+        assertEquals(AppThemeMode.DARK, manager.themeMode)
+        for (option in AppThemeMode.entries) {
+            manager.themeMode = option
+            assertEquals(option, manager.themeModeFlow.value)
+            assertEquals(option, UserPreferencesManager(context).themeMode)
+        }
+    }
+
+    @Test
+    fun legacyLightAndDarkChoicesMigrateAndNewChoiceWins() {
+        for (legacyLight in listOf(false, true)) {
+            val context = createFakeContext(mapOf("appearance_light_mode" to legacyLight))
+            val manager = UserPreferencesManager(context)
+            val expected = if (legacyLight) AppThemeMode.LIGHT else AppThemeMode.DARK
+            assertEquals(expected, manager.themeMode)
+            val prefs = context.getSharedPreferences("obsidian_prefs", 0)
+            assertEquals(expected.storageValue, prefs.getString("appearance_theme_mode", null))
+            assertEquals(false, prefs.contains("appearance_light_mode"))
+        }
+        val both = createFakeContext(mapOf("appearance_light_mode" to true, "appearance_theme_mode" to "system"))
+        assertEquals(AppThemeMode.FOLLOW_SYSTEM, UserPreferencesManager(both).themeMode)
+    }
+
+    @Test
+    fun unknownThemeValueUsesSafeFallback() {
+        assertEquals(AppThemeMode.DARK, UserPreferencesManager(createFakeContext(
+            mapOf("appearance_theme_mode" to "invalid")
+        )).themeMode)
+        assertEquals(AppThemeMode.LIGHT, UserPreferencesManager(createFakeContext(
+            mapOf("appearance_theme_mode" to "invalid", "appearance_light_mode" to true)
+        )).themeMode)
+    }
+
+    @Test
+    fun onlyFollowSystemChangesWhenAndroidChangesTheme() {
+        for (systemDark in listOf(false, true)) {
+            assertEquals(false, AppThemeMode.LIGHT.usesDarkColors(systemDark))
+            assertEquals(true, AppThemeMode.DARK.usesDarkColors(systemDark))
+            assertEquals(systemDark, AppThemeMode.FOLLOW_SYSTEM.usesDarkColors(systemDark))
+        }
+    }
+
+    @Test
+    fun classicDockDefaultsOffAndPersistsBothChoices() {
+        val context = createFakeContext(emptyMap())
+        val manager = UserPreferencesManager(context)
+        assertEquals(false, manager.classicMiniPlayerDockFlow.value)
+        manager.classicMiniPlayerDock = true
+        assertEquals(true, manager.classicMiniPlayerDockFlow.value)
+        assertEquals(true, UserPreferencesManager(context).classicMiniPlayerDock)
+        manager.classicMiniPlayerDock = false
+        assertEquals(false, UserPreferencesManager(context).classicMiniPlayerDockFlow.value)
+    }
+
     @Test fun connectionRequiresAnInternetRouteWithoutCaptivePortal() {
         assertEquals(false, usableNetwork(false, false))
         assertEquals(false, usableNetwork(true, true))
@@ -336,6 +463,41 @@ class UserPreferencesManagerTest {
         )
     }
 
+    @Test
+    fun `8D and reverb reset restores tuning defaults without disabling toggles`() {
+        val context = createFakeContext()
+        val manager = UserPreferencesManager(context)
+
+        manager.audio8dEnabled = true
+        manager.audio8dSpeedHz = 0.28f
+        org.junit.Assert.assertTrue(manager.spatial8dReverbConfigFlow.value.is8dModified)
+
+        manager.resetAudio8d()
+        org.junit.Assert.assertTrue(manager.audio8dEnabled)
+        org.junit.Assert.assertEquals(
+            com.varun.obsidian.core.audio.Spatial8dReverbConfig.DEFAULT_8D_SPEED_HZ,
+            manager.audio8dSpeedHz,
+            0.0001f
+        )
+        org.junit.Assert.assertFalse(manager.spatial8dReverbConfigFlow.value.is8dModified)
+
+        manager.reverbEnabled = true
+        manager.reverbRoomSize = 0.90f
+        manager.reverbDamping = 0.20f
+        manager.reverbMix = 0.55f
+        org.junit.Assert.assertEquals(com.varun.obsidian.core.audio.ReverbPreset.CUSTOM, manager.reverbPreset)
+        org.junit.Assert.assertTrue(manager.spatial8dReverbConfigFlow.value.isReverbModified)
+
+        manager.resetReverb()
+        val room = com.varun.obsidian.core.audio.ReverbPreset.ROOM
+        org.junit.Assert.assertTrue(manager.reverbEnabled)
+        org.junit.Assert.assertEquals(room, manager.reverbPreset)
+        org.junit.Assert.assertEquals(room.roomSize, manager.reverbRoomSize, 0.0001f)
+        org.junit.Assert.assertEquals(room.damping, manager.reverbDamping, 0.0001f)
+        org.junit.Assert.assertEquals(room.mix, manager.reverbMix, 0.0001f)
+        org.junit.Assert.assertFalse(manager.spatial8dReverbConfigFlow.value.isReverbModified)
+    }
+
     private fun createFakeContext(initialData: Map<String, Any> = emptyMap()): android.content.Context {
         val memory = initialData.toMutableMap()
         var editorProxy: android.content.SharedPreferences.Editor? = null
@@ -347,7 +509,9 @@ class UserPreferencesManagerTest {
                 "putBoolean" -> { memory[args[0] as String] = args[1] as Boolean; editorProxy }
                 "putString" -> { memory[args[0] as String] = args[1] as String; editorProxy }
                 "putInt" -> { memory[args[0] as String] = args[1] as Int; editorProxy }
+                "putFloat" -> { memory[args[0] as String] = args[1] as Float; editorProxy }
                 "putStringSet" -> { memory[args[0] as String] = args[1] as Set<*>; editorProxy }
+                "remove" -> { memory.remove(args[0] as String); editorProxy }
                 "apply", "commit" -> true
                 else -> null
             }
@@ -361,7 +525,9 @@ class UserPreferencesManagerTest {
                 "getBoolean" -> memory[args[0] as String] as? Boolean ?: (args[1] as Boolean)
                 "getString" -> memory[args[0] as String] as? String ?: (args[1] as? String)
                 "getInt" -> memory[args[0] as String] as? Int ?: (args[1] as Int)
+                "getFloat" -> memory[args[0] as String] as? Float ?: (args[1] as Float)
                 "getStringSet" -> memory[args[0] as String] as? Set<String> ?: (args[1] as? Set<String>)
+                "contains" -> memory.containsKey(args[0] as String)
                 "edit" -> editorProxy
                 else -> null
             }

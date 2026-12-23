@@ -1,5 +1,10 @@
 package com.varun.obsidian.features.sources
 
+import com.varun.obsidian.core.components.LightModalStyle
+import com.varun.obsidian.core.components.lightModalTextFieldColors
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.theme.ObsidianChrome
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -126,7 +131,7 @@ fun SourcesScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF000000))
+            .background(MaterialTheme.obsidian.bgCanvas)
     ) {
         Column(
             modifier = Modifier
@@ -151,7 +156,7 @@ fun SourcesScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color.White,
+                        tint = ObsidianChrome.ink,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -164,7 +169,7 @@ fun SourcesScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 20.sp
                     ),
-                    color = Color.White,
+                    color = ObsidianChrome.ink,
                     modifier = Modifier.weight(1f)
                 )
 
@@ -187,7 +192,7 @@ fun SourcesScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "Recheck addons",
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -233,7 +238,7 @@ fun SourcesScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black)
+                        .background(ObsidianChrome.background)
                 ) {
                     // User Addon Rows
                     userAddons.forEachIndexed { index, addon ->
@@ -301,7 +306,7 @@ fun SourcesScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.KeyboardArrowUp,
                                                 contentDescription = "Move Up",
-                                                tint = if (index > 0) Color.White.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.15f),
+                                                tint = if (index > 0) ObsidianChrome.ink.copy(alpha = 0.7f) else ObsidianChrome.ink.copy(alpha = 0.15f),
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -320,7 +325,7 @@ fun SourcesScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                                 contentDescription = "Move Down",
-                                                tint = if (index < userAddons.lastIndex) Color.White.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.15f),
+                                                tint = if (index < userAddons.lastIndex) ObsidianChrome.ink.copy(alpha = 0.7f) else ObsidianChrome.ink.copy(alpha = 0.15f),
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -342,12 +347,12 @@ fun SourcesScreen(
                                             viewModel.playbackController.invalidateStreamCaches()
                                         }
                                     },
-                                    activeColor = Color.White
+                                    activeColor = ObsidianChrome.ink
                                 )
                             }
                         )
                         HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.06f),
+                            color = ObsidianChrome.ink.copy(alpha = 0.06f),
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
@@ -379,13 +384,13 @@ fun SourcesScreen(
                                         }
                                     }
                                 },
-                                activeColor = Color.White
+                                activeColor = ObsidianChrome.ink
                             )
                         }
                     )
 
                     HorizontalDivider(
-                        color = Color.White.copy(alpha = 0.06f),
+                        color = ObsidianChrome.ink.copy(alpha = 0.06f),
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
 
@@ -403,7 +408,7 @@ fun SourcesScreen(
                     )
 
                     HorizontalDivider(
-                        color = Color.White.copy(alpha = 0.06f),
+                        color = ObsidianChrome.ink.copy(alpha = 0.06f),
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
 
@@ -432,7 +437,7 @@ fun SourcesScreen(
                 Text(
                     text = "JioSaavn streams provide up to 320kbps audio. Matching is catalogue-based, so occasionally a remix, instrumental, or alternate version could be selected.\n\nAre you sure you want to enable JioSaavn as a source?",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF9CA3AF),
+                    color = ObsidianChrome.neutral(Color(0xFF9CA3AF), LightModalStyle.supporting),
                     lineHeight = 20.sp
                 )
 
@@ -445,7 +450,7 @@ fun SourcesScreen(
                     TextButton(
                         onClick = { showJioSaavnConfirm = false }
                     ) {
-                        Text(text = "Cancel", color = Color(0xFF9CA3AF))
+                        Text(text = "Cancel", color = ObsidianChrome.neutral(Color(0xFF9CA3AF), LightModalStyle.supporting))
                     }
 
                     Spacer(modifier = Modifier.width(8.dp))
@@ -459,7 +464,7 @@ fun SourcesScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text(text = "Enable", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text(text = "Enable", color = ObsidianChrome.neutral(Color.Black, LightModalStyle.onSelected), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -506,8 +511,8 @@ private fun SourceItemRow(
     title: String,
     subtitle: String,
     positionNumber: Int? = null,
-    iconTint: Color = Color.White,
-    titleColor: Color = Color.White,
+    iconTint: Color = ObsidianChrome.ink,
+    titleColor: Color = ObsidianChrome.ink,
     subtitleColor: Color = Color(0xFF8E95A5),
     capabilities: SourceCapabilities? = null,
     badge: String? = null,
@@ -542,7 +547,7 @@ private fun SourceItemRow(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF262833)),
+                .background(ObsidianChrome.neutral(Color(0xFF262833), Color(0xFFEBE6DD))),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -591,7 +596,7 @@ private fun SourceItemRow(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF262833))
+                    .background(ObsidianChrome.neutral(Color(0xFF262833), Color(0xFFEBE6DD)))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
@@ -635,8 +640,8 @@ private fun DarkSourcesDialog(
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 540.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xFF14161F))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
+                .background(ObsidianChrome.neutral(Color(0xFF14161F), LightModalStyle.surface))
+                .border(1.dp, ObsidianChrome.neutral(Color.White.copy(alpha = 0.08f), LightModalStyle.border), RoundedCornerShape(24.dp))
                 .padding(24.dp)
         ) {
             Column(
@@ -650,7 +655,7 @@ private fun DarkSourcesDialog(
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
                     ),
-                    color = Color.White
+                    color = ObsidianChrome.ink
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -792,7 +797,7 @@ private fun AddonEditorDialog(
             Text(
                 text = "Are you sure you want to delete \"${config.displayName}\"? It will be removed from your music sources.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF9CA3AF)
+                color = ObsidianChrome.neutral(Color(0xFF9CA3AF), LightModalStyle.supporting)
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -802,7 +807,7 @@ private fun AddonEditorDialog(
                 horizontalArrangement = Arrangement.End
             ) {
                 TextButton(onClick = { showDeleteConfirmation = false }) {
-                    Text("Cancel", color = Color(0xFF9CA3AF))
+                    Text("Cancel", color = ObsidianChrome.neutral(Color(0xFF9CA3AF), LightModalStyle.supporting))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
@@ -811,10 +816,10 @@ private fun AddonEditorDialog(
                         showDeleteConfirmation = false
                         onDeleted(config.id)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                    colors = ButtonDefaults.buttonColors(containerColor = ObsidianChrome.neutral(Color(0xFFEF4444), LightModalStyle.destructive)),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Delete", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Delete", color = ObsidianChrome.neutral(ObsidianChrome.ink, LightModalStyle.onSelected), fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -831,16 +836,16 @@ private fun AddonEditorDialog(
                 url = it
                 statusMessage = null
             },
-            label = { Text("Addon Server URL", color = Color(0xFF8E95A5)) },
-            placeholder = { Text("https://my-addon.example.com", color = Color(0xFF4B5563)) },
+            label = { Text("Addon Server URL", color = ObsidianChrome.neutral(Color(0xFF8E95A5), LightModalStyle.supporting)) },
+            placeholder = { Text("https://my-addon.example.com", color = ObsidianChrome.neutral(Color(0xFF4B5563), LightModalStyle.quiet)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
+            colors = if (ObsidianChrome.lightMode) lightModalTextFieldColors() else OutlinedTextFieldDefaults.colors(
+                focusedTextColor = ObsidianChrome.ink,
+                unfocusedTextColor = ObsidianChrome.ink,
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.15f),
+                unfocusedBorderColor = ObsidianChrome.ink.copy(alpha = 0.15f),
                 focusedContainerColor = Color(0xFF141414),
                 unfocusedContainerColor = Color(0xFF141414)
             ),
@@ -852,16 +857,16 @@ private fun AddonEditorDialog(
         OutlinedTextField(
             value = label,
             onValueChange = { label = it },
-            label = { Text("Display Label (Optional)", color = Color(0xFF8E95A5)) },
-            placeholder = { Text("e.g. FLAC Hi-Res Provider", color = Color(0xFF4B5563)) },
+            label = { Text("Display Label (Optional)", color = ObsidianChrome.neutral(Color(0xFF8E95A5), LightModalStyle.supporting)) },
+            placeholder = { Text("e.g. FLAC Hi-Res Provider", color = ObsidianChrome.neutral(Color(0xFF4B5563), LightModalStyle.quiet)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
+            colors = if (ObsidianChrome.lightMode) lightModalTextFieldColors() else OutlinedTextFieldDefaults.colors(
+                focusedTextColor = ObsidianChrome.ink,
+                unfocusedTextColor = ObsidianChrome.ink,
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.15f),
+                unfocusedBorderColor = ObsidianChrome.ink.copy(alpha = 0.15f),
                 focusedContainerColor = Color(0xFF141414),
                 unfocusedContainerColor = Color(0xFF141414)
             ),
@@ -876,7 +881,7 @@ private fun AddonEditorDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF1E2029))
+                    .background(ObsidianChrome.neutral(Color(0xFF1E2029), LightModalStyle.disabled))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -888,7 +893,7 @@ private fun AddonEditorDialog(
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = "Verifying HTTPS, manifest, search & lossless stream...",
-                    color = Color.White,
+                    color = ObsidianChrome.ink,
                     fontSize = 12.5.sp
                 )
             }
@@ -960,7 +965,7 @@ private fun AddonEditorDialog(
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = "Delete",
-                            tint = Color(0xFFEF4444),
+                            tint = ObsidianChrome.neutral(Color(0xFFEF4444), LightModalStyle.destructive),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -973,7 +978,7 @@ private fun AddonEditorDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Cancel", color = Color(0xFF9CA3AF))
+                        Text("Cancel", color = ObsidianChrome.neutral(Color(0xFF9CA3AF), LightModalStyle.supporting))
                     }
 
                     Button(
@@ -986,7 +991,7 @@ private fun AddonEditorDialog(
                     ) {
                         Text(
                             text = if (isNew) "Add" else "Save",
-                            color = Color.Black,
+                            color = ObsidianChrome.neutral(Color.Black, LightModalStyle.onSelected),
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
@@ -1018,7 +1023,7 @@ private fun SourceCapabilityTextList(
         if (qualityLabel != null) {
             Text(
                 text = qualityLabel,
-                color = Color.White,
+                color = ObsidianChrome.ink,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
@@ -1027,7 +1032,7 @@ private fun SourceCapabilityTextList(
         }
         Text(
             text = downloadLabel,
-            color = Color.White,
+            color = ObsidianChrome.ink,
             fontSize = 12.sp,
             fontWeight = FontWeight.Normal,
             maxLines = 1,

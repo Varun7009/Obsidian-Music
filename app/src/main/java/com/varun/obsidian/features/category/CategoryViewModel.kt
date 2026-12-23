@@ -18,6 +18,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+/** An upstream page containing only empty groups must use the established song fallback. */
+internal fun categoryDisplayableShelves(sections: List<HomeSection>): List<HomeSection> =
+    sections.filter { it.items.isNotEmpty() }
+
 sealed class CategoryUiState {
     object Loading : CategoryUiState()
     data class ShelvesSuccess(
@@ -105,10 +109,11 @@ class CategoryViewModel @Inject constructor(
                 val cleanName = name.trim()
                 if (!browseId.isNullOrBlank()) {
                     val page = musicService.getMoodGenreShelves(browseId, params)
-                    if (page.sections.isNotEmpty()) {
+                    val displayable = categoryDisplayableShelves(page.sections)
+                    if (displayable.isNotEmpty()) {
                         _uiState.value = CategoryUiState.ShelvesSuccess(
                             title = cleanName,
-                            sections = page.sections
+                            sections = displayable
                         )
                         return@launch
                     }
@@ -193,6 +198,7 @@ class CategoryViewModel @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 _uiState.value = CategoryUiState.Error(e.message ?: "Failed to load $name")
             }
         }

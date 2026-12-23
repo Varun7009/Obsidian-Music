@@ -48,6 +48,7 @@ object YouTubeInnertubeResolver {
     private const val WEB_MAX_RANGE_BYTES = 10L * 1024L * 1024L
     internal const val STATUS_SESSION_EXPIRED = "SESSION_EXPIRED"
     private const val SINGLE_FLIGHT_WAIT_MS = 22_000L
+    internal const val HEDGE_DELAY_MS = 1_500L
 
     private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
     private val STREAM_CLIENT_PARAM_REGEX = Regex("""(?:(?:[?&]|^)c=|/c/)([^/?&#]+)""", RegexOption.IGNORE_CASE)
@@ -98,6 +99,25 @@ object YouTubeInnertubeResolver {
 
     @Volatile
     internal var clockMs: () -> Long = { System.currentTimeMillis() }
+
+    @Volatile
+    internal var anonymousHedgeOverride: Boolean? = null
+
+    @Volatile
+    internal var hedgeDelayMsOverride: Long? = null
+
+    private val hedgeExecutor: java.util.concurrent.ExecutorService =
+        java.util.concurrent.ThreadPoolExecutor(
+            0,
+            8,
+            30L,
+            TimeUnit.SECONDS,
+            java.util.concurrent.SynchronousQueue(),
+            { runnable ->
+                Thread(runnable, "ObsidianYTHedge").apply { isDaemon = true }
+            },
+            java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
+        )
 
     private data class PlayerClient(
         val key: String,
@@ -330,6 +350,7 @@ object YouTubeInnertubeResolver {
     )
 
     private val client: OkHttpClient = com.varun.obsidian.core.network.NetworkModule.sharedClient.newBuilder()
+        .connectionPool(okhttp3.ConnectionPool(4, 30, TimeUnit.SECONDS))
         .callTimeout(9, TimeUnit.SECONDS)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(7, TimeUnit.SECONDS)
@@ -773,7 +794,7 @@ object YouTubeInnertubeResolver {
             return runCatching { raced.get(SINGLE_FLIGHT_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
         }
         return try {
-            resolveInternal(
+            resolveWithAnonymousHedge(
                 cleanId = cleanId,
                 preferMusicContainer = preferMusicContainer,
                 initialCountry = initialCountry,
@@ -792,11 +813,155 @@ object YouTubeInnertubeResolver {
         }
     }
 
+    private fun resolveWithAnonymousHedge(
+        cleanId: String,
+        preferMusicContainer: Boolean,
+        initialCountry: String,
+        scopeKey: ScopeKey,
+    ): ExtractionResult? {
+        val hedgeEnabled = anonymousHedgeOverride ?: (playerExecutorOverride == null)
+        if (!hedgeEnabled) {
+            return resolveInternal(cleanId, preferMusicContainer, initialCountry, scopeKey)
+        }
+
+        val stopSignal = java.util.concurrent.atomic.AtomicBoolean(false)
+        val primaryOnAnonVisionOs = java.util.concurrent.atomic.AtomicBoolean(false)
+        val hedgeDelayMs = (hedgeDelayMsOverride ?: HEDGE_DELAY_MS).coerceAtLeast(1L)
+        val primaryFuture = try {
+            java.util.concurrent.CompletableFuture.supplyAsync(
+                { resolveInternal(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal, primaryOnAnonVisionOs) },
+                hedgeExecutor,
+            )
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            return resolveInternal(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal, primaryOnAnonVisionOs)
+        }
+
+        val primaryCompletedEarly = try {
+            return primaryFuture.get(hedgeDelayMs, TimeUnit.MILLISECONDS)
+        } catch (_: java.util.concurrent.TimeoutException) {
+            false
+        } catch (e: java.util.concurrent.ExecutionException) {
+            val cause = e.cause
+            if (cause is Error) throw cause
+            ObsidianLog.w(TAG, "InnerTube primary resolve error for $cleanId: ${ObsidianLog.describe(cause ?: e)}")
+            true
+        }
+        if (primaryCompletedEarly) return null
+
+        val shouldHedge = !isPlaybackRequestRateLimited() &&
+            !primaryOnAnonVisionOs.get() &&
+            VISIONOS_CLIENT.key !in excludedKeysForTrack(cleanId, clockMs())
+        if (!shouldHedge) {
+            return runCatching { primaryFuture.get(SINGLE_FLIGHT_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+        }
+
+        ObsidianLog.d(TAG, "$cleanId: no playable stream after ${hedgeDelayMs}ms; hedging anonymous VISIONOS")
+        val hedgeFuture = try {
+            java.util.concurrent.CompletableFuture.supplyAsync(
+                { resolveAnonymousVisionOs(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal) },
+                hedgeExecutor,
+            )
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            return runCatching { primaryFuture.get(SINGLE_FLIGHT_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+        }
+
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SINGLE_FLIGHT_WAIT_MS)
+        var primaryResult: ExtractionResult? = null
+        var primaryDone = false
+        var hedgeDone = false
+        while (!primaryDone || !hedgeDone) {
+            if (!primaryDone && primaryFuture.isDone) {
+                primaryDone = true
+                primaryResult = runCatching { primaryFuture.get() }.getOrNull()
+                if (primaryResult != null && primaryResult.candidates.isNotEmpty()) {
+                    stopSignal.set(true)
+                    return primaryResult
+                }
+            }
+            if (!hedgeDone && hedgeFuture.isDone) {
+                hedgeDone = true
+                val hedgeResult = runCatching { hedgeFuture.get() }.getOrNull()
+                if (hedgeResult != null && hedgeResult.candidates.isNotEmpty()) {
+                    stopSignal.set(true)
+                    return hedgeResult
+                }
+            }
+            if (primaryDone && hedgeDone) break
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+            if (remainingMs <= 0L) break
+            try {
+                val pending = buildList {
+                    if (!primaryDone) add(primaryFuture)
+                    if (!hedgeDone) add(hedgeFuture)
+                }.toTypedArray()
+                java.util.concurrent.CompletableFuture.anyOf(*pending)
+                    .get(remainingMs.coerceAtMost(250L), TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                // Loop re-checks completion and deadline.
+            }
+        }
+        stopSignal.set(true)
+        return primaryResult
+    }
+
+    private fun resolveAnonymousVisionOs(
+        cleanId: String,
+        preferMusicContainer: Boolean,
+        initialCountry: String,
+        scopeKey: ScopeKey,
+        stopSignal: java.util.concurrent.atomic.AtomicBoolean,
+    ): ExtractionResult? {
+        if (stopSignal.get() || isPlaybackRequestRateLimited()) return null
+        val visitor = fetchOrReuseVisitorData(initialCountry)
+        if (stopSignal.get() || isPlaybackRequestRateLimited()) return null
+        val outcome = playerExecutorOverride?.execute(
+            clientKey = VISIONOS_CLIENT.key,
+            supportsCookie = VISIONOS_CLIENT.supportsCookie,
+            requiresPoToken = VISIONOS_CLIENT.requiresPoToken,
+            videoId = cleanId,
+            visitorData = visitor,
+            country = initialCountry,
+            useCookie = false,
+        ) ?: executePlayer(
+            playerClient = VISIONOS_CLIENT,
+            videoId = cleanId,
+            visitorData = visitor,
+            country = initialCountry,
+            preferMusicContainer = preferMusicContainer,
+            authSession = null,
+            useCookie = false,
+        )
+        if (stopSignal.get()) return null
+        when (outcome) {
+            is PlayerOutcome.Success -> {
+                val result = outcome.result
+                if (result != null && result.candidates.isNotEmpty()) {
+                    val verified = verifyCandidatesWithProbe(cleanId, VISIONOS_CLIENT, result)
+                    if (stopSignal.get()) return null
+                    if (verified != null) {
+                        markClientHealthy(VISIONOS_CLIENT.key, scopeKey)
+                        return verified
+                    }
+                    excludeClientForTrack(cleanId, VISIONOS_CLIENT.key)
+                } else if (result?.blockedStatus.equals("RATE_LIMITED", ignoreCase = true)) {
+                    recordPlaybackRateLimit(null)
+                }
+            }
+            is PlayerOutcome.HttpFailure -> {
+                if (outcome.code == 429) recordPlaybackRateLimit(outcome.retryAfter)
+            }
+            else -> Unit
+        }
+        return null
+    }
+
     private fun resolveInternal(
         cleanId: String,
         preferMusicContainer: Boolean,
         initialCountry: String,
         scopeKey: ScopeKey,
+        stopSignal: java.util.concurrent.atomic.AtomicBoolean? = null,
+        anonVisionOsActive: java.util.concurrent.atomic.AtomicBoolean? = null,
     ): ExtractionResult? {
         val nowMs = clockMs()
         val health = healthForScope(scopeKey)
@@ -820,6 +985,7 @@ object YouTubeInnertubeResolver {
         var cookieSessionActive = hasCookie
 
         for (playerClient in clientsToTry) {
+            if (stopSignal?.get() == true) return null
             if (!poTokenAvailable && playerClient.requiresPoToken) continue
             // If a signed-in user loses valid session mid-loop or all cookie clients are done, stop sending stale cookies.
             val activeSession = if (cookieSessionActive && playerClient.supportsCookie) authSession else null
@@ -829,7 +995,11 @@ object YouTubeInnertubeResolver {
             var attempt = 0
 
             while (attempt < 2) {
+                if (stopSignal?.get() == true) return null
                 if (isPlaybackRequestRateLimited()) return throttled()
+                if (playerClient.key == VISIONOS_CLIENT.key && !useCookie) {
+                    anonVisionOsActive?.set(true)
+                }
                 attempt++
                 val visitor = if (needsVisitor) {
                     (activeSession?.visitorData)

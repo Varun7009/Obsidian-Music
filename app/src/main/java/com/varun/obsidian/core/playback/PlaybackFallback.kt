@@ -19,6 +19,21 @@ object PlaybackFallback {
             uriString.startsWith("content:", ignoreCase = true) ||
             uriString.startsWith("file:", ignoreCase = true)
 
+    /**
+     * Returns true when a deleted downloaded file should be forgotten and transparently
+     * restreamed from YouTube instead of failing playback. Device-library (`local://`)
+     * tracks return false because they have no remote stream behind them.
+     */
+    internal fun canRestreamMissingDownload(
+        mediaId: String?,
+        uriScheme: String?,
+        isLocalLibraryId: Boolean,
+        isValidRemoteVideoId: Boolean,
+    ): Boolean {
+        if (mediaId.isNullOrBlank() || isLocalLibraryId || !isValidRemoteVideoId) return false
+        return uriScheme.equals("file", ignoreCase = true) || uriScheme.equals("content", ignoreCase = true)
+    }
+
     fun isAlternative(uri: String, mediaId: String): Boolean {
         if (shouldSkipFallback(mediaId, uri)) return false
         if (uri.contains("$DIRECT_YOUTUBE_PARAMETER=1") || uri.contains("$FALLBACK_PARAMETER=1")) return false

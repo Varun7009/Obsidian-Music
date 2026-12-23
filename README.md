@@ -44,7 +44,7 @@
 
 ## <a id="download"></a>Download
 
-- **Latest Release (`v3.5.3`):** [Download ObsidianMusic-v3.5.3.apk](https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.3/ObsidianMusic-v3.5.3.apk) (78.5 MB)
+- **Latest Release (`v3.5.4`):** [Download ObsidianMusic-v3.5.4.apk](https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.4/ObsidianMusic-v3.5.4.apk) (79.1 MB)
 - **All Releases:** [GitHub Releases](https://github.com/Varun7009/Obsidian-Music/releases)
 
 > Sideloading requires enabling *"Install unknown apps"* for the browser or file manager you download the APK with.

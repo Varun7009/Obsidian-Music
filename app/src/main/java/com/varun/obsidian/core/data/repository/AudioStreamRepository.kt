@@ -15,6 +15,9 @@ import com.varun.obsidian.core.data.local.DownloadState
 import com.varun.obsidian.core.data.local.UserAccountManager
 import com.varun.obsidian.core.data.local.UserPreferencesManager
 import com.varun.obsidian.core.network.BasicDownloader
+import com.varun.obsidian.core.playback.AudioCache
+import com.varun.obsidian.core.playback.DirectSourceGate
+import com.varun.obsidian.core.playback.StreamChoice
 import com.varun.obsidian.core.playback.StreamContainer
 import com.varun.obsidian.core.sources.NerdStats
 import com.varun.obsidian.core.sources.QualityUpgrade
@@ -60,12 +63,12 @@ class AudioStreamRepository @Inject constructor(
     ) {
         INVALID_ID(false, false, "This item is a playlist/browse entry and cannot be played directly."),
         PRIVATE(false, false, "This track is private or unavailable on YouTube."),
-        REGIONAL(false, false, "The provider has restricted this recording in your region."),
+        REGIONAL(true, false, "The provider has restricted this recording in your region."),
         LOGIN_REQUIRED(false, false, "Sign in to the audio provider to play this track."),
-        RATE_LIMITED(false, true, "The provider has temporarily limited requests. Please wait before retrying."),
-        AGE_RESTRICTED(false, false, "This age-restricted video cannot play anonymously."),
-        MUSIC_PREMIUM(false, false, "This track requires YouTube Music Premium."),
-        BOT_VERIFICATION(false, true, "YouTube temporarily paused playback. Try again shortly."),
+        RATE_LIMITED(true, true, "The provider has temporarily limited requests. Please wait before retrying."),
+        AGE_RESTRICTED(true, false, "This age-restricted video cannot play anonymously."),
+        MUSIC_PREMIUM(true, false, "This track requires YouTube Music Premium."),
+        BOT_VERIFICATION(true, true, "YouTube temporarily paused playback. Try again shortly."),
         SESSION_EXPIRED(false, false, "Your YouTube session expired. Sign in to YouTube again."),
         EXTRACT_COOLDOWN(true, true, "Stream temporarily unavailable from source. Try again shortly."),
         LOCAL_UNAVAILABLE(false, false, "Local audio file is unreadable or permission expired."),
@@ -228,6 +231,7 @@ class AudioStreamRepository @Inject constructor(
             if (isValidYouTubeVideoId(t)) return false
             return t.startsWith("MPRE") ||
                 t.startsWith("OLAK") ||
+                t.startsWith("MPSP") ||
                 t.startsWith("VL") ||
                 t.startsWith("PL") ||
                 t.startsWith("RDAMPL") ||
@@ -382,7 +386,10 @@ class AudioStreamRepository @Inject constructor(
         SourceResolver.init(userPreferencesManager)
         SourceRegistry.init(userPreferencesManager)
         YouTubeInnertubeResolver.networkScopeProvider = {
-            currentActiveNetworkHandle()?.toString() ?: "default"
+            com.varun.obsidian.core.network.AndroidNetworkKey.current()
+                .takeIf { it != com.varun.obsidian.core.network.AndroidNetworkKey.UNKNOWN }
+                ?: currentActiveNetworkHandle()?.toString()
+                ?: "default"
         }
         if (userAccountManager != null) {
             YouTubeInnertubeResolver.sessionProvider = {
@@ -485,6 +492,20 @@ class AudioStreamRepository @Inject constructor(
         internal fun isClientDemoted(clientTag: String?, demotedClientTags: Set<String>): Boolean =
             clientTag != null && demotedClientTags.contains(clientTag)
 
+        internal fun previewOrder(
+            candidates: List<ResolvedYouTubeStream>, cap: Int?,
+        ): List<ResolvedYouTubeStream> {
+            if (cap == null) return candidates
+            // Prefer a full-band audio rendition. Leave unknown formats and manifests
+            // available for the existing expiry, failed URL and codec checks.
+            val audio = candidates.filter { !it.isHls && (it.format.kbps ?: 0) > 0 }
+            val preferred = if (cap <= 96) {
+                audio.filter { it.format.kbps!! in 48..cap }.minByOrNull { it.format.kbps!! }
+            } else audio.filter { it.format.kbps!! <= cap }.maxByOrNull { it.format.kbps!! }
+            val first = preferred ?: audio.minByOrNull { it.format.kbps!! } ?: return candidates
+            return listOf(first) + candidates.filterNot { it === first }
+        }
+
         fun selectCandidate(
             candidates: List<ResolvedYouTubeStream>,
             failedUrls: Set<String>,
@@ -570,9 +591,6 @@ class AudioStreamRepository @Inject constructor(
         if (isStandby && botBreaker.isBackgroundPaused()) {
             return StreamFailureReason.BOT_VERIFICATION
         }
-        if (botBreaker.state() == GlobalBotBreaker.State.HALF_OPEN) {
-            return botBreaker.activeOpenReason() ?: StreamFailureReason.BOT_VERIFICATION
-        }
         return null
     }
 
@@ -594,7 +612,6 @@ class AudioStreamRepository @Inject constructor(
         if (isValidYouTubeVideoId(videoId) && YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) {
             return StreamFailureReason.RATE_LIMITED
         }
-        botBreaker.activeOpenReason()?.let { return it }
         if (entry == null) return null
         val (reason, recordedAtMs) = entry
         val ttl = failureBlockTtlMs(reason)
@@ -660,6 +677,7 @@ class AudioStreamRepository @Inject constructor(
         downloadQuality: DownloadQuality? = null,
         preferLocalDownload: Boolean = false,
         isUserInitiated: Boolean = true,
+        previewMaxKbps: Int? = null,
     ): SourceStream? = withContext(Dispatchers.IO) {
         target?.let { targetCache[videoId] = it }
         clearTemporaryCooldownsIfNetworkChanged()
@@ -668,9 +686,9 @@ class AudioStreamRepository @Inject constructor(
         val localId = isLocalMediaId(videoId)
         val networkConnected = !localId && isNetworkConnected()
 
-        // 1. Local downloaded file — ONLY used when explicitly played from Downloads/offline folders or when offline.
-        // Online Search/Home/Playlist plays always stream remotely and run quality upgrades normally.
-        if (preferLocalDownload || (!networkConnected && !localId)) {
+        // 1. Local downloaded file — always prefer a verified completed download during playback
+        // (unless we are actively fetching a fresh copy for DownloadManager or forceLossless upgrade).
+        if (downloadQuality == null && !forceLossless && !localId) {
             try {
                 val download = downloadRepository.getDownloadSync(videoId)
                 if (download != null && download.status == DownloadState.COMPLETED.name && !download.localFilePath.isNullOrBlank()) {
@@ -703,15 +721,21 @@ class AudioStreamRepository @Inject constructor(
 
         if (!isValidYouTubeVideoId(videoId)) return@withContext null
 
-        val wantsLossless = if (downloadQuality != null) {
+        // A preview can request a smaller rendition without changing playback settings
+        // or reordering the full-track cache shared by other screens.
+        val previewCap = previewMaxKbps?.let {
+            if (userPreferencesManager.effectiveAudioQuality == com.varun.obsidian.core.settings.AudioQuality.LOW)
+                minOf(it, 96) else it
+        }
+        val wantsLossless = if (previewCap != null) false else if (downloadQuality != null) {
             downloadQuality.keepsLossless
         } else {
             forceLossless ||
                 userPreferencesManager.effectiveAudioQuality.isLossless ||
                 MusicQuality.isLossless(userPreferencesManager.musicQuality)
         }
-        val wantsLosslessOrManual = wantsLossless || (downloadQuality == null && QualityUpgrade.isHandAsked(videoId))
-        val wantsAtmos = downloadQuality == null && userPreferencesManager.dolbyAtmos
+        val wantsLosslessOrManual = wantsLossless || (previewCap == null && downloadQuality == null && QualityUpgrade.isHandAsked(videoId))
+        val wantsAtmos = previewCap == null && downloadQuality == null && userPreferencesManager.dolbyAtmos
 
         // 2. Shelved/Upgraded stream check (only when Lossless, Dolby Atmos, or manual user upgrade is desired)
         if ((wantsLosslessOrManual || wantsAtmos) && target?.isDirectYouTube != true && downloadQuality != DownloadQuality.STANDARD) {
@@ -751,27 +775,97 @@ class AudioStreamRepository @Inject constructor(
             }
         }
 
-        val canUpgrade = shouldTriggerPlaybackUpgrade(
+        val canUpgrade = previewCap == null && shouldTriggerPlaybackUpgrade(
             downloadQuality = downloadQuality,
             wantsLossless = wantsLossless,
             isDirectYouTube = target?.isDirectYouTube,
             canSubstitute = SourceResolver.canSubstituteForYouTube(),
             wantsAtmos = wantsAtmos,
-        )
+        ) && !StreamChoice.substitutesRefused(videoId)
 
         val syncRequest = syncSubstituteRequest(
             downloadQuality = downloadQuality,
             forceLossless = forceLossless,
             dolbyAtmos = userPreferencesManager.dolbyAtmos,
         )
-        val substituteRequest = syncRequest ?: SourceResolver.requestForNow()
+        val substituteRequest = previewCap?.let { com.varun.obsidian.core.sources.StreamRequest.Capped(it) }
+            ?: syncRequest ?: SourceResolver.requestForNow()
         val resolveTimeoutMs = syncResolveTimeoutMs(downloadQuality, forceLossless)
 
         val isForDownload = downloadQuality != null
-        // 3. Multi-Source Resolution (User-added Addon / JioSaavn)
-        // For live playback (downloadQuality == null), start on standard immediately without waiting!
-        // Background upgrade search (settledForLess) will handle upgrading smoothly.
-        // Synchronous substitution runs for HIGH ("source quality first") and LOSSLESS downloads, or forceLossless.
+        val heldByYouTubeCache = downloadQuality == null && AudioCache.heldByYouTube(videoId)
+
+        // 2b. Continuation pin: keep reading from the same source that owns this track's active entry.
+        if (downloadQuality == null && previewCap == null && target?.isDirectYouTube != true && !forceLossless) {
+            StreamChoice.of(videoId)?.takeUnless {
+                it.url in failedStreamUrls[videoId].orEmpty() ||
+                    SelectionHelper.isStreamUrlStale(it.url, System.currentTimeMillis()) ||
+                    (StreamChoice.isSubstitute(videoId) && (StreamChoice.substitutesRefused(videoId) || heldByYouTubeCache))
+            }?.let { pinned ->
+                val isSub = StreamChoice.isSubstitute(videoId)
+                val sourceName = pinned.sourceConfigId?.let { SourceRegistry.config(it)?.displayName }
+                    ?: if (isSub) "Source" else "YouTube Music"
+                if (pinned.format != StreamFormat()) {
+                    NerdStats.onSourceStream(videoId, pinned.format, sourceName)
+                }
+                NerdStats.recordSource(videoId, sourceName)
+                StreamContainer.recordAlternative(videoId, isSub)
+                return@withContext pinned
+            }
+        }
+
+        // 3. Direct Source Gate (shared deduplicated lookup for live Lossless/Atmos playback)
+        //    so healthy higher-quality sources start directly at 0:00 with no mid-song swap seam.
+        var pendingDirectLookup: Deferred<SourceStream?>? = null
+        if (downloadQuality == null &&
+            isUserInitiated &&
+            canUpgrade &&
+            syncRequest == null &&
+            !heldByYouTubeCache
+        ) {
+            val resolvedTarget = target?.copy(durationSec = target.durationSec ?: targetCache[videoId]?.durationSec)
+                ?: targetCache[videoId] ?: resolveTarget(videoId)
+            if (resolvedTarget != null && resolvedTarget.title.isNotBlank() && !resolvedTarget.isVideo) {
+                val directWinner = DirectSourceGate.lookup(
+                    videoId = videoId,
+                    target = resolvedTarget,
+                    resolver = { t ->
+                        SourceResolver.substituteForYouTube(
+                            t,
+                            request = substituteRequest,
+                            forDownload = false,
+                            rejectManifests = false,
+                        )
+                    },
+                )
+                if (directWinner != null && directWinner.url !in failedStreamUrls[videoId].orEmpty()) {
+                    val sourceName = directWinner.sourceConfigId?.let { SourceRegistry.config(it)?.displayName } ?: "Source"
+                    NerdStats.onSourceStream(videoId, directWinner.format, sourceName)
+                    NerdStats.recordSource(videoId, sourceName)
+                    StreamContainer.recordAlternative(videoId, true)
+                    StreamChoice.remember(videoId, directWinner, substituted = true)
+                    if (directWinner.format.isLossless == true) {
+                        audioQualityStore.publish(
+                            videoId,
+                            AudioQuality.flac(
+                                directWinner.format.bitDepth ?: 16,
+                                directWinner.format.sampleRateHz ?: 44100,
+                                directWinner.format.channels ?: 2,
+                                sourceName,
+                            ),
+                        )
+                    } else {
+                        audioQualityStore.clear(videoId)
+                        QualityUpgrade.settledForLess(videoId, resolvedTarget, directWinner.format, directWinner.sourceConfigId)
+                    }
+                    return@withContext directWinner
+                } else {
+                    pendingDirectLookup = DirectSourceGate.stillLooking(videoId)
+                }
+            }
+        }
+
+        // 3b. Synchronous substitution for HIGH/LOSSLESS downloads or explicit forceLossless requests.
         if (target?.isDirectYouTube != true && syncRequest != null && SourceResolver.canSubstituteForYouTube(forDownload = isForDownload)) {
             val resolvedTarget = target?.copy(durationSec = target.durationSec ?: targetCache[videoId]?.durationSec)
                 ?: targetCache[videoId] ?: resolveTarget(videoId)
@@ -836,7 +930,7 @@ class AudioStreamRepository @Inject constructor(
                 val demotedClientForTrack = demotedClients[videoId] ?: emptySet()
                 val candidate = if (!netChanged && matchesQuality) {
                     SelectionHelper.selectCandidate(
-                        candidates = cached.candidates,
+                        candidates = SelectionHelper.previewOrder(cached.candidates, previewCap),
                         failedUrls = failedForTrack,
                         demotedFormatKeys = demotedForTrack,
                         demotedClientTags = demotedClientForTrack,
@@ -858,19 +952,21 @@ class AudioStreamRepository @Inject constructor(
                     NerdStats.recordSource(videoId, "YouTube Music")
                     NerdStats.onSourceStream(videoId, cachedFormat, "YouTube Music")
                     StreamContainer.recordAlternative(videoId, false)
+                    val ytStream = SourceStream(
+                        url = cachedUrl,
+                        format = cachedFormat,
+                        headers = candidate.headers
+                    )
+                    StreamChoice.remember(videoId, ytStream, substituted = false)
                     audioQualityStore.clear(videoId)
                     if (canUpgrade) {
                         val resolvedTarget = target?.copy(durationSec = target.durationSec ?: targetCache[videoId]?.durationSec)
                             ?: targetCache[videoId] ?: resolveTarget(videoId)
                         if (resolvedTarget != null) {
-                            QualityUpgrade.settledForLess(videoId, resolvedTarget, cachedFormat, "youtube")
+                            QualityUpgrade.settledForLess(videoId, resolvedTarget, pendingDirectLookup, cachedFormat, "youtube")
                         }
                     }
-                    return@withContext SourceStream(
-                        url = cachedUrl,
-                        format = cachedFormat,
-                        headers = candidate.headers
-                    )
+                    return@withContext ytStream
                 } else {
                     streamUrlCache.remove(videoId, cached)
                 }
@@ -881,18 +977,15 @@ class AudioStreamRepository @Inject constructor(
         val resolved = if (blockedReason != null) {
             null
         } else {
-            val permission = if (!inFlight.containsKey(videoId)) {
-                botBreaker.acquirePermission(videoId, isUserInitiated)
+            // Only gate background prewarms/standby during breaker windows.
+            // User-initiated track taps always get a real attempt instead of failing with a lockout timer.
+            val permission = if (!isUserInitiated && !inFlight.containsKey(videoId)) {
+                botBreaker.acquirePermission(videoId, isUserInitiated = false)
             } else {
                 GlobalBotBreaker.Permission.Allowed(isHalfOpenProbe = false)
             }
             when (permission) {
-                is GlobalBotBreaker.Permission.Blocked -> {
-                    if (permission.remainingMs > 0L) {
-                        recordTrackBlocked(videoId, permission.reason, fromHalfOpenProbe = false)
-                    }
-                    null
-                }
+                is GlobalBotBreaker.Permission.Blocked -> null
                 is GlobalBotBreaker.Permission.Allowed -> {
                     var completedProbe = false
                     try {
@@ -900,6 +993,8 @@ class AudioStreamRepository @Inject constructor(
                             videoId = videoId,
                             downloadQuality = downloadQuality,
                             fromHalfOpenProbe = permission.isHalfOpenProbe,
+                            previewCap = previewCap,
+                            isUserInitiated = isUserInitiated,
                         ).also { res ->
                             if (res != null) {
                                 botBreaker.recordSuccess()
@@ -944,6 +1039,9 @@ class AudioStreamRepository @Inject constructor(
                     val sourceName = substituted.sourceConfigId?.let { SourceRegistry.config(it)?.displayName } ?: "Source"
                     NerdStats.onSourceStream(videoId, substituted.format, sourceName)
                     StreamContainer.recordAlternative(videoId, true)
+                    if (downloadQuality == null && previewCap == null) {
+                        StreamChoice.remember(videoId, substituted, substituted = true)
+                    }
                     if (substituted.format.isLossless == true) {
                         audioQualityStore.publish(
                             videoId,
@@ -964,21 +1062,25 @@ class AudioStreamRepository @Inject constructor(
         NerdStats.recordSource(videoId, "YouTube Music")
         NerdStats.onSourceStream(videoId, resolved.format, "YouTube Music")
         StreamContainer.recordAlternative(videoId, false)
+        val ytStream = SourceStream(
+            url = resolved.url,
+            format = resolved.format,
+            headers = resolved.headers
+        )
+        if (downloadQuality == null && previewCap == null) {
+            StreamChoice.remember(videoId, ytStream, substituted = false)
+        }
         audioQualityStore.clear(videoId)
 
         if (canUpgrade) {
             val resolvedTarget = target?.copy(durationSec = target.durationSec ?: targetCache[videoId]?.durationSec)
                 ?: targetCache[videoId] ?: resolveTarget(videoId)
             if (resolvedTarget != null) {
-                QualityUpgrade.settledForLess(videoId, resolvedTarget, resolved.format, "youtube")
+                QualityUpgrade.settledForLess(videoId, resolvedTarget, pendingDirectLookup, resolved.format, "youtube")
             }
         }
 
-        SourceStream(
-            url = resolved.url,
-            format = resolved.format,
-            headers = resolved.headers
-        )
+        ytStream
     }
 
     private fun resolveTarget(videoId: String): TrackMatcher.Target? {
@@ -1034,16 +1136,18 @@ class AudioStreamRepository @Inject constructor(
         videoId: String,
         downloadQuality: DownloadQuality? = null,
         fromHalfOpenProbe: Boolean = false,
+        previewCap: Int? = null,
+        isUserInitiated: Boolean = true,
     ): ResolvedYouTubeStream? {
         if (!isValidYouTubeVideoId(videoId)) return null
         val candidates = if (downloadQuality != null) {
-            resolveOnceWithRetry(videoId, downloadQuality, fromHalfOpenProbe)
+            resolveOnceWithRetry(videoId, downloadQuality, fromHalfOpenProbe, isUserInitiated)
         } else {
             val created = cleanupScope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 val route = currentActiveNetworkHandle()
                 val quality = userPreferencesManager.effectiveAudioQuality
                 val result = withTimeoutOrNull(PREWARM_TIMEOUT_MS) {
-                    resolveOnceWithRetry(videoId, null, fromHalfOpenProbe)
+                    resolveOnceWithRetry(videoId, null, fromHalfOpenProbe, isUserInitiated)
                 }.orEmpty()
                 if (SelectionHelper.hasNetworkChanged(route, currentActiveNetworkHandle())) return@async emptyList()
                 if (result.isNotEmpty()) {
@@ -1063,7 +1167,7 @@ class AudioStreamRepository @Inject constructor(
         }
         // Never fall back to the same rejected URL after all candidates failed.
         return SelectionHelper.selectCandidate(
-            candidates,
+            SelectionHelper.previewOrder(candidates, previewCap),
             failedStreamUrls[videoId].orEmpty(),
             demotedFormats[videoId].orEmpty(),
             demotedClients[videoId].orEmpty(),
@@ -1074,6 +1178,7 @@ class AudioStreamRepository @Inject constructor(
         videoId: String,
         downloadQuality: DownloadQuality? = null,
         fromHalfOpenProbe: Boolean = false,
+        isUserInitiated: Boolean = true,
     ): List<ResolvedYouTubeStream> {
         var lastError: Exception? = null
         BasicDownloader.ensureInitialized(context.cacheDir.resolve("newpipe_cache"))
@@ -1114,7 +1219,8 @@ class AudioStreamRepository @Inject constructor(
                         reason = playabilityReason,
                         message = innertube.blockedReason ?: userMessageFor(playabilityReason),
                     )
-                    allowNewPipeOnBotCheck = botBreaker.tryConsumeNewPipeBotFallback()
+                    // Always allow fallback extraction for user-initiated taps; keep background prewarms polite.
+                    allowNewPipeOnBotCheck = isUserInitiated || botBreaker.tryConsumeNewPipeBotFallback()
                     if (!allowNewPipeOnBotCheck) {
                         recordTrackBlocked(videoId, playabilityReason, fromHalfOpenProbe)
                         return emptyList()
@@ -1681,6 +1787,7 @@ class AudioStreamRepository @Inject constructor(
 
     fun invalidateStreamOnly(videoId: String) {
         streamUrlCache.remove(videoId)
+        StreamChoice.forget(videoId)
         StreamContainer.clear(videoId)
     }
 
@@ -1688,6 +1795,8 @@ class AudioStreamRepository @Inject constructor(
         streamUrlCache.remove(videoId)
         targetCache.remove(videoId)
         lastUpgradeServeLogs.remove(videoId)
+        StreamChoice.forget(videoId)
+        DirectSourceGate.forget(videoId)
         QualityUpgrade.clear(videoId)
         StreamContainer.clear(videoId)
     }
@@ -1701,6 +1810,8 @@ class AudioStreamRepository @Inject constructor(
         botBreaker.reset()
         targetCache.clear()
         lastUpgradeServeLogs.clear()
+        StreamChoice.clear()
+        DirectSourceGate.clear()
         QualityUpgrade.clear()
         StreamContainer.clearAll()
     }

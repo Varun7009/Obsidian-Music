@@ -604,21 +604,38 @@ object QualityUpgrade {
 
     fun upgradedUri(uri: String): String {
         val cleanUri = com.varun.obsidian.core.playback.PlaybackFallback.withoutDirectFlags(uri)
-        val markerStart = "&$MARKER="
-        val previous = cleanUri.substringAfter(markerStart, missingDelimiterValue = "")
-            .substringBefore('&')
-            .ifBlank { null }
-            ?.takeUnless { it == ORIGINAL }
+        val fragmentAt = cleanUri.indexOf('#')
+        val withoutFragment = if (fragmentAt >= 0) cleanUri.substring(0, fragmentAt) else cleanUri
+        val fragment = if (fragmentAt >= 0) cleanUri.substring(fragmentAt) else ""
+        val queryAt = withoutFragment.indexOf('?')
+        val base = if (queryAt >= 0) withoutFragment.substring(0, queryAt) else withoutFragment
+        var previous: String? = null
+        val kept = if (queryAt >= 0) {
+            withoutFragment.substring(queryAt + 1)
+                .split('&')
+                .filter { part ->
+                    if (part.isBlank()) return@filter false
+                    val key = part.substringBefore('=')
+                    when (key) {
+                        MARKER -> {
+                            val value = part.substringAfter('=', missingDelimiterValue = "")
+                            if (value.isNotBlank() && value != ORIGINAL) previous = value
+                            false
+                        }
+                        DIRECT_YOUTUBE_PARAMETER -> false
+                        else -> true
+                    }
+                }
+        } else {
+            emptyList()
+        }
         val previousGeneration = previous
             ?.removePrefix("$UPGRADED-")
             ?.toIntOrNull()
             ?: 1
         val tag = if (previous == null) UPGRADED else "$UPGRADED-${previousGeneration + 1}"
-        val base = cleanUri.substringBefore(markerStart)
-            .replace("&$DIRECT_YOUTUBE_PARAMETER=1", "")
-            .replace("?$DIRECT_YOUTUBE_PARAMETER=1", "")
-        val sep = if (base.contains('?')) "&" else "?"
-        return "$base$sep$MARKER=$tag"
+        val params = kept + "$MARKER=$tag"
+        return "$base?${params.joinToString("&")}$fragment"
     }
 
     fun cacheTag(uri: Uri): String? = uri.getQueryParameter(MARKER)

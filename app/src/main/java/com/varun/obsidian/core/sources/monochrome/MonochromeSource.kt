@@ -46,7 +46,7 @@ class MonochromeSource(
         const val API_V2_LISTEN_BASE = "https://apiv2.monochrome.st/listen"
         const val SESSION_ENDPOINT = "https://apiv2.monochrome.st/session"
         const val CHALLENGE_URL = "https://monochrome.st/challenge"
-        private const val USER_AGENT = "ObsidianMusic/3.5.3 (Android)"
+        private const val USER_AGENT = "ObsidianMusic/3.5.4 (Android)"
         private val NUMERIC_SNOWFLAKE_REGEX = Regex("""^\d{17,20}$""")
 
         private val _sessionRequiredAlert = MutableStateFlow(false)
@@ -66,6 +66,37 @@ class MonochromeSource(
                 val host = java.net.URI(url).host?.lowercase(Locale.ROOT).orEmpty()
                 host == "monochrome.st" || host.endsWith(".monochrome.st")
             }.getOrDefault(false)
+        }
+
+        internal fun extractSessionTokenFromUrl(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            val query = url.substringAfter('?', missingDelimiterValue = "")
+            if (query.isEmpty()) return null
+            for (part in query.split('&')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                if (part.substring(0, eq) == "s") {
+                    return runCatching {
+                        java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                }
+            }
+            return null
+        }
+
+        internal fun invalidateSessionIfCurrent(
+            prefs: UserPreferencesManager?,
+            failedToken: String?,
+            reason: String,
+        ): Boolean {
+            val current = prefs?.monochromeSessionToken.orEmpty()
+            // Ignore stale 401s from an older request after the session has already renewed.
+            val matches = failedToken.isNullOrBlank() || current.isBlank() || current == failedToken
+            if (!matches) return false
+            prefs?.clearMonochromeSession()
+            _sessionRequiredAlert.value = true
+            MonochromeSessionManager.notifySessionNeeded(reason)
+            return true
         }
 
         private val httpClient: OkHttpClient by lazy {
@@ -354,7 +385,16 @@ class MonochromeSource(
     override suspend fun health(): SourceHealth = withContext(Dispatchers.IO) {
         val prefs = prefsManager
         if (prefs != null && !prefs.hasValidMonochromeSession()) {
-            return@withContext SourceHealth.Rejected("Session verification required in Profile Settings")
+            MonochromeSessionManager.notifySessionNeeded("health_check")
+            val msg = when (MonochromeSessionManager.status.value) {
+                MonochromeSessionManager.VerificationStatus.VERIFYING ->
+                    "Verifying Native Lossless session in background…"
+                MonochromeSessionManager.VerificationStatus.INTERACTIVE_REQUIRED ->
+                    "Verification action required in Profile Settings"
+                else ->
+                    "Session verification required — renewing automatically"
+            }
+            return@withContext SourceHealth.Rejected(msg)
         }
         runCatching {
             val req = Request.Builder()
@@ -399,9 +439,15 @@ class MonochromeSource(
     override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? = withContext(Dispatchers.IO) {
         if (!config.enabled || trackId.isBlank()) return@withContext null
         val prefs = prefsManager
-        if (prefs != null && !prefs.hasValidMonochromeSession()) {
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (prefs != null && !prefs.hasValidMonochromeSession(nowSec)) {
             _sessionRequiredAlert.value = true
+            MonochromeSessionManager.notifySessionNeeded("stream_unverified")
             return@withContext null
+        }
+        val expiresAtSec = prefs?.monochromeSessionExpiresAtSec ?: 0L
+        if (expiresAtSec > 0L && expiresAtSec - MonochromeSessionManager.REFRESH_BEFORE_EXPIRY_SEC <= nowSec) {
+            MonochromeSessionManager.notifySessionNeeded("stream_near_expiry")
         }
         val sessionToken = prefs?.monochromeSessionToken.orEmpty()
         val focusQuality = prefs?.monochromeFocusQuality ?: MonochromeFocusQuality.HI_RES_LOSSLESS
@@ -421,7 +467,7 @@ class MonochromeSource(
             for (probeUrl in candidates) {
                 if (skipListenRetries && probeUrl.startsWith(API_V2_LISTEN_BASE)) continue
                 if (SourceResolver.isStreamUrlOrHostCooledDown(probeUrl)) continue
-                when (val outcome = probeCandidateUrl(trackId, probeUrl, tier, focusQuality, prefs)) {
+                when (val outcome = probeCandidateUrl(trackId, probeUrl, sessionToken, tier, focusQuality, prefs)) {
                     is ProbeResult.Found -> return@withContext outcome.stream
                     ProbeResult.SessionRequired -> return@withContext null
                     ProbeResult.NotFoundOnListen -> {
@@ -438,6 +484,7 @@ class MonochromeSource(
     private fun probeCandidateUrl(
         trackId: String,
         probeUrl: String,
+        sessionToken: String,
         tier: MonochromeFocusQuality,
         focusQuality: MonochromeFocusQuality,
         prefs: UserPreferencesManager?,
@@ -456,9 +503,10 @@ class MonochromeSource(
                 if (resp.code == 401 || resp.code == 403) {
                     val errBody = resp.body?.string().orEmpty()
                     if (errBody.contains("SESSION_REQUIRED", ignoreCase = true) || resp.code == 401) {
-                        prefs?.clearMonochromeSession()
-                        _sessionRequiredAlert.value = true
-                        ObsidianLog.w(TAG, "Monochrome playback session required/expired (HTTP ${resp.code})")
+                        val invalidated = invalidateSessionIfCurrent(prefs, sessionToken, "probe_http_${resp.code}")
+                        if (invalidated) {
+                            ObsidianLog.w(TAG, "Monochrome playback session required/expired (HTTP ${resp.code}); renewing in background")
+                        }
                         return@use ProbeResult.SessionRequired
                     }
                     return@use ProbeResult.RetryNextCandidate

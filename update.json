@@ -1,27 +1,35 @@
 {
-  "versionCode": 17,
-  "versionName": "3.5.3",
-  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.3/ObsidianMusic-v3.5.3.apk",
-  "sha256": "0a5facab05fe0e9ef6d6aafceac6ac6a8c252a4fa57ec952357904a012f39b2f",
-  "size": "78.5 MB",
-  "releaseDate": "18 December 2026",
+  "versionCode": 18,
+  "versionName": "3.5.4",
+  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.4/ObsidianMusic-v3.5.4.apk",
+  "sha256": "3eb72de85ca6626ff8292c1b1d13ad3fa57719dc21fb89f40664bd680bde3b39",
+  "size": "79.1 MB",
+  "releaseDate": "23 December 2026",
   "bannerUrl": "https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/Banner/Update.png",
   "changelog": [
     {
-      "title": "Hotfix Release Overview",
-      "description": "Addresses playback reliability issues, adds local diagnostic log downloads for easier troubleshooting, and improves overall app stability and smoothness."
+      "title": "Android Auto Support",
+      "description": "Browse your library, search, resume playback, like tracks, and cycle repeat mode directly from your car display."
     },
     {
-      "title": "Playback & Music Player Fixes",
-      "description": "Fixed playback issues affecting track stability and audio continuity in the music player, and improved playback handling to reduce unexpected interruptions and glitches."
+      "title": "Instagram Stories & Reels Sharing",
+      "description": "Share song clips directly to Instagram Stories and Reels from the Discover page, with optional 8D and reverb audio effects."
     },
     {
-      "title": "Local Diagnostic Logs Download",
-      "description": "Added the ability to download diagnostic logs directly to local device storage so you can easily inspect or attach them when reporting bugs."
+      "title": "8D Audio & Reverb Effects",
+      "description": "Added smooth 360° 8D audio rotation with speed control, customizable stereo Freeverb presets and sliders, mini Reset buttons, and full Android Auto support."
     },
     {
-      "title": "Stability & Smoothness",
-      "description": "Improved overall app stability to prevent unexpected crashes, and tuned UI responsiveness and transitions for a smoother playback and browsing experience."
+      "title": "Light Mode & Mini-Player",
+      "description": "Introduced a fresh Light Mode across the app along with a refined, smoothly animated mini-player style."
+    },
+    {
+      "title": "Playback & Download Fixes",
+      "description": "Improved offline-first download playback, stream fallback handling, online vs. local playlist separation, Audio Pipeline accuracy, and overall stability."
+    },
+    {
+      "title": "Improved In-App Updater",
+      "description": "Hardened self-updates with trusted release URL, SHA-256 checksum, and signing certificate verification."
     }
   ],
   "additionalNotes": "If you run into any playback or app issues, please download your local logs and share them in our Telegram group (t.me/obsidianmusichelp) or open an issue on GitHub (github.com/Varun7009/Obsidian-Music/issues)."

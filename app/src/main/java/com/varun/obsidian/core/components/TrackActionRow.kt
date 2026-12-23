@@ -1,5 +1,6 @@
 package com.varun.obsidian.core.components
 
+import com.varun.obsidian.theme.ObsidianChrome
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,7 +43,8 @@ fun TrackActionRow(
     showLikeButton: Boolean = true,
     extraMenuItems: (@Composable ColumnScope.(() -> Unit) -> Unit)? = null,
     trackActionViewModel: TrackActionViewModel = hiltViewModel(),
-    playerActionViewModel: PlayerActionViewModel = hiltViewModel()
+    playerActionViewModel: PlayerActionViewModel = hiltViewModel(),
+    overflowTint: Color = Color(0xFF94A3B8)
 ) {
     // Queue state
     // We need to collect the playback state to know if it's queued
@@ -99,7 +101,7 @@ fun TrackActionRow(
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Options",
-                    tint = Color(0xFF94A3B8),
+                    tint = overflowTint,
                     modifier = Modifier.size(iconSize + 2.dp)
                 )
             }
@@ -108,15 +110,15 @@ fun TrackActionRow(
                 expanded = showMenu,
                 onDismissRequest = { showMenu = false },
                 modifier = Modifier
-                    .background(Color(0xFF1E212E), RoundedCornerShape(16.dp))
-                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)), RoundedCornerShape(16.dp))
+                    .background(ObsidianChrome.neutral(Color(0xFF1E212E), LightModalStyle.surface), RoundedCornerShape(16.dp))
+                    .border(BorderStroke(1.dp, ObsidianChrome.neutral(Color.White.copy(alpha = 0.08f), LightModalStyle.border)), RoundedCornerShape(16.dp))
             ) {
                 // Queue Option
                 DropdownMenuItem(
                     text = {
                         Text(
                             text = if (isQueued) "Remove from Queue" else "Add to Queue",
-                            color = Color.White,
+                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                         )
                     },
@@ -143,7 +145,7 @@ fun TrackActionRow(
                     text = {
                         Text(
                             text = if (isDownloadTriggered) "Downloaded" else "Download",
-                            color = Color.White,
+                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                         )
                     },
@@ -165,7 +167,7 @@ fun TrackActionRow(
                     text = {
                         Text(
                             text = "Add to Playlist",
-                            color = Color.White,
+                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                         )
                     },
@@ -173,7 +175,7 @@ fun TrackActionRow(
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = null,
-                            tint = Color.White
+                            tint = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                         )
                     },
                     onClick = {
@@ -247,13 +249,13 @@ fun TrackActionRow(
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF2A2D35)),
+                                .background(ObsidianChrome.neutral(Color(0xFF2A2D35), LightModalStyle.disabled)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.FileDownload,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -261,7 +263,7 @@ fun TrackActionRow(
                         Text(
                             text = folder.name,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White
+                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                         )
                     }
                 }
@@ -281,13 +283,13 @@ fun TrackActionRow(
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF2A2D35)),
+                                .background(ObsidianChrome.neutral(Color(0xFF2A2D35), LightModalStyle.disabled)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -295,7 +297,7 @@ fun TrackActionRow(
                         Text(
                             text = "New Folder",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White
+                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                         )
                     }
                 }
@@ -340,10 +342,10 @@ fun TrackActionRow(
         OutlinedTextField(
             value = newFolderName,
             onValueChange = { newFolderName = it },
-            placeholder = { Text("Enter folder name", color = Color.Gray) },
+            placeholder = { Text("Enter folder name", color = ObsidianChrome.neutral(Color.Gray, LightModalStyle.quiet)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            colors = OutlinedTextFieldDefaults.colors(
+            colors = if (ObsidianChrome.lightMode) lightModalTextFieldColors() else OutlinedTextFieldDefaults.colors(
                 focusedTextColor = Color.White,
                 unfocusedTextColor = Color.White,
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -387,13 +389,13 @@ fun TrackActionRow(
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF2A2D35)),
+                                .background(ObsidianChrome.neutral(Color(0xFF2A2D35), LightModalStyle.disabled)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.QueueMusic,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -401,7 +403,7 @@ fun TrackActionRow(
                         Text(
                             text = playlist.name,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White
+                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                         )
                     }
                 }
@@ -421,13 +423,13 @@ fun TrackActionRow(
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF2A2D35)),
+                                .background(ObsidianChrome.neutral(Color(0xFF2A2D35), LightModalStyle.disabled)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -435,7 +437,7 @@ fun TrackActionRow(
                         Text(
                             text = "New Playlist",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White
+                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                         )
                     }
                 }
@@ -474,10 +476,10 @@ fun TrackActionRow(
         OutlinedTextField(
             value = newPlaylistName,
             onValueChange = { newPlaylistName = it },
-            placeholder = { Text("Enter playlist name", color = Color.Gray) },
+            placeholder = { Text("Enter playlist name", color = ObsidianChrome.neutral(Color.Gray, LightModalStyle.quiet)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            colors = OutlinedTextFieldDefaults.colors(
+            colors = if (ObsidianChrome.lightMode) lightModalTextFieldColors() else OutlinedTextFieldDefaults.colors(
                 focusedTextColor = Color.White,
                 unfocusedTextColor = Color.White,
                 focusedBorderColor = MaterialTheme.colorScheme.primary,

@@ -1,5 +1,11 @@
 package com.varun.obsidian.features.playlist
 
+import com.varun.obsidian.features.album.ReleaseLoadingSkeleton
+import com.varun.obsidian.features.album.ReleaseGeometry
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.theme.ObsidianLayout
+import com.varun.obsidian.theme.ObsidianChrome
+import com.varun.obsidian.theme.ReportLightDetailTint
 import com.varun.obsidian.core.ui.backdropSource
 import com.varun.obsidian.core.components.detailBackGlass
 import com.varun.obsidian.core.components.detailBackGlassSource
@@ -60,7 +66,7 @@ import com.varun.obsidian.core.components.pressableScale
 import com.varun.obsidian.core.components.tapHapticClickable
 import androidx.compose.ui.zIndex
 import com.varun.obsidian.core.components.rememberElasticListOverscroll
-import com.varun.obsidian.features.album.AlbumArtworkPalette
+import com.varun.obsidian.features.album.albumArtworkPalette
 import com.varun.obsidian.features.album.ReleaseHeader
 import com.varun.obsidian.features.album.PageBackground
 import com.varun.obsidian.features.album.DetailSearchField
@@ -91,7 +97,7 @@ fun RemotePlaylistScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = themeColor
+        containerColor = if (ObsidianChrome.lightMode) ObsidianChrome.detailWash(themeColor) else themeColor
     ) { _ ->
         CompositionLocalProvider(LocalHazeState provides playlistHazeState) {
             Box(
@@ -100,27 +106,23 @@ fun RemotePlaylistScreen(
             ) {
             when (val state = uiState) {
                 is FolderUiState.Loading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
+                    ReleaseLoadingSkeleton(playlistHazeState, albumArtworkPalette(Color(0xFF121212)), withCredit = false, withSaveAction = true, onBack = onNavigateBack)
                 }
                 is FolderUiState.Error -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(text = state.message, color = Color.Gray)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(text = state.message, color = ObsidianChrome.detailInk)
+                            androidx.compose.material3.TextButton(onClick = { viewModel.loadFolder(browseId, "playlist") }) {
+                                Text("Retry")
+                            }
+                            androidx.compose.material3.TextButton(onClick = onNavigateBack) { Text("Back") }
+                        }
                     }
                 }
                 is FolderUiState.Success -> {
                     var dominantColor by remember { mutableStateOf(Color(0xFF121212)) }
-                    val palette = remember(dominantColor) {
-                        AlbumArtworkPalette(
-                            wash = dominantColor,
-                            onBackground = Color.White,
-                            onBackgroundVariant = Color.White.copy(alpha = 0.70f),
-                            accent = Color.White,
-                            divider = Color.White.copy(alpha = 0.10f),
-                            elevated = Color.White.copy(alpha = 0.08f)
-                        )
-                    }
+                    val palette = albumArtworkPalette(dominantColor)
+                    ReportLightDetailTint(palette.wash)
 
                     var searching by remember { mutableStateOf(false) }
                     var query by remember { mutableStateOf("") }
@@ -143,7 +145,7 @@ fun RemotePlaylistScreen(
                             .fillMaxSize()
                             .background(palette.wash)
                     ) {
-                        val artHeight = (maxWidth / SLEEVE_RATIO).coerceAtMost(maxHeight * 0.6f)
+                        val artHeight = ReleaseGeometry.heroHeight(maxWidth, maxHeight)
 
                         // Dedicated hazeSource container for background + scrolling list (excluding back button)
                         Box(
@@ -167,7 +169,7 @@ fun RemotePlaylistScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .landscapeSafeHorizontalPadding(),
-                                contentPadding = PaddingValues(bottom = 140.dp)
+                                contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current)
                             ) {
                                 item(key = "header") {
                                     ReleaseHeader(
@@ -268,6 +270,23 @@ fun RemotePlaylistScreen(
                                     }
                                 }
 
+                                if (state.continuationIncomplete) {
+                                    item(key = "playlist_partial_retry") {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                "The rest of this playlist couldn’t load.",
+                                                Modifier.weight(1f),
+                                                color = ObsidianChrome.detailInk,
+                                            )
+                                            androidx.compose.material3.TextButton(onClick = { viewModel.loadFolder(browseId, "playlist") }) {
+                                                Text("Retry")
+                                            }
+                                        }
+                                    }
+                                }
                                 if (state.isLoadingMore) {
                                     item(key = "loading_more_indicator") {
                                         Row(
@@ -287,7 +306,7 @@ fun RemotePlaylistScreen(
                                             Text(
                                                 text = "Loading more tracks...",
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                                                color = Color.White.copy(alpha = 0.7f)
+                                                color = ObsidianChrome.detailInk.copy(alpha = 0.7f)
                                             )
                                         }
                                     }
@@ -319,7 +338,7 @@ fun RemotePlaylistScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = Color.White,
+                                    tint = ObsidianChrome.detailInk,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }

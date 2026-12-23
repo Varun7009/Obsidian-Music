@@ -299,7 +299,7 @@ fun TimelineLyricsView(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = safeStart, end = safeEnd)
-                    .backdropSource(effectiveHazeState)
+                    .backdropSource(effectiveHazeState, zIndex = 2f)
                     .graphicsLayer {
                         val openP = openProgressProvider().coerceIn(0f, 1f)
                         val stageReveal = ((openP - 0.14f) / 0.86f).coerceIn(0f, 1f)
@@ -531,7 +531,7 @@ private fun TimelineRibbonStage(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
     val scope = rememberCoroutineScope()
     val textMeasurer = rememberTextMeasurer()
 
@@ -1401,7 +1401,7 @@ private fun TimelineRibbonStage(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
                                 ) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    performHaptic(com.varun.obsidian.core.components.HapticProfile.TICK)
                                     onSeek(word.startMs)
                                     launchSmoothResume(durationMs = 460)
                                 }
@@ -1440,7 +1440,7 @@ private fun TimelineRibbonStage(
                     .border(1.dp, palette.accentEnd.copy(alpha = 0.65f), CircleShape)
                     .pressableScale(pressedScale = 0.95f)
                     .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performHaptic(com.varun.obsidian.core.components.HapticProfile.NAV_TAB)
                         launchSmoothResume(durationMs = 680)
                     }
                     .padding(horizontal = 16.dp, vertical = 9.dp)

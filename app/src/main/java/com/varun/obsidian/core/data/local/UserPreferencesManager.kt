@@ -107,6 +107,25 @@ object LyricsStyleNormalizer {
     }
 }
 
+enum class AppThemeMode(val storageValue: String, val label: String) {
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark"),
+    FOLLOW_SYSTEM("system", "Follow system");
+
+    fun usesDarkColors(systemDark: Boolean): Boolean = when (this) {
+        LIGHT -> false
+        DARK -> true
+        FOLLOW_SYSTEM -> systemDark
+    }
+
+    companion object {
+        internal fun fromStorage(raw: String?): AppThemeMode? = entries.firstOrNull { it.storageValue == raw }
+    }
+}
+
+private const val APP_THEME_MODE_KEY = "appearance_theme_mode"
+private const val LEGACY_LIGHT_MODE_KEY = "appearance_light_mode"
+
 internal fun usableNetwork(internet: Boolean, captivePortal: Boolean) = internet && !captivePortal
 
 @Singleton
@@ -114,6 +133,43 @@ class UserPreferencesManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val prefs: SharedPreferences = context.getSharedPreferences("obsidian_prefs", Context.MODE_PRIVATE)
+
+    private val _themeModeFlow = MutableStateFlow(readThemeMode())
+    val themeModeFlow: StateFlow<AppThemeMode> = _themeModeFlow.asStateFlow()
+
+    var themeMode: AppThemeMode
+        get() = _themeModeFlow.value
+        set(value) {
+            if (_themeModeFlow.value == value) return
+            saveThemeMode(value)
+            _themeModeFlow.value = value
+        }
+
+    private fun readThemeMode(): AppThemeMode {
+        val stored = runCatching { prefs.getString(APP_THEME_MODE_KEY, null) }.getOrNull()
+        AppThemeMode.fromStorage(stored)?.let { return it }
+        if (!prefs.contains(LEGACY_LIGHT_MODE_KEY)) return AppThemeMode.DARK
+        val legacyLight = runCatching { prefs.getBoolean(LEGACY_LIGHT_MODE_KEY, false) }.getOrDefault(false)
+        return (if (legacyLight) AppThemeMode.LIGHT else AppThemeMode.DARK).also(::saveThemeMode)
+    }
+
+    private fun saveThemeMode(value: AppThemeMode) {
+        prefs.edit()
+            .putString(APP_THEME_MODE_KEY, value.storageValue)
+            .remove(LEGACY_LIGHT_MODE_KEY)
+            .apply()
+    }
+
+    private val _classicMiniPlayerDockFlow = MutableStateFlow(prefs.getBoolean("appearance_classic_mini_player_dock", false))
+    val classicMiniPlayerDockFlow: StateFlow<Boolean> = _classicMiniPlayerDockFlow.asStateFlow()
+
+    var classicMiniPlayerDock: Boolean
+        get() = _classicMiniPlayerDockFlow.value
+        set(value) {
+            if (_classicMiniPlayerDockFlow.value == value) return
+            prefs.edit().putBoolean("appearance_classic_mini_player_dock", value).apply()
+            _classicMiniPlayerDockFlow.value = value
+        }
 
     var preferredLanguages: List<String>
         get() {
@@ -892,6 +948,169 @@ class UserPreferencesManager @Inject constructor(
             prefs.edit().putBoolean("spatial_audio_enabled", value).apply()
             _spatialAudioEnabledFlow.value = value
         }
+
+    // ── 8D Audio + Customizable Reverb Settings ──
+    private val _audio8dEnabledFlow = MutableStateFlow(prefs.getBoolean("audio_8d_enabled", false))
+    val audio8dEnabledFlow: StateFlow<Boolean> = _audio8dEnabledFlow.asStateFlow()
+
+    var audio8dEnabled: Boolean
+        get() = _audio8dEnabledFlow.value
+        set(value) {
+            prefs.edit().putBoolean("audio_8d_enabled", value).apply()
+            _audio8dEnabledFlow.value = value
+            refreshSpatial8dReverbSnapshot()
+        }
+
+    private val _audio8dSpeedHzFlow = MutableStateFlow(
+        prefs.getFloat("audio_8d_speed_hz", com.varun.obsidian.core.audio.Spatial8dReverbConfig.DEFAULT_8D_SPEED_HZ)
+            .coerceIn(
+                com.varun.obsidian.core.audio.Spatial8dReverbConfig.MIN_8D_SPEED_HZ,
+                com.varun.obsidian.core.audio.Spatial8dReverbConfig.MAX_8D_SPEED_HZ,
+            )
+    )
+    val audio8dSpeedHzFlow: StateFlow<Float> = _audio8dSpeedHzFlow.asStateFlow()
+
+    var audio8dSpeedHz: Float
+        get() = _audio8dSpeedHzFlow.value
+        set(value) {
+            val clamped = value.coerceIn(
+                com.varun.obsidian.core.audio.Spatial8dReverbConfig.MIN_8D_SPEED_HZ,
+                com.varun.obsidian.core.audio.Spatial8dReverbConfig.MAX_8D_SPEED_HZ,
+            )
+            prefs.edit().putFloat("audio_8d_speed_hz", clamped).apply()
+            _audio8dSpeedHzFlow.value = clamped
+            refreshSpatial8dReverbSnapshot()
+        }
+
+    private val _reverbEnabledFlow = MutableStateFlow(prefs.getBoolean("audio_reverb_enabled", false))
+    val reverbEnabledFlow: StateFlow<Boolean> = _reverbEnabledFlow.asStateFlow()
+
+    var reverbEnabled: Boolean
+        get() = _reverbEnabledFlow.value
+        set(value) {
+            prefs.edit().putBoolean("audio_reverb_enabled", value).apply()
+            _reverbEnabledFlow.value = value
+            refreshSpatial8dReverbSnapshot()
+        }
+
+    private val _reverbPresetFlow = MutableStateFlow(
+        com.varun.obsidian.core.audio.ReverbPreset.fromName(prefs.getString("audio_reverb_preset", null))
+    )
+    val reverbPresetFlow: StateFlow<com.varun.obsidian.core.audio.ReverbPreset> = _reverbPresetFlow.asStateFlow()
+
+    var reverbPreset: com.varun.obsidian.core.audio.ReverbPreset
+        get() = _reverbPresetFlow.value
+        set(value) {
+            prefs.edit().putString("audio_reverb_preset", value.name).apply()
+            _reverbPresetFlow.value = value
+            if (value != com.varun.obsidian.core.audio.ReverbPreset.CUSTOM) {
+                prefs.edit()
+                    .putFloat("audio_reverb_room", value.roomSize)
+                    .putFloat("audio_reverb_damping", value.damping)
+                    .putFloat("audio_reverb_mix", value.mix)
+                    .apply()
+                _reverbRoomSizeFlow.value = value.roomSize
+                _reverbDampingFlow.value = value.damping
+                _reverbMixFlow.value = value.mix
+            }
+            refreshSpatial8dReverbSnapshot()
+        }
+
+    private val _reverbRoomSizeFlow = MutableStateFlow(
+        prefs.getFloat("audio_reverb_room", com.varun.obsidian.core.audio.ReverbPreset.ROOM.roomSize).coerceIn(0.10f, 0.98f)
+    )
+    val reverbRoomSizeFlow: StateFlow<Float> = _reverbRoomSizeFlow.asStateFlow()
+
+    var reverbRoomSize: Float
+        get() = _reverbRoomSizeFlow.value
+        set(value) {
+            val clamped = value.coerceIn(0.10f, 0.98f)
+            prefs.edit()
+                .putFloat("audio_reverb_room", clamped)
+                .putString("audio_reverb_preset", com.varun.obsidian.core.audio.ReverbPreset.CUSTOM.name)
+                .apply()
+            _reverbRoomSizeFlow.value = clamped
+            _reverbPresetFlow.value = com.varun.obsidian.core.audio.ReverbPreset.CUSTOM
+            refreshSpatial8dReverbSnapshot()
+        }
+
+    private val _reverbDampingFlow = MutableStateFlow(
+        prefs.getFloat("audio_reverb_damping", com.varun.obsidian.core.audio.ReverbPreset.ROOM.damping).coerceIn(0.05f, 0.95f)
+    )
+    val reverbDampingFlow: StateFlow<Float> = _reverbDampingFlow.asStateFlow()
+
+    var reverbDamping: Float
+        get() = _reverbDampingFlow.value
+        set(value) {
+            val clamped = value.coerceIn(0.05f, 0.95f)
+            prefs.edit()
+                .putFloat("audio_reverb_damping", clamped)
+                .putString("audio_reverb_preset", com.varun.obsidian.core.audio.ReverbPreset.CUSTOM.name)
+                .apply()
+            _reverbDampingFlow.value = clamped
+            _reverbPresetFlow.value = com.varun.obsidian.core.audio.ReverbPreset.CUSTOM
+            refreshSpatial8dReverbSnapshot()
+        }
+
+    private val _reverbMixFlow = MutableStateFlow(
+        prefs.getFloat("audio_reverb_mix", com.varun.obsidian.core.audio.ReverbPreset.ROOM.mix).coerceIn(0.0f, 0.75f)
+    )
+    val reverbMixFlow: StateFlow<Float> = _reverbMixFlow.asStateFlow()
+
+    var reverbMix: Float
+        get() = _reverbMixFlow.value
+        set(value) {
+            val clamped = value.coerceIn(0.0f, 0.75f)
+            prefs.edit()
+                .putFloat("audio_reverb_mix", clamped)
+                .putString("audio_reverb_preset", com.varun.obsidian.core.audio.ReverbPreset.CUSTOM.name)
+                .apply()
+            _reverbMixFlow.value = clamped
+            _reverbPresetFlow.value = com.varun.obsidian.core.audio.ReverbPreset.CUSTOM
+            refreshSpatial8dReverbSnapshot()
+        }
+
+    private fun buildSpatial8dReverbSnapshot() = com.varun.obsidian.core.audio.Spatial8dReverbConfig(
+        enabled8d = _audio8dEnabledFlow.value,
+        speedHz = _audio8dSpeedHzFlow.value,
+        reverbEnabled = _reverbEnabledFlow.value,
+        reverbPreset = _reverbPresetFlow.value,
+        reverbRoomSize = _reverbRoomSizeFlow.value,
+        reverbDamping = _reverbDampingFlow.value,
+        reverbMix = _reverbMixFlow.value,
+    )
+
+    private val _spatial8dReverbConfigFlow = MutableStateFlow(buildSpatial8dReverbSnapshot())
+    val spatial8dReverbConfigFlow: StateFlow<com.varun.obsidian.core.audio.Spatial8dReverbConfig> =
+        _spatial8dReverbConfigFlow.asStateFlow()
+
+    private fun refreshSpatial8dReverbSnapshot() {
+        _spatial8dReverbConfigFlow.value = buildSpatial8dReverbSnapshot()
+    }
+
+    /** Restores 8D Audio tuning parameters to defaults while keeping the toggle state unchanged. */
+    fun resetAudio8d() {
+        val defaultSpeed = com.varun.obsidian.core.audio.Spatial8dReverbConfig.DEFAULT_8D_SPEED_HZ
+        prefs.edit().putFloat("audio_8d_speed_hz", defaultSpeed).apply()
+        _audio8dSpeedHzFlow.value = defaultSpeed
+        refreshSpatial8dReverbSnapshot()
+    }
+
+    /** Restores Reverb preset and sliders to Room defaults while keeping the toggle state unchanged. */
+    fun resetReverb() {
+        val defaultPreset = com.varun.obsidian.core.audio.ReverbPreset.ROOM
+        prefs.edit()
+            .putString("audio_reverb_preset", defaultPreset.name)
+            .putFloat("audio_reverb_room", defaultPreset.roomSize)
+            .putFloat("audio_reverb_damping", defaultPreset.damping)
+            .putFloat("audio_reverb_mix", defaultPreset.mix)
+            .apply()
+        _reverbPresetFlow.value = defaultPreset
+        _reverbRoomSizeFlow.value = defaultPreset.roomSize
+        _reverbDampingFlow.value = defaultPreset.damping
+        _reverbMixFlow.value = defaultPreset.mix
+        refreshSpatial8dReverbSnapshot()
+    }
 
     // ── Output Precision Setting ──
     private val _outputPcmModeFlow = MutableStateFlow(

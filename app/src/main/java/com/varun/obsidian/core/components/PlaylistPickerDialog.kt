@@ -1,5 +1,6 @@
 package com.varun.obsidian.core.components
 
+import com.varun.obsidian.theme.ObsidianChrome
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.spring
@@ -108,7 +109,7 @@ fun ImportTargetPlaylistPickerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.06f))
+                    .background(ObsidianChrome.neutral(Color.White.copy(alpha = 0.06f), LightModalStyle.disabled))
                     .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -116,7 +117,7 @@ fun ImportTargetPlaylistPickerDialog(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF2A2D35)),
+                        .background(ObsidianChrome.neutral(Color(0xFF2A2D35), LightModalStyle.disabled)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (displayTrack.thumbnailUrl.isNotBlank()) {
@@ -130,7 +131,7 @@ fun ImportTargetPlaylistPickerDialog(
                         Icon(
                             imageVector = Icons.Rounded.MusicNote,
                             contentDescription = null,
-                            tint = Color.Gray,
+                            tint = ObsidianChrome.neutral(Color.Gray, LightModalStyle.supporting),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -140,14 +141,14 @@ fun ImportTargetPlaylistPickerDialog(
                     Text(
                         text = displayTrack.title,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
+                        color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = displayTrack.uploader.ifBlank { "Unknown Artist" },
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF94A3B8),
+                        color = ObsidianChrome.neutral(Color(0xFF94A3B8), LightModalStyle.supporting),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -191,7 +192,7 @@ fun ImportTargetPlaylistPickerDialog(
                             Text(
                                 text = "New Playlist",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White
+                                color = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
                             )
                         }
 
@@ -213,7 +214,7 @@ fun ImportTargetPlaylistPickerDialog(
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF2A2D35)),
+                                            .background(ObsidianChrome.neutral(Color(0xFF2A2D35), LightModalStyle.disabled)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         val customCover = playlist.customCoverUri
@@ -256,7 +257,7 @@ fun ImportTargetPlaylistPickerDialog(
                                                 Icon(
                                                     imageVector = Icons.Rounded.MusicNote,
                                                     contentDescription = null,
-                                                    tint = Color.Gray,
+                                                    tint = ObsidianChrome.neutral(Color.Gray, LightModalStyle.supporting),
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                             }
@@ -267,14 +268,14 @@ fun ImportTargetPlaylistPickerDialog(
                                         Text(
                                             text = playlist.name,
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color.White,
+                                            color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "${playlist.trackCount} songs",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF94A3B8)
+                                            color = ObsidianChrome.neutral(Color(0xFF94A3B8), LightModalStyle.supporting)
                                         )
                                     }
                                 }
@@ -285,11 +286,11 @@ fun ImportTargetPlaylistPickerDialog(
                     OutlinedTextField(
                         value = newPlaylistName,
                         onValueChange = { newPlaylistName = it },
-                        placeholder = { Text("Playlist name", color = Color.Gray) },
+                        placeholder = { Text("Playlist name", color = ObsidianChrome.neutral(Color.Gray, LightModalStyle.quiet)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
+                        colors = if (ObsidianChrome.lightMode) lightModalTextFieldColors() else OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White
                         )

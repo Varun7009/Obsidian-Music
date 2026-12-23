@@ -205,6 +205,30 @@ class LibraryViewModel @Inject constructor(
         refreshLocalFolders()
     }
 
+    private var resolvingFavorite: kotlinx.coroutines.Job? = null
+
+    fun openFavoriteArtist(artist: PlaylistEntity, onArtist: (String) -> Unit, onUnavailable: () -> Unit) {
+        resolvingFavorite?.cancel()
+        resolvingFavorite = viewModelScope.launch {
+            val expected = favoriteArtistKey(artist)
+            val artistId = try {
+                val representative = playlistRepository.getTracksForPlaylistSync(artist.id)
+                    .firstOrNull { it.artist.trim().lowercase() == expected && !PlaylistRepository.isLocalTrackId(it.videoId) }
+                representative?.let { track ->
+                    musicService.getTrackLinks(track.videoId)?.let { links ->
+                        links.artistBrowseIds.entries.firstOrNull { it.key.trim().lowercase() == expected }?.value
+                            ?: links.artistId?.takeIf { links.artist.trim().lowercase() == expected }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (artistId.isNullOrBlank()) onUnavailable() else onArtist(artistId)
+        }
+    }
+
     fun syncYouTubePlaylists() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {

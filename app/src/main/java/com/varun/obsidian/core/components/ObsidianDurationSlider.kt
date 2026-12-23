@@ -51,7 +51,7 @@ fun ObsidianDurationSlider(
     inactiveColor: Color = Color(0xFF222530),
     thumbColor: Color = Color.White
 ) {
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = rememberObsidianHaptics()
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)) }
     val currentOnValueChange by rememberUpdatedState(onValueChange)
@@ -70,7 +70,7 @@ fun ObsidianDurationSlider(
         if (currentSec != lastValueInt) {
             lastValueInt = currentSec
             if (isDragging) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                performHaptic(HapticProfile.TICK)
             }
         }
     }
@@ -249,7 +249,7 @@ fun ObsidianDurationSlider(
                         val newProgress = ((offset.x - startX) / trackWidth).coerceIn(0f, 1f)
                         val newValue = valueRange.start + (newProgress * (valueRange.endInclusive - valueRange.start))
                         val rounded = newValue.roundToInt().toFloat()
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performHaptic(HapticProfile.TICK)
                         currentOnValueChange(rounded)
                         currentOnFinished()
                     }
@@ -375,7 +375,7 @@ fun ObsidianDurationSlider(
                         .border(1.dp, chipBorder, RoundedCornerShape(10.dp))
                         .pressableScale(0.92f)
                         .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            performHaptic(HapticProfile.CONFIRM)
                             onValueChange(preset.toFloat())
                             onValueChangeFinished()
                         }

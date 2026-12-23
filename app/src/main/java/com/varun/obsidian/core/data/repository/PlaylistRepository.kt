@@ -443,6 +443,16 @@ class PlaylistRepository @Inject constructor(
                 videoId.startsWith("/") ||
                 videoId.startsWith("local:")
 
+        internal fun isPureLocalPlaylist(
+            playlist: PlaylistEntity,
+            trackIds: List<String>,
+        ): Boolean {
+            if (playlist.isDownloadFolder || playlist.isLikedSongs || !playlist.spotifyPlaylistId.isNullOrBlank()) {
+                return false
+            }
+            return trackIds.isNotEmpty() && trackIds.all(::isLocalTrackId)
+        }
+
         internal fun separateOnlineAndLocalPlaylists(
             allPlaylists: List<PlaylistEntity>,
             trackIdsByPlaylist: Map<Long, List<String>>
@@ -450,7 +460,7 @@ class PlaylistRepository @Inject constructor(
             val nonFolders = allPlaylists.filter { !it.isDownloadFolder }
             return nonFolders.partition { playlist ->
                 val trackIds = trackIdsByPlaylist[playlist.id].orEmpty()
-                trackIds.none { isLocalTrackId(it) }
+                !isPureLocalPlaylist(playlist, trackIds)
             }
         }
 

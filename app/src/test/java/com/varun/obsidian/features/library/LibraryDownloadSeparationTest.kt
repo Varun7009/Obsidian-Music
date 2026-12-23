@@ -171,4 +171,31 @@ class LibraryDownloadSeparationTest {
         assertEquals(listOf(1L, 2L), online.map { it.id })
         assertEquals(listOf(3L, 4L), local.map { it.id })
     }
+
+    @Test
+    fun separateOnlineAndLocalPlaylists_keepsSpotifyYouTubeLikedAndMixedPlaylistsOnline() {
+        val playlists = listOf(
+            com.varun.obsidian.core.data.local.PlaylistEntity(id = 1L, name = "Liked Songs", isLikedSongs = true),
+            com.varun.obsidian.core.data.local.PlaylistEntity(id = 2L, name = "Spotify Vibes", spotifyPlaylistId = "37i9dQZF1DXcBWIGoYBM5M"),
+            com.varun.obsidian.core.data.local.PlaylistEntity(id = 3L, name = "YT Mix", spotifyPlaylistId = "yt:PL123456"),
+            com.varun.obsidian.core.data.local.PlaylistEntity(id = 4L, name = "Mixed Custom"),
+            com.varun.obsidian.core.data.local.PlaylistEntity(id = 5L, name = "Empty Custom"),
+            com.varun.obsidian.core.data.local.PlaylistEntity(id = 6L, name = "Phone Music"),
+            com.varun.obsidian.core.data.local.PlaylistEntity(id = 7L, name = "Downloads", isDownloadFolder = true),
+        )
+        val tracks = mapOf(
+            1L to listOf("content://media/external/audio/media/1"),
+            2L to listOf("dQw4w9WgXcQ", "content://media/external/audio/media/2"),
+            3L to listOf("local:999"),
+            4L to listOf("abc12345678", "/storage/emulated/0/Music/song.flac"),
+            5L to emptyList(),
+            6L to listOf("content://media/external/audio/media/6", "file:///storage/a.mp3"),
+            7L to listOf("content://media/external/audio/media/7"),
+        )
+        val (online, local) = com.varun.obsidian.core.data.repository.PlaylistRepository
+            .separateOnlineAndLocalPlaylists(playlists, tracks)
+
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), online.map { it.id })
+        assertEquals(listOf(6L), local.map { it.id })
+    }
 }
