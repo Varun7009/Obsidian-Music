@@ -6678,6 +6678,8 @@ private fun PlayerProgressRow(
 
     crossfadeCoordinator: com.varun.obsidian.core.playback.CrossfadeCoordinator,
 
+    dspManager: com.varun.obsidian.core.audio.dsp.JadooDspManager,
+
     showAudioPipelineDialog: Boolean = false,
 
     onShowAudioPipelineDialogChange: ((Boolean) -> Unit)? = null,
@@ -6697,6 +6699,8 @@ private fun PlayerProgressRow(
             userPreferencesManager = userPreferencesManager,
 
             crossfadeCoordinator = crossfadeCoordinator,
+
+            dspManager = dspManager,
 
             onDismiss = { onShowAudioPipelineDialogChange?.invoke(false) }
 
@@ -10767,6 +10771,8 @@ private fun PlayerMainContent(
                                                     userPreferencesManager = actionViewModel.userPreferencesManager,
 
                                                     crossfadeCoordinator = actionViewModel.crossfadeCoordinator,
+
+                                                    dspManager = actionViewModel.jadooDspManager,
 
                                                     showAudioPipelineDialog = st.showAudioPipelineDialog,
 
