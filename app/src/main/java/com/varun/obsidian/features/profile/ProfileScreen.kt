@@ -1509,6 +1509,7 @@ fun ProfileScreen(
                             val currentProgressStyle by spotifyViewModel.userPreferencesManager.progressBarStyleFlow.collectAsStateWithLifecycle()
                             val liveBgEnabled by spotifyViewModel.userPreferencesManager.liveBackgroundEnabledFlow.collectAsStateWithLifecycle()
                             val immersiveModeEnabled by spotifyViewModel.userPreferencesManager.immersiveModeEnabledFlow.collectAsStateWithLifecycle()
+                            val vinylModeEnabled by spotifyViewModel.userPreferencesManager.vinylModeEnabledFlow.collectAsStateWithLifecycle()
                             val trackTransitionStyle by spotifyViewModel.userPreferencesManager.trackTransitionStyleFlow.collectAsStateWithLifecycle()
                             val showCanvasInLyrics by spotifyViewModel.userPreferencesManager.showCanvasInLyricsFlow.collectAsStateWithLifecycle()
                             val spotifySpdcToken by spotifyViewModel.userPreferencesManager.spotifySpdcTokenFlow.collectAsStateWithLifecycle()
@@ -1883,6 +1884,23 @@ fun ProfileScreen(
                                         checked = immersiveModeEnabled,
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.immersiveModeEnabled = isChecked
+                                        },
+                                        activeColor = ObsidianChrome.ink
+                                    )
+                                }
+                            )
+
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+
+                            // Vinyl Player Mode
+                            SettingsRow(
+                                icon = Icons.Rounded.Album,
+                                title = "Vinyl Player Mode",
+                                trailingContent = {
+                                    ObsidianSwitch(
+                                        checked = vinylModeEnabled,
+                                        onCheckedChange = { isChecked ->
+                                            spotifyViewModel.userPreferencesManager.vinylModeEnabled = isChecked
                                         },
                                         activeColor = ObsidianChrome.ink
                                     )
