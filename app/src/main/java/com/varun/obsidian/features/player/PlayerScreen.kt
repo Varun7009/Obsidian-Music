@@ -1214,6 +1214,8 @@ fun PlayerScreen(
 
     val immersiveModeEnabled by actionViewModel.userPreferencesManager.immersiveModeEnabledFlow.collectAsStateWithLifecycle()
 
+    val vinylModeEnabled by actionViewModel.userPreferencesManager.vinylModeEnabledFlow.collectAsStateWithLifecycle()
+
     val rawTrackTransitionStyle by actionViewModel.userPreferencesManager.trackTransitionStyleFlow.collectAsStateWithLifecycle()
     val reducedEffects by actionViewModel.userPreferencesManager.reducedEffectsFlow.collectAsStateWithLifecycle()
     val trackTransitionStyle = if (reducedEffects) com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC else rawTrackTransitionStyle
@@ -3759,6 +3761,8 @@ fun PlayerScreen(
         NonInlineBlock {
             val visibleNow = isMorphVisibleState.value
             val allowPlayerLoop = visibleNow && allowMotionArt && !isCurrentVideo
+            // Vinyl look is portrait-only and steps aside for Canvas video and the lyrics hero morphs.
+            val showVinyl = vinylModeEnabled && !isLandscape && !isCanvasActive && !isCanvasMode && !isCurrentVideo
             PlayerArtworkCard(
                 st = mainContentState,
                 hazeState = localHazeState,
@@ -3772,7 +3776,7 @@ fun PlayerScreen(
                     artworkPaddingEnd = artworkPaddingEnd,
                     artworkRadius = artworkRadius,
                     artworkBoxAlpha = artworkBoxAlpha,
-                    borderAlpha = borderAlpha,
+                    borderAlpha = if (showVinyl) 0f else borderAlpha,
                     transitionProgress = transitionProgress,
                     screenWidthDp = screenWidth,
                     isLandscape = isLandscape,
@@ -3789,6 +3793,7 @@ fun PlayerScreen(
                     fullResolution = visibleNow && !isCurrentVideo && !isCanvasActive,
                     useSketchTransition = useSketchTransition,
                     trackTransitionStyle = trackTransitionStyle,
+                    vinylMode = showVinyl,
                     motionLoopVideoUrl = currentMotionLoopUrl.takeIf { allowPlayerLoop && !isCanvasActive },
                     onMotionLoopFrameCaptured = if (allowMotionArt && isLandscape && (isExpandedShow || landscapeImmersiveBlurAlpha > 0.01f) && !isCanvasActive && !currentMotionLoopUrl.isNullOrEmpty() && visibleNow) {
                         { capturedBitmap ->
@@ -11700,6 +11705,7 @@ private data class PlayerArtworkMediaConfig(
     val useSketchTransition: Boolean = true,
     val trackTransitionStyle: com.varun.obsidian.core.data.local.TrackTransitionStyle =
         if (useSketchTransition) com.varun.obsidian.core.data.local.TrackTransitionStyle.SKETCH else com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC,
+    val vinylMode: Boolean = false,
     val motionLoopVideoUrl: String? = null,
     val onMotionLoopFrameCaptured: ((androidx.compose.ui.graphics.ImageBitmap) -> Unit)? = null,
     val onMotionLoopAmbientColorsCaptured: ((List<Color>) -> Unit)? = null,
@@ -11761,7 +11767,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerArtworkCard(
                 morphConfig.sharedSketchSession?.wallProgress ?: if (st.isArtworkSketchActive) 0f else 1f
             },
         )
-        .background(if (mediaConfig.artworkUri.isNullOrEmpty()) Color(0xFF1E2028) else Color.Transparent)
+        .background(if (mediaConfig.artworkUri.isNullOrEmpty() && !mediaConfig.vinylMode) Color(0xFF1E2028) else Color.Transparent)
         .clickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null,
@@ -11802,6 +11808,35 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerArtworkCard(
 
 @Composable
 private fun PlayerArtworkCardContent(
+    st: PlayerMainContentState,
+    playbackState: PlaybackState,
+    crossfadeLiveState: com.varun.obsidian.core.playback.CrossfadeCoordinator.CrossfadeState,
+    geometry: PlayerArtworkGeometry,
+    mediaConfig: PlayerArtworkMediaConfig,
+    morphConfig: PlayerArtworkMorphConfig,
+) {
+    // The record morphs back into the plain card while lyrics (or a lyrics hero morph) take over.
+    val vinylVisible = mediaConfig.vinylMode &&
+        !geometry.isLyricsOpen &&
+        morphConfig.kineticHeroMorphProvider == null &&
+        morphConfig.timelineBackdropMorphProvider == null
+    VinylRecord(
+        isPlaying = playbackState.isPlaying,
+        enabled = vinylVisible,
+    ) {
+        PlayerArtworkCardArt(
+            st = st,
+            playbackState = playbackState,
+            crossfadeLiveState = crossfadeLiveState,
+            geometry = geometry,
+            mediaConfig = mediaConfig,
+            morphConfig = morphConfig,
+        )
+    }
+}
+
+@Composable
+private fun PlayerArtworkCardArt(
     st: PlayerMainContentState,
     playbackState: PlaybackState,
     crossfadeLiveState: com.varun.obsidian.core.playback.CrossfadeCoordinator.CrossfadeState,

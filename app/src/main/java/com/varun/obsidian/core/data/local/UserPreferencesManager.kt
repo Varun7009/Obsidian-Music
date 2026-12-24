@@ -1146,6 +1146,17 @@ class UserPreferencesManager @Inject constructor(
             _immersiveModeEnabledFlow.value = value
         }
 
+    /** Shows the Now Playing artwork as a spinning vinyl record with a tonearm. Off by default. */
+    private val _vinylModeEnabledFlow = MutableStateFlow(prefs.getBoolean("vinyl_mode_enabled", false))
+    val vinylModeEnabledFlow: StateFlow<Boolean> = _vinylModeEnabledFlow.asStateFlow()
+
+    var vinylModeEnabled: Boolean
+        get() = _vinylModeEnabledFlow.value
+        set(value) {
+            prefs.edit().putBoolean("vinyl_mode_enabled", value).apply()
+            _vinylModeEnabledFlow.value = value
+        }
+
     private val _trackTransitionStyleFlow = MutableStateFlow(
         TrackTransitionStyle.fromName(prefs.getString("track_change_transition", null))
     )
