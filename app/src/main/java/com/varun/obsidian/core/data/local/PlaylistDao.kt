@@ -12,7 +12,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
         ORDER BY p.isLikedSongs DESC, p.lastPlayedTimestamp DESC, p.id DESC
@@ -22,7 +22,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND (
@@ -46,7 +46,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND p.isLikedSongs = 0
@@ -68,7 +68,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
         FROM playlists p 
         WHERE p.isDownloadFolder = 1 
         ORDER BY p.lastPlayedTimestamp DESC, p.id DESC
@@ -156,8 +156,22 @@ interface PlaylistDao {
         val current = getTracksForPlaylistSync(playlistId)
         val old = current.filter { it.occurrence != 0 }
         if (onlyIfEmpty && old.isNotEmpty()) return emptyList()
-        val snapshot = orderedSnapshot(playlistId, current, tracks)
-        val results = if (old == snapshot) {
+        val sourceSnapshot = orderedSnapshot(playlistId, current, tracks)
+        val ordered: Pair<List<PlaylistTrackEntity>, Map<Long, Int>> = if (parent.customOrder) {
+            customSyncOrder(current, sourceSnapshot)
+        } else {
+            sourceSnapshot to emptyMap<Long, Int>()
+        }
+        val snapshot = ordered.first
+        val localPositions = ordered.second
+        // With a custom order, rows are in source order but positions follow the user, so compare by row.
+        val unchanged = if (parent.customOrder) {
+            old.sortedBy { it.id } == snapshot.sortedBy { it.id }
+        } else {
+            old == snapshot
+        }
+        localPositions.forEach { (rowId, position) -> setTrackPosition(playlistId, rowId, position) }
+        val results = if (unchanged) {
             List(snapshot.size) { -1L }
         } else {
             clearSourceTracks(playlistId)
@@ -183,6 +197,28 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY sourcePosition, timestamp, id")
     fun getTracksForPlaylist(playlistId: Long): Flow<List<PlaylistTrackEntity>>
+
+    @Query("UPDATE playlist_tracks SET sourcePosition = :position WHERE id = :rowId AND playlistId = :playlistId")
+    suspend fun setTrackPosition(playlistId: Long, rowId: Long, position: Int)
+
+    /**
+     * Saves a user-chosen song order. Rows are identified by their row id, so a song that
+     * appears twice keeps both copies. Rows added since the editor opened go after the
+     * reordered ones, in their current order. Returns false when the playlist is gone.
+     */
+    @Transaction
+    suspend fun reorderTracks(playlistId: Long, orderedRowIds: List<Long>): Boolean {
+        if (getPlaylistByIdSync(playlistId) == null) return false
+        val current = getTracksForPlaylistSync(playlistId).map { it.id }
+        customOrder(current, orderedRowIds).forEachIndexed { position, rowId ->
+            setTrackPosition(playlistId, rowId, position)
+        }
+        setCustomOrder(playlistId, true)
+        return true
+    }
+
+    @Query("UPDATE playlists SET customOrder = :enabled WHERE id = :playlistId")
+    suspend fun setCustomOrder(playlistId: Long, enabled: Boolean)
 
     @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = :playlistId")
     fun getTrackCountForPlaylist(playlistId: Long): Flow<Int>
@@ -229,7 +265,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
         FROM playlists p 
         WHERE p.id = :playlistId 
         LIMIT 1
@@ -353,7 +389,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND (
@@ -377,7 +413,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
         ORDER BY p.isLikedSongs DESC, p.lastPlayedTimestamp DESC, p.id DESC
@@ -415,6 +451,52 @@ internal fun orderedSnapshot(
     // Keep unmatched rows as local additions, outside the source reconciliation counts.
     return rows + old.filter { it.occurrence == -1 && it.videoId !in seen && (it.videoId to 0) !in previous }
         .map { it.copy(occurrence = 0, sourcePosition = Int.MAX_VALUE) }
+}
+
+/**
+ * Final row order for a custom reorder. [requested] is the order the user arranged; ids that
+ * no longer exist are dropped, and rows the user never saw (added meanwhile) keep their
+ * relative order at the end.
+ */
+internal fun customOrder(current: List<Long>, requested: List<Long>): List<Long> {
+    val existing = current.toHashSet()
+    val kept = requested.distinct().filter { it in existing }
+    val keptSet = kept.toHashSet()
+    return kept + current.filter { it !in keptSet }
+}
+
+/**
+ * Sync result for a playlist the user arranged by hand. [current] is the playlist in its
+ * displayed order and [sourceSnapshot] is what [orderedSnapshot] built from the provider.
+ *
+ * Songs still on the provider keep the user's positions, songs the provider removed are gone,
+ * songs added on this phone stay where the user put them, and new provider songs go at the
+ * end in provider order. The snapshot keeps its list order (callers match it to the incoming
+ * tracks); only positions change. Also returns new positions for phone-added rows, which a
+ * sync does not rewrite.
+ */
+internal fun customSyncOrder(
+    current: List<PlaylistTrackEntity>, sourceSnapshot: List<PlaylistTrackEntity>
+): Pair<List<PlaylistTrackEntity>, Map<Long, Int>> {
+    val kept = sourceSnapshot.filter { it.id != 0L }.associateBy { it.id }
+    val order = ArrayList<Long>(current.size + sourceSnapshot.size)
+    val placed = HashSet<Long>()
+    current.forEach { row ->
+        val stillThere = row.id in kept || row.occurrence == 0
+        if (stillThere && placed.add(row.id)) order += row.id
+    }
+    val positions = HashMap<Long, Int>()
+    order.forEachIndexed { index, id -> positions[id] = index }
+    var next = order.size
+    val snapshot = sourceSnapshot.map { row ->
+        val position = if (row.id != 0L) positions[row.id] ?: next++ else next++
+        row.copy(sourcePosition = position)
+    }
+    val localPositions = current
+        .filter { it.occurrence == 0 && it.id !in kept }
+        .mapNotNull { row -> positions[row.id]?.takeIf { it != row.sourcePosition }?.let { row.id to it } }
+        .toMap()
+    return snapshot to localPositions
 }
 
 internal fun likeChanges(

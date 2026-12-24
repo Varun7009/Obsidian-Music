@@ -19,7 +19,10 @@ data class PlaylistEntity(
     val syncProgress: Int = 0,
     val syncTotal: Int = 0,
     val lastPlayedTimestamp: Long = 0,
-    val customCoverUri: String? = null
+    val customCoverUri: String? = null,
+    // True once the user arranged songs by hand. Source syncs then keep that order and
+    // add new songs at the end instead of restoring the provider's order.
+    @androidx.room.ColumnInfo(defaultValue = "0") val customOrder: Boolean = false
 ) {
     internal fun canSyncSource(): Boolean {
         val tag = spotifyPlaylistId ?: return false

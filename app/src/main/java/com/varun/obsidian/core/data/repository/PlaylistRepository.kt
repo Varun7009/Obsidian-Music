@@ -206,6 +206,20 @@ class PlaylistRepository @Inject constructor(
         }
     }
 
+    suspend fun reorderTracks(playlistId: Long, orderedRowIds: List<Long>) {
+        withContext(Dispatchers.IO) {
+            if (playlistDao.reorderTracks(playlistId, orderedRowIds)) {
+                // The generated cover is built from the first tracks, so it follows the new order.
+                refreshCoverArt(playlistId)
+            }
+        }
+    }
+
+    /** Stops keeping the hand-made order; the next source sync restores the provider's order. */
+    suspend fun clearCustomOrder(playlistId: Long) {
+        withContext(Dispatchers.IO) { playlistDao.setCustomOrder(playlistId, false) }
+    }
+
     suspend fun removeTrackFromPlaylist(playlistId: Long, videoId: String, occurrenceId: Long? = null) {
         withContext(Dispatchers.IO) {
             playlistDao.removeTrack(playlistId, videoId, occurrenceId)
