@@ -280,6 +280,27 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Saves the order from the reorder editor and switches this playlist to the
+     * Default (custom) order so the user sees the result straight away.
+     */
+    fun saveCustomOrder(orderedRowIds: List<Long>) {
+        if (playlistId == -1L || orderedRowIds.isEmpty()) return
+        updateSortOrder(SongSort.DEFAULT)
+        viewModelScope.launch {
+            playlistRepository.reorderTracks(playlistId, orderedRowIds)
+        }
+    }
+
+    /** Drops the custom order of a synced playlist and syncs to get the provider's order back. */
+    fun restoreSourceOrder(onMessage: ((String) -> Unit)? = null) {
+        if (playlistId == -1L) return
+        viewModelScope.launch {
+            playlistRepository.clearCustomOrder(playlistId)
+            syncSourcePlaylist(onMessage)
+        }
+    }
+
     fun retryDownload(track: PlaylistTrackEntity) {
         val current = _playlist.value ?: return
         if (!current.isDownloadFolder) return

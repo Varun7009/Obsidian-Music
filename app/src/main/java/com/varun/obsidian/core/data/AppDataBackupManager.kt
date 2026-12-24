@@ -103,6 +103,7 @@ class AppDataBackupManager @Inject constructor(
                         put("spotifyPlaylistId", p.spotifyPlaylistId)
                         put("coverArtUrl", p.coverArtUrl)
                         put("customCoverUri", p.customCoverUri)
+                        put("customOrder", p.customOrder)
 
                         val tracks = database.playlistDao().getTracksForPlaylistSync(p.id)
                         val pTracksArray = JSONArray()
@@ -239,6 +240,7 @@ class AppDataBackupManager @Inject constructor(
                     val spotifyId = pObj.optString("spotifyPlaylistId", "").takeIf { it.isNotBlank() }
                     val coverArtUrl = pObj.optString("coverArtUrl", "").takeIf { it.isNotBlank() }
                     val customCoverUri = pObj.optString("customCoverUri", "").takeIf { it.isNotBlank() }
+                    val customOrder = pObj.optBoolean("customOrder", false)
 
                     database.withTransaction {
                         val targetPlaylistId: Long = if (isLikedSongs) {
@@ -256,7 +258,8 @@ class AppDataBackupManager @Inject constructor(
                                     isDownloadFolder = false,
                                     coverArtUrl = coverArtUrl,
                                     spotifyPlaylistId = spotifyId,
-                                    customCoverUri = customCoverUri
+                                    customCoverUri = customCoverUri,
+                                    customOrder = customOrder
                                 )
                             )
                         }

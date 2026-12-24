@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Refresh
@@ -203,6 +204,12 @@ fun PlaylistScreen(
     val canSort = playlist?.isLikedSongs != true
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
     var sortMenuOpen by remember { mutableStateOf(false) }
+    val canReorder = canSort && tracks.size > 1
+    val isSyncedPlaylist = playlist?.canSyncSource() == true
+    val sourceName = if (playlist?.spotifyPlaylistId?.startsWith("yt:") == true) "YouTube Music" else "Spotify"
+    // Synced playlists keep a hand-made order through syncs until the user restores the source order.
+    val canRestoreSourceOrder = isSyncedPlaylist && playlist?.customOrder == true
+    var showReorderDialog by remember { mutableStateOf(false) }
 
     val sortedTracks = remember(tracks, sortOrder, canSort) {
         if (canSort) tracks.sortedWithOrder(sortOrder) else tracks
@@ -530,6 +537,60 @@ fun PlaylistScreen(
                                         onClick = {
                                             viewModel.updateSortOrder(option)
                                             sortMenuOpen = false
+                                        }
+                                    )
+                                }
+                                if (canReorder) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        color = Color.White.copy(alpha = 0.12f)
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Edit order…",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DragHandle,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            sortMenuOpen = false
+                                            showReorderDialog = true
+                                        }
+                                    )
+                                }
+                                if (canRestoreSourceOrder) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Use $sourceName order",
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            sortMenuOpen = false
+                                            viewModel.restoreSourceOrder { msg ->
+                                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                            }
                                         }
                                     )
                                 }
@@ -1109,6 +1170,22 @@ fun PlaylistScreen(
     } // End of Box
 } // End of Screen function
 
+
+    if (showReorderDialog) {
+        PlaylistReorderDialog(
+            tracks = tracks,
+            subtitle = if (isSyncedPlaylist) {
+                "Your order is kept when this syncs. New songs go at the end."
+            } else {
+                "Drag the handles to reorder"
+            },
+            onDismiss = { showReorderDialog = false },
+            onSave = { orderedRowIds ->
+                viewModel.saveCustomOrder(orderedRowIds)
+                showReorderDialog = false
+            }
+        )
+    }
 
     com.varun.obsidian.core.components.ObsidianDialog(
         visible = trackToDelete != null,
