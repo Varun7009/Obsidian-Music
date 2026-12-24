@@ -717,6 +717,7 @@ fun ObsidianApp(
                 composable("profile") { 
                     ProfileScreen(
                         hazeState = hazeState,
+                        dspManager = dspManager,
                         onNavigateToAbout = { navController.safeNavigate("about") },
                         onNavigateToSources = { navController.safeNavigate("sources") },
                         onNavigateToCheckUpdate = { navController.safeNavigate("check_update") },
