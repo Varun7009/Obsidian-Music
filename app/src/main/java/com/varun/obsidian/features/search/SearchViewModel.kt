@@ -139,11 +139,67 @@ class SearchViewModel @Inject constructor(
     }
 
     private fun cancelSearchRequests() {
+        liveSearchController.cancel()
         searchJob?.cancel()
         pageJob?.cancel()
         _loadingMore.value = false
         continuationToken = null
     }
+
+    private val liveSearchController = LiveSearchController<SongSearchOutcome>(
+        scope = viewModelScope,
+        onSearchStarting = {
+            if (_uiState.value is SearchUiState.Idle) {
+                _uiState.value = SearchUiState.Loading
+            }
+        },
+        executeSearch = { query, filter ->
+            when (filter) {
+                SearchFilter.ALL, SearchFilter.SONGS -> rankedSongSearch.searchSongs(query)
+                else -> {
+                    val response = requests.run { musicService.searchYouTubeMusic(query, null, filter.params) }
+                    val sanitized = response.results.map(::sanitizeSearchResult)
+                    val ranked = if (filter == SearchFilter.VIDEOS) {
+                        SearchRanking.rankResults(sanitized, query)
+                    } else {
+                        sanitized
+                    }
+                    SongSearchOutcome(ranked, response.unavailable, response.continuationToken)
+                }
+            }
+        },
+        onResult = { query, filter, outcome ->
+            suggestionJob?.cancel()
+            currentSearchQuery = query
+            if (filter == SearchFilter.ALL) {
+                _artistResults.value = emptyList()
+                _albumResults.value = emptyList()
+                _playlistResults.value = emptyList()
+                _topMatch.value = outcome.results.firstOrNull()
+            } else {
+                _topMatch.value = null
+            }
+            _searchResultsList.value = outcome.results
+            continuationToken = outcome.continuationToken
+            if (filter != SearchFilter.ALL) {
+                cacheCurrentResults("$catalogKey:${filter.name}:$query")
+            }
+            _uiState.value = when {
+                outcome.results.isNotEmpty() -> SearchUiState.Success(null)
+                outcome.unavailable -> SearchUiState.Error(
+                    com.varun.obsidian.core.music.MusicService.catalogUnsupportedMessage()
+                        ?: "Search is unavailable. Check your connection and try again."
+                )
+                else -> SearchUiState.Empty
+            }
+        },
+        onError = { _, _, error ->
+            if (_uiState.value !is SearchUiState.Success) {
+                _uiState.value = SearchUiState.Error(error.message ?: "Failed to load results")
+            }
+        }
+    )
+    val isLiveSearching: StateFlow<Boolean> = liveSearchController.isSearching
 
     private val _topMatch = MutableStateFlow<SearchResult?>(null)
     val topMatch: StateFlow<SearchResult?> = _topMatch.asStateFlow()
@@ -304,27 +360,46 @@ class SearchViewModel @Inject constructor(
 
     /**
      * Called continuously as the user types.
-     * Fetches autocomplete suggestions without triggering a full search or leaving the suggestions view.
+     * Fetches autocomplete suggestions and triggers debounced live search for queries >= 2 chars
+     * without resetting existing results to Idle.
      */
     fun onQueryChanged(query: String) {
-        if (query.trim() != currentSearchQuery) cancelSearchRequests()
-        suggestionJob?.cancel()
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
-            _searchSuggestions.value = emptyList()
-            _typeaheadResults.value = emptyList()
-            if (_uiState.value !is SearchUiState.Idle) {
-                _uiState.value = SearchUiState.Idle
-            }
+            clearSearch()
             return
         }
 
-        // If user was viewing previous search results and started editing query,
-        // switch back to Idle so suggestions are visible while typing.
-        if (_uiState.value !is SearchUiState.Idle) {
-            _uiState.value = SearchUiState.Idle
+        if (trimmed == currentSearchQuery &&
+            (_uiState.value is SearchUiState.Success || searchJob?.isActive == true)
+        ) {
+            return
         }
 
+        cancelSearchRequests()
+        suggestionJob?.cancel()
+
+        if (trimmed.length < LiveSearchController.DEFAULT_MIN_QUERY_LENGTH) {
+            currentSearchQuery = ""
+            if (_uiState.value !is SearchUiState.Idle) {
+                _searchResultsList.value = emptyList()
+                _artistResults.value = emptyList()
+                _albumResults.value = emptyList()
+                _playlistResults.value = emptyList()
+                _topMatch.value = null
+                _uiState.value = SearchUiState.Idle
+            }
+            fetchSuggestions(trimmed)
+            return
+        }
+
+        if (_uiState.value is SearchUiState.Idle) {
+            fetchSuggestions(trimmed)
+        }
+        liveSearchController.onQueryChanged(trimmed, _selectedFilter.value)
+    }
+
+    private fun fetchSuggestions(trimmed: String) {
         suggestionJob = viewModelScope.launch {
             kotlinx.coroutines.delay(120L) // Responsive debounce for typing
             try {

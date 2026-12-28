@@ -156,6 +156,7 @@ fun SearchScreen(
     appViewModel: AppViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isLiveSearching by viewModel.isLiveSearching.collectAsStateWithLifecycle()
     val currentlyPlayingId by viewModel.currentlyPlayingId.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val searchResultsList by viewModel.searchResultsList.collectAsStateWithLifecycle()
@@ -370,15 +371,18 @@ fun SearchScreen(
                 )
             }
 
-            AnimatedContent(
-                targetState = uiState,
-                contentKey = { it::class },
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "search_content",
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clipToBounds()
-            ) { state ->
+            ) {
+                AnimatedContent(
+                    targetState = uiState,
+                    contentKey = { it::class },
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "search_content",
+                    modifier = Modifier.fillMaxSize()
+                ) { state ->
                 when (state) {
                     is SearchUiState.Idle -> {
                         val recentSearches by viewModel.searchHistory.collectAsStateWithLifecycle()
@@ -737,6 +741,22 @@ fun SearchScreen(
                             )
                         }
                     }
+                }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isLiveSearching && uiState !is SearchUiState.Loading,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(150)),
+                    modifier = Modifier.align(Alignment.TopCenter)
+                ) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.Transparent
+                    )
                 }
             }
         }
