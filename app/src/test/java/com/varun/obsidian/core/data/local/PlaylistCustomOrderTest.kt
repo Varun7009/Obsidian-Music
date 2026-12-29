@@ -91,4 +91,21 @@ class PlaylistCustomOrderTest {
         assertEquals(current.sortedBy { it.id }, snapshot.sortedBy { it.id })
         assertEquals(emptyMap<Long, Int>(), localPositions)
     }
+
+    // --- Restoring the source order ---
+
+    @Test
+    fun restoreSendsPhoneAddedSongsBackToTheEnd() {
+        // User order: local L first, then A. Restoring keeps A in the snapshot and moves L to the end.
+        val current = listOf(row(4, "L", 0, 0), row(1, "A", 1, 1))
+        val snapshot = orderedSnapshot(1L, current, listOf(row(0, "A", 1, 0)))
+        assertEquals(mapOf(4L to Int.MAX_VALUE), restoredLocalPositions(current, snapshot))
+    }
+
+    @Test
+    fun restoreLeavesRowsAlreadyAtTheEndAndSourceRowsAlone() {
+        val current = listOf(row(1, "A", 1, 0), row(4, "L", 0, Int.MAX_VALUE))
+        val snapshot = orderedSnapshot(1L, current, listOf(row(0, "A", 1, 0)))
+        assertEquals(emptyMap<Long, Int>(), restoredLocalPositions(current, snapshot))
+    }
 }

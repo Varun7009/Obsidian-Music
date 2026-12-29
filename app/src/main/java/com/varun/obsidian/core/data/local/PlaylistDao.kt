@@ -12,7 +12,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder, p.restoreSourceOrderPending 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
         ORDER BY p.isLikedSongs DESC, p.lastPlayedTimestamp DESC, p.id DESC
@@ -22,7 +22,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder, p.restoreSourceOrderPending 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND (
@@ -46,7 +46,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder, p.restoreSourceOrderPending 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND p.isLikedSongs = 0
@@ -68,7 +68,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder, p.restoreSourceOrderPending 
         FROM playlists p 
         WHERE p.isDownloadFolder = 1 
         ORDER BY p.lastPlayedTimestamp DESC, p.id DESC
@@ -157,20 +157,25 @@ interface PlaylistDao {
         val old = current.filter { it.occurrence != 0 }
         if (onlyIfEmpty && old.isNotEmpty()) return emptyList()
         val sourceSnapshot = orderedSnapshot(playlistId, current, tracks)
-        val ordered: Pair<List<PlaylistTrackEntity>, Map<Long, Int>> = if (parent.customOrder) {
-            customSyncOrder(current, sourceSnapshot)
-        } else {
-            sourceSnapshot to emptyMap<Long, Int>()
+        // A requested restore is applied here, inside the sync's own transaction, so a sync that
+        // fails, is cancelled or never runs leaves the custom order (and the flag) untouched.
+        val restoring = parent.customOrder && parent.restoreSourceOrderPending
+        val keepCustom = parent.customOrder && !restoring
+        val ordered: Pair<List<PlaylistTrackEntity>, Map<Long, Int>> = when {
+            keepCustom -> customSyncOrder(current, sourceSnapshot)
+            restoring -> sourceSnapshot to restoredLocalPositions(current, sourceSnapshot)
+            else -> sourceSnapshot to emptyMap<Long, Int>()
         }
         val snapshot = ordered.first
         val localPositions = ordered.second
         // With a custom order, rows are in source order but positions follow the user, so compare by row.
-        val unchanged = if (parent.customOrder) {
+        val unchanged = if (keepCustom) {
             old.sortedBy { it.id } == snapshot.sortedBy { it.id }
         } else {
             old == snapshot
         }
         localPositions.forEach { (rowId, position) -> setTrackPosition(playlistId, rowId, position) }
+        if (restoring) setCustomOrderState(playlistId, customOrder = false, restorePending = false)
         val results = if (unchanged) {
             List(snapshot.size) { -1L }
         } else {
@@ -213,12 +218,17 @@ interface PlaylistDao {
         customOrder(current, orderedRowIds).forEachIndexed { position, rowId ->
             setTrackPosition(playlistId, rowId, position)
         }
-        setCustomOrder(playlistId, true)
+        // A new hand-made order replaces any restore that was still waiting for a sync.
+        setCustomOrderState(playlistId, customOrder = true, restorePending = false)
         return true
     }
 
-    @Query("UPDATE playlists SET customOrder = :enabled WHERE id = :playlistId")
-    suspend fun setCustomOrder(playlistId: Long, enabled: Boolean)
+    @Query("UPDATE playlists SET customOrder = :customOrder, restoreSourceOrderPending = :restorePending WHERE id = :playlistId")
+    suspend fun setCustomOrderState(playlistId: Long, customOrder: Boolean, restorePending: Boolean)
+
+    /** Asks the next successful source sync to bring back the provider's order. */
+    @Query("UPDATE playlists SET restoreSourceOrderPending = 1 WHERE id = :playlistId AND customOrder = 1")
+    suspend fun requestSourceOrderRestore(playlistId: Long)
 
     @Query("SELECT COUNT(*) FROM playlist_tracks WHERE playlistId = :playlistId")
     fun getTrackCountForPlaylist(playlistId: Long): Flow<Int>
@@ -265,7 +275,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder, p.restoreSourceOrderPending 
         FROM playlists p 
         WHERE p.id = :playlistId 
         LIMIT 1
@@ -389,7 +399,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder, p.restoreSourceOrderPending 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
           AND (
@@ -413,7 +423,7 @@ interface PlaylistDao {
     @Query("""
         SELECT p.id, p.name, p.isLikedSongs, p.isDownloadFolder, p.coverArtUrl, 
                COALESCE((SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id), 0) AS trackCount, 
-               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder 
+               p.spotifyPlaylistId, p.syncState, p.syncProgress, p.syncTotal, p.lastPlayedTimestamp, p.customCoverUri, p.customOrder, p.restoreSourceOrderPending 
         FROM playlists p 
         WHERE p.isDownloadFolder = 0 
         ORDER BY p.isLikedSongs DESC, p.lastPlayedTimestamp DESC, p.id DESC
@@ -497,6 +507,19 @@ internal fun customSyncOrder(
         .mapNotNull { row -> positions[row.id]?.takeIf { it != row.sourcePosition }?.let { row.id to it } }
         .toMap()
     return snapshot to localPositions
+}
+
+/**
+ * Positions for phone-added rows when a custom order is dropped: back to the end, the place
+ * new local songs get in a playlist that follows its source.
+ */
+internal fun restoredLocalPositions(
+    current: List<PlaylistTrackEntity>, sourceSnapshot: List<PlaylistTrackEntity>
+): Map<Long, Int> {
+    val inSnapshot = sourceSnapshot.mapTo(HashSet()) { it.id }
+    return current
+        .filter { it.occurrence == 0 && it.id !in inSnapshot && it.sourcePosition != Int.MAX_VALUE }
+        .associate { it.id to Int.MAX_VALUE }
 }
 
 internal fun likeChanges(

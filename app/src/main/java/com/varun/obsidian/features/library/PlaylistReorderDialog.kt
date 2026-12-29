@@ -47,7 +47,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -71,6 +70,7 @@ import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.varun.obsidian.core.data.local.PlaylistTrackEntity
 import com.varun.obsidian.core.utils.ArtworkUtils
+import com.varun.obsidian.theme.ObsidianChrome
 
 /** Width of the drag handle on the right of each row; a touch here starts a drag right away. */
 private val HandleWidth = 56.dp
@@ -82,7 +82,7 @@ private val AutoScrollEdge = 88.dp
 private val AutoScrollMaxSpeedPerSecond = 1600.dp
 
 /**
- * Full-screen editor for a playlist's custom song order.
+ * Full-screen editor for a playlist's custom song order. Follows Light Mode via [ObsidianChrome].
  *
  * Drag a song by its handle (or long-press anywhere on the row) and drop it where it should go.
  * Holding a song near the top or bottom scrolls the list. Nothing is written until Save;
@@ -134,12 +134,14 @@ fun PlaylistReorderDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        // Edge-to-edge like the app's other full-screen dialogs (Android 15 enforces it); the
+        // status bar and navigation bar insets are padded below.
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF000000))
+                .background(ObsidianChrome.background)
                 .statusBarsPadding()
         ) {
             Row(
@@ -149,18 +151,18 @@ fun PlaylistReorderDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = Color.White)
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = ObsidianChrome.ink)
                 }
                 Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
                     Text(
                         text = "Edit order",
-                        color = Color.White,
+                        color = ObsidianChrome.ink,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = subtitle,
-                        color = Color.White.copy(alpha = 0.6f),
+                        color = ObsidianChrome.ink.copy(alpha = 0.6f),
                         fontSize = 13.sp,
                         maxLines = 2
                     )
@@ -233,7 +235,7 @@ fun PlaylistReorderDialog(
                     Row(
                         modifier = itemModifier
                             .fillMaxWidth()
-                            .background(if (isDragged) Color(0xFF1C1C1F) else Color(0xFF000000))
+                            .background(if (isDragged) ObsidianChrome.headerSurface else ObsidianChrome.background)
                             .semantics {
                                 customActions = buildList {
                                     if (index > 0) add(CustomAccessibilityAction("Move up") {
@@ -251,7 +253,7 @@ fun PlaylistReorderDialog(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color.White.copy(alpha = 0.08f)),
+                                .background(ObsidianChrome.detailControlFill),
                             contentAlignment = Alignment.Center
                         ) {
                             val thumb = track.thumbnailUrl.takeIf { it.isNotBlank() }
@@ -268,7 +270,7 @@ fun PlaylistReorderDialog(
                                 Icon(
                                     Icons.Rounded.MusicNote,
                                     contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.5f),
+                                    tint = ObsidianChrome.ink.copy(alpha = 0.5f),
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -280,7 +282,7 @@ fun PlaylistReorderDialog(
                         ) {
                             Text(
                                 text = track.title,
-                                color = Color.White,
+                                color = ObsidianChrome.ink,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -289,7 +291,7 @@ fun PlaylistReorderDialog(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = track.artist,
-                                color = Color.White.copy(alpha = 0.6f),
+                                color = ObsidianChrome.ink.copy(alpha = 0.6f),
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -302,7 +304,7 @@ fun PlaylistReorderDialog(
                             Icon(
                                 Icons.Rounded.DragHandle,
                                 contentDescription = "Drag to reorder ${track.title}",
-                                tint = Color.White.copy(alpha = 0.7f)
+                                tint = ObsidianChrome.ink.copy(alpha = 0.7f)
                             )
                         }
                     }

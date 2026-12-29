@@ -215,9 +215,12 @@ class PlaylistRepository @Inject constructor(
         }
     }
 
-    /** Stops keeping the hand-made order; the next source sync restores the provider's order. */
-    suspend fun clearCustomOrder(playlistId: Long) {
-        withContext(Dispatchers.IO) { playlistDao.setCustomOrder(playlistId, false) }
+    /**
+     * Marks the hand-made order to be dropped by the next successful source sync. The order is
+     * not touched here, so it survives a sync that fails, is cancelled or happens offline.
+     */
+    suspend fun requestSourceOrderRestore(playlistId: Long) {
+        withContext(Dispatchers.IO) { playlistDao.requestSourceOrderRestore(playlistId) }
     }
 
     suspend fun removeTrackFromPlaylist(playlistId: Long, videoId: String, occurrenceId: Long? = null) {

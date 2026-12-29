@@ -292,11 +292,14 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
-    /** Drops the custom order of a synced playlist and syncs to get the provider's order back. */
+    /**
+     * Asks for the provider's order back and starts a sync. The custom order is only dropped
+     * when that sync (or a later one) succeeds; see PlaylistDao.replaceRemoteTracks.
+     */
     fun restoreSourceOrder(onMessage: ((String) -> Unit)? = null) {
         if (playlistId == -1L) return
         viewModelScope.launch {
-            playlistRepository.clearCustomOrder(playlistId)
+            playlistRepository.requestSourceOrderRestore(playlistId)
             syncSourcePlaylist(onMessage)
         }
     }

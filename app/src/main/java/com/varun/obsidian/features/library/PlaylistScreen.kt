@@ -543,13 +543,13 @@ fun PlaylistScreen(
                                 if (canReorder) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(vertical = 4.dp),
-                                        color = Color.White.copy(alpha = 0.12f)
+                                        color = ObsidianChrome.detailInk.copy(alpha = 0.12f)
                                     )
                                     DropdownMenuItem(
                                         text = {
                                             Text(
                                                 text = "Edit order…",
-                                                color = Color.White,
+                                                color = ObsidianChrome.detailInk,
                                                 fontSize = 14.sp,
                                                 maxLines = 1
                                             )
@@ -558,7 +558,7 @@ fun PlaylistScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.DragHandle,
                                                 contentDescription = null,
-                                                tint = Color.White,
+                                                tint = ObsidianChrome.detailInk,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         },
@@ -573,7 +573,7 @@ fun PlaylistScreen(
                                         text = {
                                             Text(
                                                 text = "Use $sourceName order",
-                                                color = Color.White,
+                                                color = ObsidianChrome.detailInk,
                                                 fontSize = 14.sp,
                                                 maxLines = 1
                                             )
@@ -582,7 +582,7 @@ fun PlaylistScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.Refresh,
                                                 contentDescription = null,
-                                                tint = Color.White,
+                                                tint = ObsidianChrome.detailInk,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         },

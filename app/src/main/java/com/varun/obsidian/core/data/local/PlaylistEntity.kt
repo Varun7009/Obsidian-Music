@@ -22,7 +22,10 @@ data class PlaylistEntity(
     val customCoverUri: String? = null,
     // True once the user arranged songs by hand. Source syncs then keep that order and
     // add new songs at the end instead of restoring the provider's order.
-    @androidx.room.ColumnInfo(defaultValue = "0") val customOrder: Boolean = false
+    @androidx.room.ColumnInfo(defaultValue = "0") val customOrder: Boolean = false,
+    // Set by "Use Spotify/YouTube Music order". The next successful source sync restores the
+    // provider's order and clears both flags; until then the custom order stays.
+    @androidx.room.ColumnInfo(defaultValue = "0") val restoreSourceOrderPending: Boolean = false
 ) {
     internal fun canSyncSource(): Boolean {
         val tag = spotifyPlaylistId ?: return false
