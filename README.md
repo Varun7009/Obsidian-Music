@@ -8,6 +8,12 @@
   </p>
 
   <p align="center">
+    <a href="https://trendshift.io/repositories/208466?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-208466" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/208466" alt="Varun7009/Obsidian-Music | Trendshift" width="250" height="55"/></a>
+    &nbsp;&nbsp;
+    <a href="https://sourceforge.net/projects/obsidian-music.mirror/files/V3.5.4/ObsidianMusic-v3.5.4.apk/download"><img src="https://a.fsdn.com/con/app/sf-download-button" srcset="https://a.fsdn.com/con/app/sf-download-button?button_size=2x 2x" alt="Download Obsidian Music from SourceForge" width="276" height="48"/></a>
+  </p>
+
+  <p align="center">
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-GPLv3-blue.svg?style=for-the-badge" alt="GNU GPL v3.0" />
     </a>
@@ -45,6 +51,7 @@
 ## <a id="download"></a>Download
 
 - **Latest Release (`v3.5.4`):** [Download ObsidianMusic-v3.5.4.apk](https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.4/ObsidianMusic-v3.5.4.apk) (79.1 MB)
+- **SourceForge Mirror:** [Download v3.5.4 from SourceForge](https://sourceforge.net/projects/obsidian-music.mirror/files/V3.5.4/ObsidianMusic-v3.5.4.apk/download)
 - **All Releases:** [GitHub Releases](https://github.com/Varun7009/Obsidian-Music/releases)
 
 > Sideloading requires enabling *"Install unknown apps"* for the browser or file manager you download the APK with.
