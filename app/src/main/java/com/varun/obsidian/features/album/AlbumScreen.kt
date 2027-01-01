@@ -195,8 +195,8 @@ fun AlbumScreen(
                             if (allTracks.isNotEmpty()) {
                                 val totalSeconds = allTracks.sumOf { it.durationSeconds }
                                 val mins = totalSeconds / 60
-                                if (mins > 0) "Album • ${allTracks.size} tracks, ${mins} min"
-                                else "Album • ${allTracks.size} tracks"
+                                if (mins > 0) "Album • ${com.varun.obsidian.core.utils.countLabel(allTracks.size, "track")}, ${mins} min"
+                                else "Album • ${com.varun.obsidian.core.utils.countLabel(allTracks.size, "track")}"
                             } else "Album"
                         }
 

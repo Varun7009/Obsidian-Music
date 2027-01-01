@@ -4927,56 +4927,30 @@ fun QueueTrackItem(
 
         Box(modifier = Modifier.size(48.dp)) {
 
-            if (artworkUri.isNotEmpty()) {
-
-                val context = LocalContext.current
-
-                AsyncImage(
-
-                    model = remember(artworkUri) {
-
-                        ArtworkUtils.buildFastThumbnailModel(context, artworkUri, 144)
-
-                    },
-
-                    contentDescription = null,
-
-                    contentScale = ContentScale.Crop,
-
-                    modifier = Modifier
-
-                        .fillMaxSize()
-
-                        .clip(RoundedCornerShape(6.dp))
-
-                )
-
-            } else {
-
-                Box(
-
-                    modifier = Modifier
-
-                        .fillMaxSize()
-
-                        .clip(RoundedCornerShape(6.dp))
-
-                        .background(Color(0xFF1E212E)),
-
-                    contentAlignment = Alignment.Center
-
-                ) {
-
-                    Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(20.dp))
-
-                }
-
+            // Always drawn: local files report an artwork uri even when they have no embedded cover.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF1E212E)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(20.dp))
             }
-
+            if (artworkUri.isNotEmpty()) {
+                val context = LocalContext.current
+                AsyncImage(
+                    model = remember(artworkUri) {
+                        ArtworkUtils.buildFastThumbnailModel(context, artworkUri, 144)
+                    },
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(6.dp))
+                )
+            }
         }
-
-
-
         Spacer(modifier = Modifier.width(16.dp))
 
 
@@ -7247,7 +7221,7 @@ private fun PlayerQueueSheetDialog(
 
                     Text(
 
-                        text = "${playbackState.queueItems.size} tracks in queue",
+                        text = "${com.varun.obsidian.core.utils.countLabel(playbackState.queueItems.size, "track")} in queue",
 
                         style = MaterialTheme.typography.labelMedium,
 
@@ -8455,7 +8429,7 @@ private fun PlayerAddToPlaylistDialog(
 
                                         Text(
 
-                                            text = "${playlist.trackCount} songs",
+                                            text = com.varun.obsidian.core.utils.countLabel(playlist.trackCount, "song"),
 
                                             style = MaterialTheme.typography.bodyMedium,
 

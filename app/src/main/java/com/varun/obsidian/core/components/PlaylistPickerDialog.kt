@@ -273,7 +273,7 @@ fun ImportTargetPlaylistPickerDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${playlist.trackCount} songs",
+                                            text = com.varun.obsidian.core.utils.countLabel(playlist.trackCount, "song"),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = ObsidianChrome.neutral(Color(0xFF94A3B8), LightModalStyle.supporting)
                                         )

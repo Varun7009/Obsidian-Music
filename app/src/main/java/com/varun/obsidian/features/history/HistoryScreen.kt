@@ -248,7 +248,7 @@ fun HistoryScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = if (historyItems.isEmpty()) "Your listening activity will be tracked here" else "${historyItems.size} tracks played",
+                                        text = if (historyItems.isEmpty()) "Your listening activity will be tracked here" else "${com.varun.obsidian.core.utils.countLabel(historyItems.size, "track")} played",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = ObsidianChrome.ink.copy(alpha = 0.60f)
                                     )
@@ -1155,7 +1155,7 @@ private fun TopArtistsDetailPage(
                             Spacer(modifier = Modifier.height(4.dp))
 
                             Text(
-                                text = "${topArtist.totalPlays} total plays across ${topArtist.trackCount} tracks",
+                                text = "${com.varun.obsidian.core.utils.countLabel(topArtist.totalPlays, "total play")} across ${com.varun.obsidian.core.utils.countLabel(topArtist.trackCount, "track")}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ObsidianChrome.ink.copy(alpha = 0.75f)
                             )
@@ -1233,7 +1233,7 @@ private fun TopArtistsDetailPage(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${artist.trackCount} tracks in history",
+                            text = "${com.varun.obsidian.core.utils.countLabel(artist.trackCount, "track")} in history",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianChrome.ink.copy(alpha = 0.60f),
                             maxLines = 1,
