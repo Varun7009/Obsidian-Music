@@ -1409,6 +1409,11 @@ fun PlayerScreen(
         }
     }
     val effectiveLyricsOpen = mainContentState.isLyricsOpen && !isCollapsingToDock
+    // System back closes the lyrics first, like the on-screen X, instead of collapsing the whole player.
+    androidx.activity.compose.BackHandler(enabled = isPlayerActive && effectiveLyricsOpen) {
+        mainContentState.interactionCounter++
+        mainContentState.isLyricsOpen = false
+    }
     val lyricsAnimProgressState = androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (effectiveLyricsOpen) 1f else 0f,
         animationSpec = when {
@@ -2786,7 +2791,7 @@ fun PlayerScreen(
 
             useTimelineBackdropMorphTarget -> 0.dp
 
-            mainContentState.isLyricsOpen -> if (isLandscape) (safeEndInset + 16.dp) else 0.dp
+            mainContentState.isLyricsOpen -> if (isLandscape) (safeEndInset + 16.dp) else 28.dp // Same inset as the header buttons
 
             isExpandedShow -> 0.dp
 
