@@ -2,6 +2,7 @@
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 
 data class CuratedMoodInfo(
     val title: String,
@@ -9,6 +10,19 @@ data class CuratedMoodInfo(
 )
 
 object MoodCategoryCurator {
+
+    /** Card titles are always white; server colors such as yellow or pale blue need darkening to stay legible. */
+    internal fun readableUnderWhite(color: Color): Color {
+        var result = color
+        repeat(12) {
+            val contrast = 1.05f / (result.luminance() + 0.05f)
+            if (contrast >= MIN_TITLE_CONTRAST) return result
+            result = lerp(result, Color.Black, 0.1f)
+        }
+        return result
+    }
+
+    private const val MIN_TITLE_CONTRAST = 4.5f
 
     fun curate(item: MoodGenre): CuratedMoodInfo {
         val lower = item.title.lowercase().trim()
@@ -188,7 +202,7 @@ object MoodCategoryCurator {
                     word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
                 }
                 val colors = if (item.stripeColor != null) {
-                    val base = Color(item.stripeColor.toInt())
+                    val base = readableUnderWhite(Color(item.stripeColor.toInt()))
                     listOf(base, lerp(base, Color.Black, 0.2f))
                 } else {
                     val palettes = listOf(
