@@ -122,9 +122,9 @@ internal val GlassBorderBrush = Brush.linearGradient(
     )
 )
 
-internal val GlassFallbackColor = Color(0xFF121212).copy(alpha = 0.90f)
-internal val GlassBackgroundColor = Color(0xFF0F1117).copy(alpha = 0.38f)
-internal val GlassTintColor = Color.White.copy(alpha = 0.05f)
+internal val GlassFallbackColor = Color(0xFF101218).copy(alpha = 0.92f)
+internal val GlassBackgroundColor = Color(0xFF0B0C10).copy(alpha = 0.60f)
+internal val GlassTintColor = Color(0xFF0B0C10).copy(alpha = 0.42f)
 
 private val MinimalBarBorderBrush = Brush.linearGradient(
     colors = listOf(

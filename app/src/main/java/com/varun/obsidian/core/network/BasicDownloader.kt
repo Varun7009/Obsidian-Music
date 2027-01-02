@@ -1,5 +1,6 @@
 ﻿package com.varun.obsidian.core.network
 
+import com.varun.obsidian.core.sources.YouTubeInnertubeResolver
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
@@ -26,9 +27,12 @@ class BasicDownloader(@Suppress("UNUSED_PARAMETER") cacheDir: File? = null) : Do
 
         @Synchronized
         fun ensureInitialized(cacheDir: File? = null) {
+            // Do NOT force setFetchIosClient(true): let the extractor use its
+            // default VisionOS/Web extraction. Forcing iOS produced c=IOS URLs that failed
+            // HTTP 403 on every fallback retry in live device logs.
             runCatching {
                 org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
-                    .setFetchIosClient(true)
+                    .setFetchIosClient(false)
             }
             runCatching {
                 org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
@@ -41,15 +45,24 @@ class BasicDownloader(@Suppress("UNUSED_PARAMETER") cacheDir: File? = null) : Do
         }
     }
 
+    private val downloaderPool = ConnectionPool(4, 30, TimeUnit.SECONDS).also {
+        NetworkModule.registerConnectionPool(it)
+    }
+
     private val client = NetworkModule.sharedClient.newBuilder()
-        .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+        .connectionPool(downloaderPool)
+        // Short ping + 5s callTimeout
+        // so stale pooled HTTP/2 sockets fail fast and retry on a fresh socket.
         .pingInterval(5, TimeUnit.SECONDS)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .build()
+
+    class RateLimitedException(
+        val retryAfter: String?,
+        val url: String,
+    ) : IOException("HTTP 429 rate limited")
 
     @Throws(IOException::class, ReCaptchaException::class)
     override fun execute(request: Request): Response {
@@ -57,9 +70,15 @@ class BasicDownloader(@Suppress("UNUSED_PARAMETER") cacheDir: File? = null) : Do
         if (NEXT_ENDPOINT in request.url()) {
             return Response(200, "OK", emptyMap(), EMPTY_NEXT_RESPONSE, request.url())
         }
+        val playbackRequest = YouTubeInnertubeResolver.isYouTubeMediaHost(request.url()) &&
+            (request.url().contains("/watch?") || request.url().contains("/youtubei/v1/player"))
+        if (playbackRequest && YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) {
+            throw RateLimitedException(null, request.url())
+        }
         client.newCall(buildOkHttpRequest(request)).execute().use { response ->
             if (response.code == 429) {
-                throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+                if (playbackRequest) YouTubeInnertubeResolver.recordPlaybackRateLimit(response.header("Retry-After"))
+                throw RateLimitedException(response.header("Retry-After"), request.url())
             }
             return response.toNewPipeResponse(request)
         }

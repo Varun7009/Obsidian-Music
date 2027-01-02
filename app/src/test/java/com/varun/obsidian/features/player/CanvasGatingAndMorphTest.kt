@@ -57,6 +57,34 @@ class CanvasGatingAndMorphTest {
                 meteredConnection = false
             )
         )
+        assertFalse(
+            SpotifyRepository.shouldLoadSpotifyCanvas(
+                showCanvas = true,
+                prioritizeSpotifyCanvas = true,
+                spdcToken = "valid_spdc_token",
+                canvasOverCellular = false,
+                meteredConnection = true
+            )
+        )
+        assertFalse(
+            SpotifyRepository.shouldLoadSpotifyCanvas(
+                showCanvas = true,
+                prioritizeSpotifyCanvas = true,
+                spdcToken = "valid_spdc_token",
+                canvasOverCellular = false,
+                meteredConnection = null
+            )
+        )
+    }
+
+    @Test
+    fun isAnimatedArtworkAllowedOnNetwork_blocksCellularAndUnknownWhenStreamOverCellularOff() {
+        assertFalse(SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(showCanvas = false, canvasOverCellular = true, meteredConnection = false))
+        assertFalse(SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(showCanvas = true, canvasOverCellular = false, meteredConnection = true))
+        assertFalse(SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(showCanvas = true, canvasOverCellular = false, meteredConnection = null))
+        assertTrue(SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(showCanvas = true, canvasOverCellular = false, meteredConnection = false))
+        assertTrue(SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(showCanvas = true, canvasOverCellular = true, meteredConnection = true))
+        assertTrue(SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(showCanvas = true, canvasOverCellular = true, meteredConnection = null))
     }
 
     @Test

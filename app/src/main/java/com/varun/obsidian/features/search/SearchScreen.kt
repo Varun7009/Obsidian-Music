@@ -132,6 +132,7 @@ import com.varun.obsidian.core.components.elasticListOverscrollItem
 import com.varun.obsidian.core.components.pressableScale
 import com.varun.obsidian.core.components.tapHapticClickable
 import com.varun.obsidian.core.components.rememberElasticListOverscroll
+import com.varun.obsidian.core.components.shimmer
 import com.varun.obsidian.core.music.SearchResult
 import com.varun.obsidian.theme.GradientAEnd
 import com.varun.obsidian.theme.GradientAStart
@@ -156,6 +157,7 @@ fun SearchScreen(
     appViewModel: AppViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isSuggestionsLoading by viewModel.isSuggestionsLoading.collectAsStateWithLifecycle()
     val currentlyPlayingId by viewModel.currentlyPlayingId.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val searchResultsList by viewModel.searchResultsList.collectAsStateWithLifecycle()
@@ -221,10 +223,13 @@ fun SearchScreen(
         idleListState.scrollToItem(0, 0)
     }
 
+    var prevRecentSize by remember { mutableStateOf(recentSearches.size) }
     LaunchedEffect(recentSearches.size) {
-        if (recentSearches.isNotEmpty() && idleListState.firstVisibleItemIndex != 0) {
+        val currentSize = recentSearches.size
+        if (currentSize > prevRecentSize && idleListState.firstVisibleItemIndex != 0) {
             idleListState.scrollToItem(0, 0)
         }
+        prevRecentSize = currentSize
     }
 
     var handledReset by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0L) }
@@ -248,12 +253,12 @@ fun SearchScreen(
                 viewModel.performSearch(resultText)
                 focusManager.clearFocus()
                 kotlinx.coroutines.delay(1200)
-                voiceSearchManager.reset()
+                voiceSearchManager.resetIfTerminal()
             }
             is VoiceSearchState.Error -> {
                 // Keep the top banner visible for 4.5 seconds or until dismissed/retried
                 kotlinx.coroutines.delay(4500)
-                voiceSearchManager.reset()
+                voiceSearchManager.resetIfTerminal()
             }
             else -> {}
         }
@@ -391,8 +396,79 @@ fun SearchScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(top = 8.dp, bottom = LocalBottomChromeClearance.current)
                                 ) {
+                                    if (isSuggestionsLoading && searchSuggestions.isEmpty() && typeaheadResults.isEmpty()) {
+                                        items(count = 5, key = { "suggest_skel_$it" }) { idx ->
+                                            val titleFraction = when (idx % 5) {
+                                                0 -> 0.56f
+                                                1 -> 0.42f
+                                                2 -> 0.64f
+                                                3 -> 0.48f
+                                                else -> 0.36f
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .shimmer()
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(titleFraction)
+                                                        .height(14.dp)
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .shimmer()
+                                                )
+                                            }
+                                        }
+                                        item(key = "suggest_skel_divider") {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                                thickness = 0.5.dp,
+                                                color = MaterialTheme.obsidian.textPrimary.copy(alpha = 0.08f)
+                                            )
+                                        }
+                                        items(count = 2, key = { "ta_skel_$it" }) { idx ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .clip(if (idx == 0) CircleShape else RoundedCornerShape(8.dp))
+                                                        .shimmer()
+                                                )
+                                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth(if (idx == 0) 0.44f else 0.58f)
+                                                            .height(14.dp)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .shimmer()
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth(if (idx == 0) 0.28f else 0.36f)
+                                                            .height(11.dp)
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                            .shimmer()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     itemsIndexed(
-                                        items = searchSuggestions.take(4),
+                                        items = searchSuggestions.take(5),
                                         key = { index, term -> "suggest_${index}_$term" }
                                     ) { index, term ->
                                         val isQueryAction = index == 0
@@ -422,7 +498,7 @@ fun SearchScreen(
                                                     .elasticListOverscrollItem(typeaheadOverscroll, "typeahead_divider")
                                                     .padding(horizontal = 16.dp, vertical = 6.dp),
                                                 thickness = 0.5.dp,
-                                                color = Color.White.copy(alpha = 0.15f)
+                                                color = MaterialTheme.obsidian.textPrimary.copy(alpha = 0.08f)
                                             )
                                         }
                                         itemsIndexed(
@@ -430,8 +506,8 @@ fun SearchScreen(
                                             key = { index, it -> "ta_${it.type}_${it.videoId}_$index" }
                                         ) { index, result ->
                                             Box(modifier = Modifier.elasticListOverscrollItem(typeaheadOverscroll, "ta_${result.type}_${result.videoId}_$index")) {
-                                                when (result.type) {
-                                                    "artist" -> {
+                                                when (result.resolveBrowseKind()) {
+                                                    SearchBrowseKind.ARTIST -> {
                                                         TypeaheadBrowseRow(
                                                             item = result,
                                                             isCircle = true,
@@ -441,7 +517,7 @@ fun SearchScreen(
                                                             }
                                                         )
                                                     }
-                                                    "album" -> {
+                                                    SearchBrowseKind.ALBUM -> {
                                                         TypeaheadBrowseRow(
                                                             item = result,
                                                             isCircle = false,
@@ -451,7 +527,7 @@ fun SearchScreen(
                                                             }
                                                         )
                                                     }
-                                                    "playlist" -> {
+                                                    SearchBrowseKind.PLAYLIST -> {
                                                         TypeaheadBrowseRow(
                                                             item = result,
                                                             isCircle = false,
@@ -461,7 +537,7 @@ fun SearchScreen(
                                                             }
                                                         )
                                                     }
-                                                    else -> {
+                                                    SearchBrowseKind.SONG_OR_VIDEO -> {
                                                         TypeaheadSongRow(
                                                             song = result,
                                                             isCurrent = result.videoId == currentlyPlayingId,
@@ -828,11 +904,14 @@ private fun TopMatchCard(
     isBuffering: Boolean,
     onArtistNavigate: (String) -> Unit,
     onAlbumNavigate: (String) -> Unit,
+    onPlaylistNavigate: (String) -> Unit = {},
     onTrackClick: (SearchResult) -> Unit
 ) {
-    val isArtist = item.type == "artist" && (item.videoId.startsWith("UC") || item.videoId.startsWith("FE"))
-    val isAlbum = item.type == "album" && (item.videoId.startsWith("MPRE") || item.videoId.startsWith("OLAK5uy_"))
-    val isSong = !isArtist && !isAlbum
+    val browseKind = item.resolveBrowseKind()
+    val isArtist = browseKind == SearchBrowseKind.ARTIST
+    val isAlbum = browseKind == SearchBrowseKind.ALBUM
+    val isPlaylist = browseKind == SearchBrowseKind.PLAYLIST
+    val isSong = browseKind == SearchBrowseKind.SONG_OR_VIDEO
     val useLight = ObsidianChrome.lightMode
 
     FrostedGlassBox(
@@ -845,10 +924,11 @@ private fun TopMatchCard(
         borderWidth = 0.dp,
         blurRadius = 24.dp,
         onClick = {
-            when {
-                isArtist -> onArtistNavigate(item.videoId)
-                isAlbum -> onAlbumNavigate(item.videoId)
-                else -> onTrackClick(item)
+            when (browseKind) {
+                SearchBrowseKind.ARTIST -> onArtistNavigate(item.videoId)
+                SearchBrowseKind.ALBUM -> onAlbumNavigate(item.videoId)
+                SearchBrowseKind.PLAYLIST -> onPlaylistNavigate(item.videoId)
+                SearchBrowseKind.SONG_OR_VIDEO -> onTrackClick(item)
             }
         }
     ) {
@@ -911,9 +991,11 @@ private fun TopMatchCard(
                 text = when {
                     isArtist -> if (item.uploader.isNotBlank() && item.uploader != item.title && !item.uploader.equals("artist", ignoreCase = true)) item.uploader else "Artist"
                     isAlbum -> if (item.uploader.isNotBlank() && !item.uploader.equals("album", ignoreCase = true)) "Album • ${item.uploader}" else "Album"
+                    isPlaylist -> if (item.uploader.isNotBlank() && !item.uploader.equals("playlist", ignoreCase = true)) "Playlist • ${item.uploader}" else "Playlist"
                     else -> {
+                        val kindLabel = if (item.isVideo) "Video" else "Song"
                         val viewsPart = if (item.views > 0L) " • ${TrackNormalizer.formatViews(item.views)}" else ""
-                        if (item.uploader.isNotBlank()) "Song • ${item.uploader}$viewsPart" else "Song$viewsPart"
+                        if (item.uploader.isNotBlank()) "$kindLabel • ${item.uploader}$viewsPart" else "$kindLabel$viewsPart"
                     }
                 },
                 color = if (useLight) Color(0xFFCDD0DC) else MaterialTheme.obsidian.textSecondary,
@@ -950,7 +1032,11 @@ private fun TopMatchCard(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (isArtist) "Artist" else "Album",
+                    text = when {
+                        isArtist -> "Artist"
+                        isAlbum -> "Album"
+                        else -> "Playlist"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
@@ -966,12 +1052,10 @@ private fun TopMatchCard(
 private enum class SearchBrowseKind { SONG_OR_VIDEO, ARTIST, ALBUM, PLAYLIST }
 
 private fun SearchResult.resolveBrowseKind(): SearchBrowseKind = when {
-    (type == "artist" || videoId.startsWith("UC") || videoId.startsWith("FE")) &&
-        (videoId.startsWith("UC") || videoId.startsWith("FE")) -> SearchBrowseKind.ARTIST
-    (type == "album" || videoId.startsWith("MPRE") || videoId.startsWith("OLAK5uy_")) &&
-        (videoId.startsWith("MPRE") || videoId.startsWith("OLAK5uy_")) -> SearchBrowseKind.ALBUM
-    (type == "playlist" || type == "chart" || videoId.startsWith("VL") || videoId.startsWith("PL")) &&
-        (videoId.startsWith("VL") || videoId.startsWith("PL")) -> SearchBrowseKind.PLAYLIST
+    videoId.startsWith("UC") || videoId.startsWith("FE") -> SearchBrowseKind.ARTIST
+    videoId.startsWith("MPRE") || videoId.startsWith("OLAK") -> SearchBrowseKind.ALBUM
+    videoId.startsWith("VL") || videoId.startsWith("PL") ||
+        videoId.startsWith("RD") || videoId.startsWith("UU") -> SearchBrowseKind.PLAYLIST
     else -> SearchBrowseKind.SONG_OR_VIDEO
 }
 
@@ -979,19 +1063,22 @@ private data class SearchSection(val title: String?, val filter: SearchFilter?, 
 
 private fun searchSections(rows: List<SearchResult>, filter: SearchFilter): List<SearchSection> {
     if (filter != SearchFilter.ALL) return listOf(SearchSection(null, null, rows))
-    val audioSongs = rows.filter { it.type == "song" }
+    val byKind = rows.groupBy { it.resolveBrowseKind() }
+    val playable = byKind[SearchBrowseKind.SONG_OR_VIDEO].orEmpty()
+    val audioSongs = playable.filterNot { it.isVideo }
+    val videos = playable.filter { it.isVideo }
     val topSongs = if (audioSongs.size >= 8) {
         audioSongs.take(8)
     } else {
-        (audioSongs + rows.filter { it.type == "video" }).distinctBy { it.videoId }.take(8)
+        (audioSongs + videos).distinctBy { it.videoId }.take(8)
     }
     val topSongIds = topSongs.mapTo(HashSet()) { it.videoId }
     return listOf(
         SearchSection("Songs", SearchFilter.SONGS, topSongs),
-        SearchSection("Artists", SearchFilter.ARTISTS, rows.filter { it.type == "artist" }.take(6)),
-        SearchSection("Albums", SearchFilter.ALBUMS, rows.filter { it.type == "album" }.take(6)),
-        SearchSection("Videos", SearchFilter.VIDEOS, rows.filter { it.type == "video" && it.videoId !in topSongIds }.take(6)),
-        SearchSection("Playlists", SearchFilter.PLAYLISTS, rows.filter { it.type == "playlist" }.take(6)),
+        SearchSection("Artists", SearchFilter.ARTISTS, byKind[SearchBrowseKind.ARTIST].orEmpty().take(6)),
+        SearchSection("Albums", SearchFilter.ALBUMS, byKind[SearchBrowseKind.ALBUM].orEmpty().take(6)),
+        SearchSection("Videos", SearchFilter.VIDEOS, videos.filter { it.videoId !in topSongIds }.take(6)),
+        SearchSection("Playlists", SearchFilter.PLAYLISTS, byKind[SearchBrowseKind.PLAYLIST].orEmpty().take(6)),
     ).filter { it.rows.isNotEmpty() }
 }
 
@@ -1224,7 +1311,15 @@ fun RealSearchResults(
 ) {
     val listState = rememberLazyListState()
 
-    LaunchedEffect(listState, searchResults, loadingMore) {
+    val firstResultId = searchResults.firstOrNull()?.videoId
+    LaunchedEffect(filter, firstResultId) {
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    LaunchedEffect(listState, searchResults, loadingMore, filter) {
+        if (filter == SearchFilter.ALL) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
             (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) to layout.totalItemsCount
@@ -1285,6 +1380,7 @@ fun RealSearchResults(
                                     isBuffering = isBuffering && effectiveTopMatch.videoId == currentlyPlayingId,
                                     onArtistNavigate = onArtistNavigate,
                                     onAlbumNavigate = onAlbumNavigate,
+                                    onPlaylistNavigate = onPlaylistNavigate,
                                     onTrackClick = onTrackClick
                                 )
                                 Spacer(modifier = Modifier.height(14.dp))
@@ -1293,7 +1389,7 @@ fun RealSearchResults(
                     }
 
                     val rowsWithoutTopMatch = if (effectiveTopMatch != null &&
-                        effectiveTopMatch.type !in setOf("song", "video")
+                        effectiveTopMatch.resolveBrowseKind() != SearchBrowseKind.SONG_OR_VIDEO
                     ) {
                         searchResults.filter { it.videoId != effectiveTopMatch.videoId }
                     } else {
@@ -1693,7 +1789,7 @@ fun SearchHistoryItemRow(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Song • ${result.uploader}",
+                text = "${if (result.isVideo) "Video" else "Song"} • ${result.uploader}",
                 style = MaterialTheme.typography.bodyMedium.copy(color = ObsidianChrome.muted),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -2072,8 +2168,9 @@ private fun TypeaheadSongRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
+                val kindLabel = if (song.isVideo) "Video" else "Song"
                 val viewsPart = if (song.views > 0L) " • ${TrackNormalizer.formatViews(song.views)}" else ""
-                val displaySubtitle = if (song.uploader.isNotBlank()) "Song • ${song.uploader}$viewsPart" else "Song$viewsPart"
+                val displaySubtitle = if (song.uploader.isNotBlank()) "$kindLabel • ${song.uploader}$viewsPart" else "$kindLabel$viewsPart"
                 Text(
                     text = displaySubtitle,
                     style = MaterialTheme.typography.bodyMedium,
@@ -2105,8 +2202,11 @@ private fun TypeaheadBrowseRow(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val context = LocalContext.current
         AsyncImage(
-            model = item.thumbnailUrl,
+            model = remember(item.thumbnailUrl) {
+                ArtworkUtils.buildFastThumbnailModel(context, item.thumbnailUrl, 160)
+            },
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier

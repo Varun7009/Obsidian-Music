@@ -17,6 +17,8 @@ import android.media.AudioMixerAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -128,7 +130,7 @@ internal data class StreamRetryDecision(
  */
 internal class StreamRetryState(
     private val maxRetries: Int = 3,
-    private val exhaustedCooldownMs: Long = 120_000L,
+    private val exhaustedCooldownMs: Long = 30_000L,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private var currentMediaId: String? = null
@@ -170,11 +172,15 @@ internal class StreamRetryState(
     }
 
     fun onPlaybackStable(playingMs: Long) {
-        if (playingMs >= 12_000L) {
+        if (playingMs >= STABLE_PLAYBACK_RESET_MS) {
             attempts = 0
             currentMediaId?.let { exhaustedMediaIds.remove(it) }
             forceFreshNext = false
         }
+    }
+
+    private companion object {
+        const val STABLE_PLAYBACK_RESET_MS = 5_000L
     }
 
     fun onUserPlayRequested(mediaId: String?): Boolean {
@@ -184,6 +190,13 @@ internal class StreamRetryState(
             return true
         }
         return false
+    }
+
+    fun reset() {
+        currentMediaId = null
+        attempts = 0
+        forceFreshNext = false
+        exhaustedMediaIds.clear()
     }
 
     fun markExhausted(mediaId: String?) {
@@ -221,9 +234,9 @@ internal class StreamRetryState(
         // A fresh signed URL may repair a stale rejection. Do not cycle rejected requests
         // unless untried YouTube client profiles remain for rotation.
         val limit = when {
-            httpStatus == 401 || retryAfterMs > 10_000L -> 0
+            httpStatus == 401 || httpStatus == 429 || retryAfterMs > 10_000L -> 0
             httpStatus == 403 && allowClientRotation -> maxRetries
-            isNonRetryableHttpStatus(httpStatus) || httpStatus == 429 -> minOf(1, maxRetries)
+            isNonRetryableHttpStatus(httpStatus) -> minOf(1, maxRetries)
             else -> maxRetries
         }
         if (attempt > limit) {
@@ -291,7 +304,8 @@ internal fun shouldRenewWakeLock(
 
 internal enum class BufferingStallAction { NONE, FALLBACK_TO_YOUTUBE, REFRESH_STREAM }
 
-internal fun bufferingWatchdogTimeoutMs(isAlternativeSource: Boolean): Long = 14_000L
+internal fun bufferingWatchdogTimeoutMs(isAlternativeSource: Boolean): Long =
+    if (isAlternativeSource) 18_000L else 26_000L
 
 /**
  * Only prefetch the YouTube base cache bucket when playback won't try to start directly
@@ -308,6 +322,10 @@ class CacheOriginMismatchReopen(
     val requestUri: Uri,
     val mediaId: String,
     val reopenAsDirectYouTube: Boolean,
+    val resolvedUri: Uri? = null,
+    val resolvedHeaders: Map<String, String> = emptyMap(),
+    val isAlternative: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
 ) : java.io.IOException("Cache origin mismatch for $mediaId (direct=$reopenAsDirectYouTube)")
 
 internal fun selectBufferingStallAction(
@@ -434,20 +452,76 @@ internal fun shouldAdvanceQueueAfterTrackError(
  * instead of stalling playback with error toasts, while still pausing cleanly when
  * the user is offline, signed out, or actively rate-limited.
  */
+internal const val SLOW_INTERNET_STREAM_RESOLVE_TIMEOUT_MS = 120_000L
+
+internal fun isTrackPlayingSmoothly(isPlaying: Boolean, playbackState: Int): Boolean =
+    isPlaying && playbackState == Player.STATE_READY
+
+internal fun shouldStartLosslessUpgradeNow(
+    isPlaying: Boolean,
+    playbackState: Int,
+    isLocal: Boolean,
+    isBackgroundPaused: Boolean,
+): Boolean = !isLocal && !isBackgroundPaused && isTrackPlayingSmoothly(isPlaying, playbackState)
+
+internal fun shouldPrewarmNextTrackNow(
+    isPlaying: Boolean,
+    playbackState: Int,
+    bufferedPositionMs: Long,
+    currentPositionMs: Long,
+    durationMs: Long,
+    isBackgroundPaused: Boolean,
+    minBufferAheadMs: Long = 12_000L,
+): Boolean {
+    if (isBackgroundPaused || !isTrackPlayingSmoothly(isPlaying, playbackState)) return false
+    val bufferedAheadMs = (bufferedPositionMs - currentPositionMs).coerceAtLeast(0L)
+    val bufferedToEnd = durationMs > 0L && bufferedPositionMs >= (durationMs - 2_000L).coerceAtLeast(0L)
+    return bufferedAheadMs >= minBufferAheadMs || bufferedToEnd
+}
+
 internal fun shouldQuietlySkipOnTrackError(
     hasNextMediaItem: Boolean,
     isOffline: Boolean,
     reason: AudioStreamRepository.StreamFailureReason?,
     consecutiveErrorSkips: Int,
-    maxConsecutiveSkips: Int = 3,
+    maxConsecutiveSkips: Int = 4,
 ): Boolean {
     if (!hasNextMediaItem || isOffline || consecutiveErrorSkips >= maxConsecutiveSkips) return false
     return reason != AudioStreamRepository.StreamFailureReason.SESSION_EXPIRED &&
-        reason != AudioStreamRepository.StreamFailureReason.RATE_LIMITED
+        reason != AudioStreamRepository.StreamFailureReason.RATE_LIMITED &&
+        reason != AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION &&
+        reason != AudioStreamRepository.StreamFailureReason.EXTRACT_COOLDOWN
 }
+
+/** Brief same-track rebuffering is not an explicit pause. Never hold a stale track. */
+internal fun shouldHoldDiscordPresenceDuringBuffering(
+    previousMediaId: String?,
+    previousPlaying: Boolean,
+    currentMediaId: String,
+    isPlaying: Boolean,
+    playWhenReady: Boolean,
+    playbackState: Int,
+    suppressionReason: Int,
+): Boolean =
+    previousPlaying && previousMediaId == currentMediaId && !isPlaying && playWhenReady &&
+        playbackState == Player.STATE_BUFFERING &&
+        suppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
 
 internal fun needsPlaybackForeground(hasItem: Boolean, playWhenReady: Boolean, state: Int): Boolean =
     hasItem && playWhenReady && (state == Player.STATE_BUFFERING || state == Player.STATE_READY)
+
+internal fun shouldDismissSessionOnTaskRemoved(
+    isPlaying: Boolean,
+    playWhenReady: Boolean,
+    playbackState: Int,
+    isAndroidAutoActive: Boolean,
+): Boolean {
+    if (isAndroidAutoActive) return false
+    val isMusicActive = (isPlaying || playWhenReady) &&
+        playbackState != Player.STATE_IDLE &&
+        playbackState != Player.STATE_ENDED
+    return !isMusicActive
+}
 
 internal enum class ForegroundStartDisposition {
     KEEP_ACTIVE,
@@ -648,9 +722,13 @@ internal fun isEofThrowable(error: Throwable?): Boolean =
                 it.message?.contains("EOFException", ignoreCase = true) == true
         }
 
+internal fun isContainerCorruptionErrorCode(errorCode: Int): Boolean =
+    errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+        errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+
 internal fun shouldForceFreshOnPlaybackError(error: Throwable?): Boolean {
     if (isEofThrowable(error)) return true
-    if (error is PlaybackException && error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED) {
+    if (error is PlaybackException && isContainerCorruptionErrorCode(error.errorCode)) {
         return true
     }
     val statusCode = httpResponseCodeOf(error)
@@ -696,6 +774,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
     @Inject lateinit var autoPlaybackResolver: AutoPlaybackResolver
     @Inject lateinit var autoSearchHandler: AutoSearchHandler
     @Inject lateinit var autoConnectionTracker: AutoConnectionTracker
+    @Inject lateinit var discordRpcManager: com.varun.obsidian.core.social.discord.DiscordRpcManager
 
     // ── Dual-player architecture ──────────────────────────────────────────────
     /** Player A — active player bound to MediaSession at startup. */
@@ -725,12 +804,17 @@ class ObsidianPlaybackService : MediaLibraryService() {
     private val transitionFilterProcessorB = TransitionFilterProcessor()
     private lateinit var playerListener: Player.Listener
     private lateinit var telemetryListener: androidx.media3.exoplayer.analytics.AnalyticsListener
-    private var verboseAnalyticsListener: androidx.media3.exoplayer.analytics.AnalyticsListener? = null
+    private var deckAnalyticsListenerA: androidx.media3.exoplayer.analytics.AnalyticsListener? = null
+    private var deckAnalyticsListenerB: androidx.media3.exoplayer.analytics.AnalyticsListener? = null
+    private val audioInputFormatChangeCountA = java.util.concurrent.atomic.AtomicLong(0L)
+    private val audioInputFormatChangeCountB = java.util.concurrent.atomic.AtomicLong(0L)
     private var precisionAudioSinkA: PrecisionAudioSink? = null
     private var precisionAudioSinkB: PrecisionAudioSink? = null
     private var activeUpgradeJob: Job? = null
     private var manualQualityJob: Job? = null
     private val autoHotSwapRetryCounts = boundedLruMap<String, Int>(128)
+    private val autoHotSwapCooldownUntilMs = boundedLruMap<String, Long>(128)
+    private val HOT_SWAP_TIMEOUT_COOLDOWN_MS = 25_000L
     private val serviceToastThrottle = ServiceToastThrottle()
     private val mainToastHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var activeServiceToast: android.widget.Toast? = null
@@ -753,8 +837,14 @@ class ObsidianPlaybackService : MediaLibraryService() {
 
     // ── Bounded error recovery ──
     private val streamRetryState = StreamRetryState(maxRetries = MAX_STREAM_RETRIES)
+    private val networkRouteChangeListener: () -> Unit = {
+        serviceScope.launch(Dispatchers.Main) {
+            streamRetryState.reset()
+        }
+    }
     private var errorRecoveryJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
+    private var discordBufferingGraceJob: Job? = null
     private var directWindowJob: Job? = null
     private var radioPrefetchJob: Job? = null
     private var radioGeneration = -1L
@@ -767,6 +857,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
     private val directFallbackMediaIds = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile private var lastObservedMediaId: String? = null
     @Volatile private var resolvingMediaId: String? = null
+    private var pendingSpeculativeWorkEntryId: String? = null
 
     private companion object {
         const val MAX_STREAM_RETRIES = 3
@@ -774,10 +865,10 @@ class ObsidianPlaybackService : MediaLibraryService() {
         const val WAKELOCK_TIMEOUT_MS = 60 * 60 * 1000L
         const val WAKELOCK_RENEW_INTERVAL_MS = 15 * 60 * 1000L
         const val ALT_BUFFERING_STALL_TIMEOUT_MS = 6_000L
-        const val BUFFERING_STALL_TIMEOUT_MS = 14_000L
-        const val STREAM_RESOLVE_TIMEOUT_MS = 20_000L
+        const val BUFFERING_STALL_TIMEOUT_MS = 26_000L
+        const val STREAM_RESOLVE_TIMEOUT_MS = SLOW_INTERNET_STREAM_RESOLVE_TIMEOUT_MS
         const val DEFAULT_STREAM_USER_AGENT =
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+            com.varun.obsidian.core.sources.YouTubeInnertubeResolver.WEB_USER_AGENT
 
         val PREFER_SOFTWARE: MediaCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
             val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(
@@ -817,14 +908,18 @@ class ObsidianPlaybackService : MediaLibraryService() {
         }
         NerdStats.recordPlaybackState(playbackLabel)
         val transitionActive = ::crossfadeEngine.isInitialized && crossfadeEngine.isTransitionOrHoldActive
-        // ExoPlayer's C.WAKE_MODE_NETWORK already holds CPU + Wi-Fi locks during steady playback;
-        // only acquire the manual CPU WakeLock to bridge dual-player crossfade handoffs.
-        val hold = player != null && transitionActive && shouldHoldPlaybackLocks(
+        val bufferingActive = player != null &&
+            player.playWhenReady &&
+            player.playbackState == Player.STATE_BUFFERING &&
+            player.playerError == null
+        // ExoPlayer's C.WAKE_MODE_NETWORK handles steady playback; hold the manual CPU WakeLock
+        // during dual-player crossfade handoffs and active buffering/reconnects so OEM Doze won't stall recovery.
+        val hold = player != null && (transitionActive || bufferingActive) && shouldHoldPlaybackLocks(
             isPlaying = player.isPlaying,
             playWhenReady = player.playWhenReady,
             playbackState = player.playbackState,
             hasError = player.playerError != null,
-            isTransitionActive = true,
+            isTransitionActive = transitionActive || bufferingActive,
         )
         if (hold) {
             lockReleaseJob?.cancel()
@@ -836,12 +931,16 @@ class ObsidianPlaybackService : MediaLibraryService() {
                         delay(WAKELOCK_RENEW_INTERVAL_MS)
                         val latest = activePlayerOrNull()
                         val latestTransition = ::crossfadeEngine.isInitialized && crossfadeEngine.isTransitionOrHoldActive
-                        val stillHold = latest != null && latestTransition && shouldHoldPlaybackLocks(
+                        val latestBuffering = latest != null &&
+                            latest.playWhenReady &&
+                            latest.playbackState == Player.STATE_BUFFERING &&
+                            latest.playerError == null
+                        val stillHold = latest != null && (latestTransition || latestBuffering) && shouldHoldPlaybackLocks(
                             isPlaying = latest.isPlaying,
                             playWhenReady = latest.playWhenReady,
                             playbackState = latest.playbackState,
                             hasError = latest.playerError != null,
-                            isTransitionActive = true,
+                            isTransitionActive = latestTransition || latestBuffering,
                         )
                         if (!stillHold) break
                         acquireLocks()
@@ -1021,14 +1120,15 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 }
                 BufferingStallAction.REFRESH_STREAM -> {
                     Log.w("ObsidianService", "Buffering stalled >${timeoutMs}ms for $watchedId (isAlt=$isAlt); re-preparing at ${curPos}ms")
+                    // Do not poison failedStreamUrls just because buffering was slow on a VPN;
+                    // refresh stream URL resolution without wiping partial valid cache bytes mid-open.
                     if (!isAlt) {
-                        StreamContainer.lastServedUrl(watchedId)?.let { failedUrl ->
-                            audioStreamRepository.markStreamFailed(watchedId, failedUrl)
-                        }
                         audioStreamRepository.invalidateStreamOnly(watchedId)
                     }
-                    liveItem.localConfiguration?.uri?.let { stalledUri ->
-                        serviceScope.launch(Dispatchers.IO) { AudioCache.discard(stalledUri, keepComplete = true) }
+                    if (curPos == 0L) {
+                        liveItem.localConfiguration?.uri?.let { stalledUri ->
+                            AudioCache.requestDirtyDiscard(AudioCache.cacheKeyOf(stalledUri))
+                        }
                     }
                     live.stop()
                     if (curPos > 0L) live.seekTo(idx, curPos)
@@ -1098,9 +1198,9 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 stallRecoveriesOnTrack == 0 && consecutiveTrackSkipsOnError == 0)) return
         val retryKey = streamRetryKey(player.currentMediaItem) ?: return
         stablePlaybackJob = serviceScope.launch {
-            delay(12_000L)
+            delay(5_000L)
             if (activePlayerOrNull() !== player || !player.isPlaying || streamRetryKey(player.currentMediaItem) != retryKey) return@launch
-            streamRetryState.onPlaybackStable(playingMs = 12_000L)
+            streamRetryState.onPlaybackStable(playingMs = 5_000L)
             stallRecoveriesOnTrack = 0
             consecutiveTrackSkipsOnError = 0
         }
@@ -1141,6 +1241,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
     private lateinit var sharedDataSourceFactory: androidx.media3.datasource.DataSource.Factory
     private val manifestSequence = java.util.concurrent.atomic.AtomicLong()
     private val pendingManifests = java.util.concurrent.ConcurrentHashMap<String, ManifestTypeRequired>()
+    private val pendingOriginReopens = java.util.concurrent.ConcurrentHashMap<String, CacheOriginMismatchReopen>()
     private var isRebuildingPlayers = false
     private var configuredFloatOutput = false
     private var outputReconfigureJob: kotlinx.coroutines.Job? = null
@@ -1160,6 +1261,43 @@ class ObsidianPlaybackService : MediaLibraryService() {
 
     private fun effectiveSkipSilenceEnabled(): Boolean =
         !userPreferencesManager.bitPerfectMode && userPreferencesManager.skipSilenceEnabled
+
+    private fun activePrecisionSinkOrNull(): PrecisionAudioSink? {
+        val active = activePlayerOrNull() ?: return precisionAudioSinkA
+        return if (active === playerB) precisionAudioSinkB ?: precisionAudioSinkA else precisionAudioSinkA
+    }
+
+    /**
+     * Performs a brief real pause -> resume ONLY when a playback feature (Spatial Audio,
+     * Output Precision, or Bit-Perfect) genuinely changed active audio state on a supported route.
+     */
+    private fun confirmAudioPipelineTogglePauseResume() {
+        val player = activePlayerOrNull() ?: return
+        if (!player.isPlaying) return
+        if (::crossfadeEngine.isInitialized &&
+            (crossfadeEngine.isTransitionOrHoldActive || crossfadeEngine.isHotSwappingActive)
+        ) return
+        val entryId = player.currentMediaItem?.queueEntryId() ?: return
+        togglePauseResumeJob?.cancel()
+        togglePauseResumeJob = serviceScope.launch {
+            isTogglePauseResumeInProgress = true
+            try {
+                val p = activePlayerOrNull() ?: return@launch
+                if (p.currentMediaItem?.queueEntryId() != entryId || !p.isPlaying) return@launch
+                p.pause()
+                delay(160L)
+                val after = activePlayerOrNull() ?: return@launch
+                if (after.currentMediaItem?.queueEntryId() == entryId &&
+                    after.playbackState != Player.STATE_IDLE &&
+                    !after.playWhenReady
+                ) {
+                    after.play()
+                }
+            } finally {
+                isTogglePauseResumeInProgress = false
+            }
+        }
+    }
 
     private fun applySkipSilenceSetting() {
         val enabled = effectiveSkipSilenceEnabled()
@@ -1465,6 +1603,96 @@ class ObsidianPlaybackService : MediaLibraryService() {
             .build()
     }
 
+    // ── Unified audio focus manager (pauses active & crossfade decks on other apps/calls; ducks on notifications) ──
+    @Volatile private var hasAudioFocus = false
+    @Volatile private var pausedForTransientFocus = false
+    @Volatile private var isPausingForAudioFocusLoss = false
+    @Volatile private var isTogglePauseResumeInProgress = false
+    private var togglePauseResumeJob: Job? = null
+    private var audioFocusRequest: android.media.AudioFocusRequest? = null
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                pausedForTransientFocus = false
+                pauseAllForAudioFocusLoss()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                hasAudioFocus = false
+                val currentlyPlaying = (activePlayerOrNull()?.playWhenReady == true)
+                if (currentlyPlaying) {
+                    pausedForTransientFocus = true
+                }
+                pauseAllForAudioFocusLoss()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Notification pings / short system sounds: keep playing; Android ducks volume automatically.
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                if (pausedForTransientFocus) {
+                    pausedForTransientFocus = false
+                    activePlayerOrNull()?.let { p ->
+                        if (p.playbackState != Player.STATE_IDLE && !p.playWhenReady) {
+                            p.playWhenReady = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pauseAllForAudioFocusLoss() {
+        isPausingForAudioFocusLoss = true
+        try {
+            if (::crossfadeEngine.isInitialized) {
+                crossfadeEngine.pauseForAudioFocusLoss()
+            } else {
+                activePlayerOrNull()?.playWhenReady = false
+                playerB?.playWhenReady = false
+            }
+        } finally {
+            isPausingForAudioFocusLoss = false
+        }
+    }
+
+    private fun requestPlaybackAudioFocus(): Boolean {
+        val manager = audioManager ?: return true
+        if (hasAudioFocus) return true
+        val granted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(platformMediaAudioAttributes())
+                .setAcceptsDelayedFocusGain(true)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(audioFocusChangeListener, Handler(Looper.getMainLooper()))
+                .build()
+                .also { audioFocusRequest = it }
+            manager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else {
+            @Suppress("DEPRECATION")
+            manager.requestAudioFocus(
+                audioFocusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN,
+            ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+        hasAudioFocus = granted
+        return granted
+    }
+
+    private fun abandonPlaybackAudioFocus() {
+        val manager = audioManager ?: return
+        hasAudioFocus = false
+        pausedForTransientFocus = false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { runCatching { manager.abandonAudioFocusRequest(it) } }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching { manager.abandonAudioFocus(audioFocusChangeListener) }
+        }
+    }
+
     private fun createPlayer(
         renderersFactory: DefaultRenderersFactory,
         handleAudioFocus: Boolean
@@ -1483,18 +1711,27 @@ class ObsidianPlaybackService : MediaLibraryService() {
                         override fun getRetryDelayMsFor(
                             loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
                         ): Long {
-                            // Hand rejected URLs to the existing track recovery path immediately.
-                            if (shouldSkipPassthroughFallback(httpResponseCodeOf(loadErrorInfo.exception)) ||
+                            val statusCode = httpResponseCodeOf(loadErrorInfo.exception)
+                            val longRetryAfter = statusCode != null &&
+                                statusCode in 500..599 &&
+                                retryAfterDelayMsOf(loadErrorInfo.exception, 0L) > 5_000L
+                            // Hand permanently rejected or long-throttled URLs to track recovery immediately;
+                            // allow up to 3 lightweight native retries for transient IO and brief 5xx blips.
+                            if (isNonRetryableHttpStatus(statusCode) ||
+                                statusCode == 429 ||
+                                longRetryAfter ||
                                 findCausalException<ManifestTypeRequired>(loadErrorInfo.exception) != null ||
                                 findCausalException<CacheOriginMismatchReopen>(loadErrorInfo.exception) != null ||
                                 findCausalException<AudioStreamRepository.NonRetryableStreamException>(loadErrorInfo.exception) != null ||
-                                loadErrorInfo.errorCount > 1
+                                loadErrorInfo.errorCount > 3
                             ) return C.TIME_UNSET
+                            // Keep Media3's default 1s / 2s / 3s backoff (up to 3 tries)
+                            // for transient IO/timeouts.
                             return super.getRetryDelayMsFor(loadErrorInfo)
                         }
                     })
             )
-            .setAudioAttributes(sharedAudioAttributes, handleAudioFocus)
+            .setAudioAttributes(sharedAudioAttributes, false)
             .setHandleAudioBecomingNoisy(handleAudioFocus)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setLoadControl(createLoadControl())
@@ -1559,11 +1796,16 @@ class ObsidianPlaybackService : MediaLibraryService() {
 
                 oldActive.removeListener(playerListener)
                 oldStandby?.removeListener(playerListener)
+                isTogglePauseResumeInProgress = true
                 oldActive.playWhenReady = false
+                if (wasPlaying) {
+                    delay(140L)
+                }
                 configuredFloatOutput = isFloat
                 playerA = newPlayerA
                 playerB = null
                 precisionAudioSinkB = null
+                attachDeckAnalyticsListener(newPlayerA, isDeckA = true)
                 transferActiveAnalyticsListeners(oldActive, newPlayerA)
                 mediaSession?.let { session ->
                     val facade = sessionFacade
@@ -1608,6 +1850,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 Log.e("ObsidianService", "Failed to rebuild players for OutputPrecision: $mode", e)
             } finally {
                 isRebuildingPlayers = false
+                isTogglePauseResumeInProgress = false
             }
         }
     }
@@ -1620,6 +1863,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
             stopSafelyAfterForegroundStart()
             return
         }
+        com.varun.obsidian.core.network.AndroidNetworkKey.addRouteChangeListener(networkRouteChangeListener)
 
         val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
         wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Obsidian::PlaybackWakeLock")?.apply {
@@ -1733,14 +1977,14 @@ class ObsidianPlaybackService : MediaLibraryService() {
         // No factory-level user agent: set per-request to avoid contradictory duplicate headers
         val httpDataSourceFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient)
 
-        // Adaptive chunk sizes: 256KB on Data Saver/Low (arrives 4x faster), 512KB on Medium, 1024KB on High/Lossless
+        // Adaptive chunk sizes: 256KB on Data Saver/Low, 512KB on Medium/High (Opus/AAC), 1024KB reserved for Lossless
         val chunkedDataSourceFactory = ChunkedDataSource.Factory(
             upstream = httpDataSourceFactory,
             chunkBytesProvider = {
                 when (userPreferencesManager.effectiveAudioQuality) {
                     com.varun.obsidian.core.settings.AudioQuality.LOW -> 256L * 1024L
-                    com.varun.obsidian.core.settings.AudioQuality.MEDIUM -> 512L * 1024L
-                    com.varun.obsidian.core.settings.AudioQuality.HIGH,
+                    com.varun.obsidian.core.settings.AudioQuality.MEDIUM,
+                    com.varun.obsidian.core.settings.AudioQuality.HIGH -> 512L * 1024L
                     com.varun.obsidian.core.settings.AudioQuality.LOSSLESS,
                     com.varun.obsidian.core.settings.AudioQuality.MONOCHROME_LOSSLESS -> 1024L * 1024L
                 }
@@ -1749,7 +1993,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 com.varun.obsidian.core.sources.YouTubeInnertubeResolver.maxRangeBytesForStreamUrl(url)
             },
             onStreamRefused = { url, statusCode ->
-                val vid = StreamContainer.mediaIdForUrl(url) ?: resolvingMediaId
+                val vid = StreamContainer.mediaIdForUrl(url)
                 audioStreamRepository.onStreamHttpRefused(url, statusCode, vid)
             },
         )
@@ -1767,13 +2011,37 @@ class ObsidianPlaybackService : MediaLibraryService() {
                     val videoId = dataSpec.uri.host
                     if (videoId != null) {
                         val manifestKey = dataSpec.uri.toString()
-                        pendingManifests[manifestKey]?.let { ready ->
+                        pendingManifests.remove(manifestKey)?.let { ready ->
                             StreamContainer.served(videoId, ready.resolvedUri.toString())
                             return@Resolver dataSpec.buildUpon()
                                 .setUri(ready.resolvedUri)
                                 .setHttpRequestHeaders(dataSpec.httpRequestHeaders + ready.headers)
                                 .build()
                         }
+                        pendingOriginReopens.remove(manifestKey)
+                            ?.takeIf {
+                                it.resolvedUri != null &&
+                                    (System.currentTimeMillis() - it.createdAtMs) <= 20_000L
+                            }
+                            ?.let { pending ->
+                                val resolvedUri = pending.resolvedUri!!
+                                val resolvedUrl = resolvedUri.toString()
+                                StreamContainer.served(videoId, resolvedUrl)
+                                AudioCache.recordServed(
+                                    dataSpec = dataSpec,
+                                    resolvedUrl = resolvedUrl,
+                                    isAlternative = pending.isAlternative,
+                                )
+                                val ready = dataSpec.buildUpon()
+                                    .setUri(resolvedUri)
+                                    .setHttpRequestHeaders(dataSpec.httpRequestHeaders + pending.resolvedHeaders)
+                                    .build()
+                                val manifestMime = StreamContainer.manifestMimeOf(resolvedUrl)
+                                if (manifestMime != null && dataSpec.uri.getQueryParameter("manifest_reopen") == null) {
+                                    throw ManifestTypeRequired(dataSpec.uri, ready.uri, ready.httpRequestHeaders, manifestMime)
+                                }
+                                return@Resolver ready
+                            }
                         if (AudioStreamRepository.isNonYouTubeMediaId(videoId)) {
                             throw java.io.IOException("Cannot resolve non-YouTube mediaId via youtube:// scheme ($videoId)")
                         }
@@ -1813,25 +2081,6 @@ class ObsidianPlaybackService : MediaLibraryService() {
                         if (stream != null) {
                             val isAltServed = StreamContainer.isAlternative(videoId, stream.url)
                             StreamContainer.served(videoId, stream.url)
-                            val originOk = AudioCache.recordServed(
-                                dataSpec = dataSpec,
-                                resolvedUrl = stream.url,
-                                isAlternative = isAltServed,
-                            )
-                            if (!originOk && dataSpec.uri.getQueryParameter("direct") == null &&
-                                dataSpec.uri.getQueryParameter("fallback") == null &&
-                                dataSpec.uri.getQueryParameter("manifest_reopen") == null &&
-                                (dataSpec.uri.getQueryParameter(QualityUpgrade.MARKER)?.removePrefix("hifi-")?.toIntOrNull() ?: 0) < 3
-                            ) {
-                                // Stop before CacheDataSource appends mismatched container bytes into the locked span.
-                                throw CacheOriginMismatchReopen(
-                                    requestUri = dataSpec.uri,
-                                    mediaId = videoId,
-                                    reopenAsDirectYouTube = !isAltServed,
-                                )
-                            }
-                            val inferredHeaders =
-                                com.varun.obsidian.core.sources.YouTubeInnertubeResolver.clientHeadersForStreamUrl(stream.url)
                             val effectiveHeaders = com.varun.obsidian.core.sources.StreamHealthProber
                                 .mergeHeadersForProbe(stream.url, stream.headers)
                             val builder = dataSpec.buildUpon()
@@ -1841,8 +2090,9 @@ class ObsidianPlaybackService : MediaLibraryService() {
                             val isLocalStream = AudioStreamRepository.isLocalMediaId(videoId) ||
                                 stream.url.startsWith("file:") ||
                                 stream.url.startsWith("content:")
-                            if (effectiveHeaders.isNotEmpty() || (!hasUserAgent && !isLocalStream) || inferredHeaders.isNotEmpty()) {
-                                val combinedHeaders = HashMap<String, String>(dataSpec.httpRequestHeaders).apply {
+                            if (effectiveHeaders.isNotEmpty() || (!hasUserAgent && !isLocalStream)) {
+                                val combinedHeaders = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER).apply {
+                                    putAll(dataSpec.httpRequestHeaders)
                                     putAll(effectiveHeaders)
                                     if (!hasUserAgent && !isLocalStream) {
                                         put("User-Agent", DEFAULT_STREAM_USER_AGENT)
@@ -1851,6 +2101,27 @@ class ObsidianPlaybackService : MediaLibraryService() {
                                 builder.setHttpRequestHeaders(combinedHeaders)
                             }
                             val ready = builder.build()
+                            val canReopenIsolated = dataSpec.uri.getQueryParameter("direct") == null &&
+                                dataSpec.uri.getQueryParameter("fallback") == null &&
+                                dataSpec.uri.getQueryParameter("manifest_reopen") == null &&
+                                (dataSpec.uri.getQueryParameter(QualityUpgrade.MARKER)?.removePrefix("hifi-")?.toIntOrNull() ?: 0) < 3
+                            val originOk = AudioCache.recordServed(
+                                dataSpec = dataSpec,
+                                resolvedUrl = stream.url,
+                                isAlternative = isAltServed,
+                                markDirtyOnMismatch = !canReopenIsolated,
+                            )
+                            if (!originOk && canReopenIsolated) {
+                                // Reuse the already-resolved stream in an isolated bucket without re-resolving or wiping valid cache.
+                                throw CacheOriginMismatchReopen(
+                                    requestUri = dataSpec.uri,
+                                    mediaId = videoId,
+                                    reopenAsDirectYouTube = !isAltServed,
+                                    resolvedUri = ready.uri,
+                                    resolvedHeaders = ready.httpRequestHeaders,
+                                    isAlternative = isAltServed,
+                                )
+                            }
                             val manifestMime = StreamContainer.manifestMimeOf(stream.url)
                             if (manifestMime != null &&
                                 dataSpec.uri.getQueryParameter("manifest_reopen") == null
@@ -1861,19 +2132,23 @@ class ObsidianPlaybackService : MediaLibraryService() {
                             return@Resolver ready
                         } else {
                             val cm = getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
-                            val isOnline = cm?.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                            val isOnline = cm?.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true ||
+                                userPreferencesManager.currentDefaultNetworkConnected() == true
                             if (!isOnline) {
                                 val msg = if (preferLocalDownload) {
                                     "Downloaded file is missing or unreadable. Reconnect to stream or re-download it."
                                 } else {
                                     "This song is not downloaded and you are offline."
                                 }
-                                showPlaybackErrorToast(msg)
+                                if (!isStandbyRequest) {
+                                    showPlaybackErrorToast(msg)
+                                }
+                                throw java.net.UnknownHostException(msg)
                             }
-                            audioStreamRepository.failureReasonAfterEmptyStream(videoId, isStandby = isStandbyRequest)?.let { reason ->
+                            audioStreamRepository.activeFailureReason(videoId)?.let { reason ->
                                 throw AudioStreamRepository.NonRetryableStreamException(
                                     reason = reason,
-                                    message = audioStreamRepository.userMessageFor(reason),
+                                    message = audioStreamRepository.userMessageFor(reason, videoId),
                                 )
                             }
                             throw java.io.IOException("Stream extraction failed for $videoId (isOnline=$isOnline)")
@@ -1881,9 +2156,8 @@ class ObsidianPlaybackService : MediaLibraryService() {
                     }
                 }
                 val urlStr = dataSpec.uri.toString()
-                val host = dataSpec.uri.host?.lowercase(java.util.Locale.ROOT).orEmpty()
                 if ((dataSpec.uri.scheme == "http" || dataSpec.uri.scheme == "https") &&
-                    (host.endsWith("googlevideo.com") || host.endsWith("youtube.com")) &&
+                    com.varun.obsidian.core.sources.YouTubeInnertubeResolver.isYouTubeMediaHost(urlStr) &&
                     !dataSpec.httpRequestHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) }
                 ) {
                     val clientHeaders = com.varun.obsidian.core.sources.YouTubeInnertubeResolver.clientHeadersForStreamUrl(urlStr)
@@ -1934,68 +2208,22 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 decoderReuse: androidx.media3.exoplayer.DecoderReuseEvaluation?
             ) {
                 val activePlayer = activePlayerOrNull() ?: playerA
-                publishDecoderInputFormat(format, activePlayer.currentMediaItem?.mediaId)
+                val currentMediaId = activePlayer.currentMediaItem?.mediaId
+                NerdStats.onAudioInputFormatChanged(format, currentMediaId)
+                if (currentMediaId != null &&
+                    NerdStats.isKnownLossyMime(format.sampleMimeType) &&
+                    audioQualityStore.qualityFor(currentMediaId)?.lossless == true
+                ) {
+                    audioQualityStore.clear(currentMediaId)
+                }
             }
         }
         playerA.addAnalyticsListener(telemetryListener)
 
-        if (com.varun.obsidian.BuildConfig.VERBOSE_LOGGING) {
-            val analyticsListener = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-                override fun onPlaybackStateChanged(
-                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
-                    state: Int
-                ) {
-                    if (state == androidx.media3.common.Player.STATE_READY) {
-                        val activePlayer = activePlayerOrNull() ?: playerA
-                        // Duration + speed truth for the Lossless timing audit: Media3's
-                        // reported duration must match the source (~3 min stays ~3 min)
-                        // and speed must always be 1.0.
-                        android.util.Log.d("ObsidianAudioPath",
-                            "media3-ready durA=${playerA.duration} durB=${playerB?.duration ?: -1L}" +
-                                " speed=${playerA.playbackParameters.speed}/${playerB?.playbackParameters?.speed ?: 1f}" +
-                                " posMs=${eventTime.currentPlaybackPositionMs}")
-                        val cur = activePlayer.currentMediaItem?.localConfiguration?.uri?.toString()
-                        if (NerdStats.isLosslessFileUri(cur)) {
-                            android.util.Log.i("ObsidianAudioPath",
-                                "LOSSLESS_PLAYBACK_STARTED mediaId=${activePlayer.currentMediaItem?.mediaId} durMs=${activePlayer.duration} speed=${activePlayer.playbackParameters.speed}")
-                        }
-                    }
-                }
-                override fun onAudioInputFormatChanged(
-                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
-                    format: androidx.media3.common.Format,
-                    decoderReuse: androidx.media3.exoplayer.DecoderReuseEvaluation?
-                ) {
-                    val activePlayer = activePlayerOrNull() ?: playerA
-                    val mediaId = activePlayer.currentMediaItem?.mediaId
-                    val quality = mediaId?.let { audioQualityStore.qualityFor(it) }
-                    val stats = NerdStats.current.value
-                    val bits = formatAudioBitsLabel(format.pcmEncoding, quality?.bitDepth ?: stats?.bitDepth)
-                    val bitrate = resolveAudioBitrateBps(
-                        format.bitrate,
-                        format.averageBitrate,
-                        stats?.bitrateKbps ?: stats?.claimed?.kbps,
-                    )
-                    android.util.Log.d(
-                        "ObsidianAudioPath",
-                        "audio-in codec=${format.sampleMimeType} sr=${format.sampleRate} ch=${format.channelCount} " +
-                            "bits=$bits br=$bitrate posMs=${eventTime.currentPlaybackPositionMs}"
-                    )
-                }
-
-                override fun onAudioUnderrun(
-                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
-                    bufferSize: Int,
-                    bufferSizeBytes: Long,
-                    elapsedSinceLastFeedMs: Long
-                ) {
-                    android.util.Log.w("ObsidianAudioPath",
-                        "AUDIO UNDERRUN bufferSize=$bufferSize (${bufferSizeBytes}B) sinceFeedMs=$elapsedSinceLastFeedMs")
-                }
-            }
-            verboseAnalyticsListener = analyticsListener
-            playerA.addAnalyticsListener(analyticsListener)
-        }
+        // Always attach per-deck analytics listeners to BOTH playerA and playerB so
+        // audioInputFormatChanged counts stay accurate in release builds AND verbose logs
+        // show decoder, selected audio track, and sink PCM activity for standby decks too.
+        attachDeckAnalyticsListener(playerA, isDeckA = true)
 
         // ── Spatial Audio & Dolby Atmos Engine ────────────────────────────────
         spatialAudioEngine = SpatialAudioEngine(this)
@@ -2003,6 +2231,23 @@ class ObsidianPlaybackService : MediaLibraryService() {
 
         // ── Shared Player Listener ────────────────────────────────────────────
         playerListener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                // Read the current active player after Media3 dispatches all
+                // related state changes, never an obsolete standby callback.
+                if (player !== activePlayerOrNull()) return
+                if (events.containsAny(
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_MEDIA_METADATA_CHANGED,
+                        Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_TIMELINE_CHANGED,
+                    )
+                ) syncDiscordPresence()
+            }
+
             override fun onRepeatModeChanged(repeatMode: Int) {
                 updateLikeButton()
             }
@@ -2012,6 +2257,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 inFlightUpgradeTier = null
                 errorRecoveryJob?.cancel()
                 errorRecoveryJob = null
+                audioStreamRepository.cancelSupersededUserResolves(mediaItem?.mediaId)
                 streamRetryState.onTrackChanged(streamRetryKey(mediaItem))
                 NerdStats.setActiveMediaId(mediaItem?.mediaId)
                 val activeForTransition = activePlayerOrNull() ?: playerA
@@ -2047,18 +2293,62 @@ class ObsidianPlaybackService : MediaLibraryService() {
                             audioQualityStore.qualityFor(id)?.lossless == true
                     if (!isDirectRetryNow && !alreadyLosslessOrAtmos) {
                         autoHotSwapRetryCounts.remove(id)
+                        autoHotSwapCooldownUntilMs.remove(id)
+                        QualityUpgrade.clearAuditionCooldown(id)
                         QualityUpgrade.prepareFreshPlaybackAttempt(
                             id,
                             preserveScanNewerThanMs = QualityUpgrade.LOAD_HANDOFF_DEDUP_MS,
                         )
                     }
                 }
-                publishLocalFileQuality(mediaItem)
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                    // Gapless playback opens the next track's decoder ahead of time, so its format was
-                    // reported while the previous track was still current. Attribute it to this track.
-                    (activeForTransition as? ExoPlayer)?.audioFormat?.let {
-                        publishDecoderInputFormat(it, mediaItem?.mediaId)
+                val uri = mediaItem?.localConfiguration?.uri?.toString()
+                if (uri != null && (uri.startsWith("file:") || uri.startsWith("content:"))) {
+                    val mediaId = mediaItem.mediaId
+                    val inferred = inferLocalStreamFormat(uri, mediaItem.localConfiguration?.mimeType)
+                    NerdStats.recordSource(mediaId, "Downloaded File")
+                    if (inferred != null) {
+                        NerdStats.onSourceStream(mediaId, inferred, "Downloaded File")
+                    }
+                    when {
+                        inferred?.isLossless == true -> {
+                            val badgeLabel = NerdStats.codecLabel(inferred.codec)
+                                ?: inferred.codec?.uppercase(java.util.Locale.ROOT)
+                                ?: "FLAC"
+                            audioQualityStore.publish(
+                                mediaId,
+                                com.varun.obsidian.core.audio.AudioQuality(
+                                    codec = badgeLabel,
+                                    lossless = true,
+                                    bitDepth = inferred.bitDepth ?: 16,
+                                    sampleRateHz = inferred.sampleRateHz ?: 44100,
+                                    channels = inferred.channels ?: 2,
+                                    sourceName = "Downloaded File"
+                                )
+                            )
+                            android.util.Log.i("ObsidianAudioPath",
+                                "LOSSLESS_MEDIA_ITEM_CREATED mediaId=" + mediaId +
+                                    " uri=" + uri.substringAfterLast('/') + " ($badgeLabel via Media3)")
+                        }
+                        inferred != null && inferred.isLossless == false && !inferred.isDolbyAtmos -> {
+                            audioQualityStore.clear(mediaId)
+                        }
+                        else -> {
+                            // MediaStore content:// URIs often have no extension or explicit mimeType;
+                            // never wipe a verified Lossless badge — inspect live format & real file metadata instead.
+                            syncActivePlayerQualityFromFormat(activeForTransition, mediaId)
+                        }
+                    }
+                } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    val mediaId = mediaItem?.mediaId
+                    if (mediaId != null) {
+                        // Gapless playback opens the next track's decoder ahead of time while the previous track
+                        // is still current. Sync its format without clearing a verified lossless badge on a
+                        // momentarily stale previous-track format.
+                        syncActivePlayerQualityFromFormat(
+                            activeForTransition,
+                            mediaId,
+                            allowClearLossless = false,
+                        )
                     }
                 }
                 updateAudioEffectSession()
@@ -2086,17 +2376,29 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 currentId?.let { queueManager.updateCurrentSeed(it) }
                 maybeFetchMoreRadioTracks()
                 syncLocks()
-                crossfadeEngine.onQueueChanged()
-                syncDirectSourceWindow(activePlayer)
-                prewarmUpcomingStreams()
-                scheduleUpgradeCheckForActiveTrack(activePlayer)
+                // Defer speculative standby/prewarm/upgrade work until the active track is actually
+                // playing smoothly (isPlaying && STATE_READY) so slow internet never gets flooded.
+                if (isTrackPlayingSmoothly(activePlayer.isPlaying, activePlayer.playbackState)) {
+                    pendingSpeculativeWorkEntryId = null
+                    crossfadeEngine.onQueueChanged()
+                    syncDirectSourceWindow(activePlayer)
+                    prewarmUpcomingStreams()
+                    scheduleUpgradeCheckForActiveTrack(activePlayer)
+                } else {
+                    pendingSpeculativeWorkEntryId = mediaItem?.queueEntryId()
+                }
             }
 
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
                 // Queue items added/removed
                 if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
-                    crossfadeEngine.onQueueChanged()
-                    prewarmUpcomingStreams()
+                    val activePlayer = activePlayerOrNull() ?: playerA
+                    if (isTrackPlayingSmoothly(activePlayer.isPlaying, activePlayer.playbackState)) {
+                        crossfadeEngine.onQueueChanged()
+                        prewarmUpcomingStreams()
+                    } else {
+                        pendingSpeculativeWorkEntryId = activePlayer.currentMediaItem?.queueEntryId()
+                    }
                 }
             }
 
@@ -2151,25 +2453,45 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 if (!playWhenReady) {
                     errorRecoveryJob?.cancel()
                     errorRecoveryJob = null
+                    activeUpgradeJob?.cancel(null)
+                    activeUpgradeJob = null
+                    inFlightUpgradeId = null
+                    inFlightUpgradeTier = null
                 }
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
                     reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
                 ) {
-                    // Clear auto-resume on explicit user action, never during our own headset disconnect pause
-                    if (HeadsetConnectionTracker.shouldClearAutoResumeOnPlayWhenReadyChange(reason, isProgrammaticHeadsetPause)) {
+                    // Clear auto-resume on explicit user action, never during our own headset disconnect pause or focus-loss pause
+                    if (!isPausingForAudioFocusLoss &&
+                        !isTogglePauseResumeInProgress &&
+                        HeadsetConnectionTracker.shouldClearAutoResumeOnPlayWhenReadyChange(reason, isProgrammaticHeadsetPause)
+                    ) {
                         headsetTracker.clearPendingAutoResume()
                     }
                     if (playWhenReady) {
+                        pausedForTransientFocus = false
+                        if (!requestPlaybackAudioFocus()) {
+                            (activePlayerOrNull() ?: playerA).playWhenReady = false
+                            syncLocks()
+                            return
+                        }
                         consecutiveTrackSkipsOnError = 0
                         val activePlayer = activePlayerOrNull() ?: playerA
                         val item = activePlayer.currentMediaItem
                         val wasExhausted = item != null && streamRetryState.onUserPlayRequested(streamRetryKey(item))
                         if (item != null && (wasExhausted || activePlayer.playbackState == Player.STATE_IDLE)) {
                             stallRecoveriesOnTrack = 0
-                            audioStreamRepository.clearFailures(item.mediaId)
                             if (wasExhausted) audioStreamRepository.invalidateStreamOnly(item.mediaId)
                         }
                         if (item != null && activePlayer.playbackState == Player.STATE_IDLE) activePlayer.prepare()
+                    } else if (!isPausingForAudioFocusLoss && !isTogglePauseResumeInProgress) {
+                        abandonPlaybackAudioFocus()
+                    }
+                } else if (playWhenReady) {
+                    if (!requestPlaybackAudioFocus()) {
+                        (activePlayerOrNull() ?: playerA).playWhenReady = false
+                        syncLocks()
+                        return
                     }
                 } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
                     // Earbuds unplugged / removed
@@ -2183,12 +2505,41 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 monitorPlaybackRecovery()
                 updateAudioEffectSession()
                 syncLocks()
+                val currentPlayer = activePlayerOrNull() ?: playerA
+                if (isPlaying) {
+                    com.varun.obsidian.core.network.AdaptiveLoadManager.setAudioLoading(false)
+                    val player = currentPlayer
+                    if (player.playbackState == Player.STATE_READY) {
+                        val item = player.currentMediaItem
+                        if (item != null && pendingSpeculativeWorkEntryId == item.queueEntryId()) {
+                            pendingSpeculativeWorkEntryId = null
+                            crossfadeEngine.onQueueChanged()
+                            syncDirectSourceWindow(player)
+                        }
+                        prewarmUpcomingStreams()
+                        scheduleUpgradeCheckForActiveTrack(player)
+                    }
+                } else if (!currentPlayer.playWhenReady || currentPlayer.playbackState != Player.STATE_BUFFERING) {
+                    com.varun.obsidian.core.network.AdaptiveLoadManager.setAudioLoading(false)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 updateAudioEffectSession()
                 syncLocks()
                 scheduleBufferingWatchdog()
+                val statePlayer = activePlayerOrNull() ?: playerA
+                if (playbackState == Player.STATE_BUFFERING && statePlayer.playWhenReady) {
+                    com.varun.obsidian.core.network.AdaptiveLoadManager.setAudioLoading(
+                        loading = true,
+                        trackId = statePlayer.currentMediaItem?.mediaId,
+                    )
+                } else if (playbackState == Player.STATE_READY ||
+                    playbackState == Player.STATE_IDLE ||
+                    playbackState == Player.STATE_ENDED
+                ) {
+                    com.varun.obsidian.core.network.AdaptiveLoadManager.setAudioLoading(false)
+                }
                 if (playbackState == Player.STATE_ENDED && queueManager.radioModeActive()) {
                     maybeFetchMoreRadioTracks()
                 }
@@ -2196,6 +2547,42 @@ class ObsidianPlaybackService : MediaLibraryService() {
                     val player = activePlayerOrNull() ?: playerA
                     val item = player.currentMediaItem
                     if (item != null) {
+                        val activeTracks = CrossfadeEngine.extractAudioTrackSummaries(player)
+                        if (activeTracks.isNotEmpty() && !CrossfadeEngine.hasSelectedSupportedAudioTrack(activeTracks)) {
+                            val badId = item.mediaId
+                            val badUri = item.localConfiguration?.uri
+                            val lastServed = StreamContainer.lastServedUrl(badId)
+                            Log.w(
+                                "ObsidianService",
+                                "Active player reached STATE_READY with NO supported audio track for $badId " +
+                                    "(tracks=${CrossfadeEngine.formatAudioTrackSummaries(activeTracks)} dur=${player.duration} pos=${player.currentPosition}); " +
+                                    "recovering to Original Audio instead of silent playback"
+                            )
+                            com.varun.obsidian.core.sources.SourceResolver.rejectCandidateStream(
+                                mediaId = badId,
+                                streamUrl = lastServed,
+                                reason = "active_no_supported_audio_track",
+                            )
+                            audioStreamRepository.markStreamFailed(badId, lastServed, demoteCodec = true)
+                            QualityUpgrade.clear(badId)
+                            QualityUpgrade.refuseUpgrades(badId)
+                            QualityUpgrade.recordAuditionCooldown(badId, CrossfadeEngine.STANDBY_UNSUPPORTED_COOLDOWN_MS)
+                            StreamContainer.clear(badId)
+                            val recovered = fallbackFailedAlternativeToYouTube(
+                                player = player,
+                                item = item,
+                                uri = badUri,
+                                position = 0L,
+                                knownAlternative = true,
+                            )
+                            if (recovered) {
+                                return
+                            }
+                            player.pause()
+                            syncLocks(immediateRelease = true)
+                            showPlaybackErrorToast("Unsupported audio format — could not play track")
+                            return
+                        }
                         val durationMs = player.duration
                         val uriString = item.localConfiguration?.uri?.toString().orEmpty()
                         val isAlternative = PlaybackFallback.isAlternative(uriString, item.mediaId)
@@ -2212,6 +2599,13 @@ class ObsidianPlaybackService : MediaLibraryService() {
                                     player.prepare()
                                 }
                             }
+                        }
+                        if (player.isPlaying && pendingSpeculativeWorkEntryId == item.queueEntryId()) {
+                            pendingSpeculativeWorkEntryId = null
+                            crossfadeEngine.onQueueChanged()
+                            syncDirectSourceWindow(player)
+                            prewarmUpcomingStreams()
+                            scheduleUpgradeCheckForActiveTrack(player)
                         }
                     }
                 }
@@ -2274,7 +2668,8 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 val status = httpResponseCodeOf(error)
                 val isEof = isEofThrowable(error)
                 val isMalformedContainer =
-                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
                 val lastServedUrl = if (videoId != null) StreamContainer.lastServedUrl(videoId) else null
                 if (status == 401 &&
                     com.varun.obsidian.core.sources.monochrome.MonochromeSource.isMonochromeHostUrl(lastServedUrl ?: uriString)
@@ -2295,15 +2690,25 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 val isLocalFile = uriString.startsWith("file:", ignoreCase = true) ||
                     uriString.startsWith("content:", ignoreCase = true) ||
                     AudioStreamRepository.isLocalMediaId(videoId)
-                val isAlternativeOrLossless = !isDirectYouTube && !isLocalFile && (
-                    PlaybackFallback.isAlternative(uriString, videoId ?: "") ||
-                    StreamContainer.isAlternative(videoId ?: "", uriString) ||
-                    uriString.contains("q=hifi") ||
-                    NerdStats.isLosslessFileUri(uriString) ||
-                    QualityUpgrade.forcedStream(videoId ?: "") != null
-                )
+                val servedUrl = lastServedUrl ?: uriString
+                val servedIsNativeYouTube = servedUrl.contains("googlevideo.com", ignoreCase = true)
+                val isAlternativeOrLossless = !isDirectYouTube && !isLocalFile && !servedIsNativeYouTube && (
+                    PlaybackFallback.isAlternative(servedUrl, videoId ?: "") ||
+                        StreamContainer.isAlternative(videoId ?: "", servedUrl) ||
+                        uriString.contains("q=hifi") ||
+                        NerdStats.isLosslessFileUri(servedUrl) ||
+                        QualityUpgrade.forcedStream(videoId ?: "") != null
+                    )
 
                 val isHttpReject = status == 401 || status == 403 || status == 404 || status == 410
+                val isDecoderOrContainer = isMalformedContainer ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+                val isTransientNetworkDrop = status == null && !isDecoderOrContainer && !isEof && (
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                    )
                 if (videoId != null) {
                     if (isHttpReject) {
                         audioStreamRepository.onStreamHttpRefused(
@@ -2311,17 +2716,16 @@ class ObsidianPlaybackService : MediaLibraryService() {
                             statusCode = status!!,
                             videoIdHint = videoId,
                         )
-                    } else {
+                        StreamContainer.clear(videoId)
+                    } else if (!isTransientNetworkDrop) {
                         audioStreamRepository.markStreamFailed(
                             videoId = videoId,
                             failedUrl = lastServedUrl,
-                            demoteCodec = isEof || isMalformedContainer ||
-                                error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED,
+                            demoteCodec = isEof || isDecoderOrContainer,
                             demoteClient = false,
                         )
+                        StreamContainer.clear(videoId)
                     }
-                    StreamContainer.clear(videoId)
                 }
 
                 // 2. An alternative/addon/lossless stream gets one clean chance. If it fails
@@ -2347,13 +2751,15 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 )
 
                 // 2b. Permanent YouTube / ID / restriction failures must NOT burn retry attempts.
-                val nonRetryable = findCausalException<AudioStreamRepository.NonRetryableStreamException>(error)
-                    ?: videoId?.let { audioStreamRepository.activeFailureReason(it) }?.let { reason ->
-                        AudioStreamRepository.NonRetryableStreamException(
-                            reason = reason,
-                            message = "Blocked by permanent failure (${reason.name})"
-                        )
-                    }
+                // Check local/offline state first so stale online cooldowns never override offline/local errors.
+                val isOfflineError = findCausalException<java.net.UnknownHostException>(error) != null ||
+                    (!isLocalFile && !downloadRepository.isNetworkConnected())
+                val nonRetryable = when {
+                    isLocalFile -> findCausalException<AudioStreamRepository.NonRetryableStreamException>(error)
+                        ?.takeIf { it.reason == AudioStreamRepository.StreamFailureReason.LOCAL_UNAVAILABLE }
+                    isOfflineError -> null
+                    else -> findCausalException<AudioStreamRepository.NonRetryableStreamException>(error)
+                }
                 if (nonRetryable != null || !decision.shouldRetry || failedItem == null) {
                     streamRetryState.markExhausted(retryKey)
                     if (videoId != null) {
@@ -2364,16 +2770,18 @@ class ObsidianPlaybackService : MediaLibraryService() {
                         audioStreamRepository.invalidateStreamOnly(videoId)
                     }
                     val reason = nonRetryable?.reason
-                    val isOffline = findCausalException<java.net.UnknownHostException>(error) != null
-                    val message = reason?.let { audioStreamRepository.userMessageFor(it) } ?: when {
+                    val isOffline = isOfflineError
+                    val message = when {
                         isLocalFile && !AudioStreamRepository.isLocalMediaId(videoId) && !downloadRepository.isNetworkConnected() ->
                             "Downloaded file is missing or unreadable. Reconnect to stream or re-download it."
                         isLocalFile -> "Unable to read local audio. Check the file and permissions."
+                        isOffline -> "Cannot reach the audio provider. Check your connection."
+                        reason != null -> audioStreamRepository.userMessageFor(reason, videoId)
+                        isMalformedContainer || isEof -> "Audio stream was corrupted or cut short."
                         status == 429 -> "Provider rate limit reached. Please wait a moment."
                         status == 401 -> "The audio provider needs sign-in."
                         status == 403 -> "The audio provider denied access."
                         status != null -> "Audio provider returned HTTP $status."
-                        isOffline -> "Cannot reach the audio provider. Check your connection."
                         else -> "Playback failed (${error.errorCodeName})."
                     }
                     val suggestRetry = isOffline || reason == null || (
@@ -2399,13 +2807,18 @@ class ObsidianPlaybackService : MediaLibraryService() {
 
                 // The repository already selects same-track alternatives during resolution.
                 // Never restart after a user pause or seek back over a more recent seek.
+                // Only wipe cached bytes for confirmed HTTP refusals, EOF, or container/decoder errors;
+                // keep partial valid bytes across transient network timeouts/drops so playback resumes cleanly.
+                val shouldDiscardCache = status == 403 || status == 404 || status == 410 ||
+                    isDecoderOrContainer ||
+                    isEof
                 val keepCompleteCache = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
                     AudioCache.isOffline()
                 errorRecoveryJob = serviceScope.launch {
                     delay(decision.backoffMs)
-                    if (uri != null) {
+                    if (uri != null && shouldDiscardCache) {
                         withContext(Dispatchers.IO) {
                             AudioCache.discard(uri, keepComplete = keepCompleteCache)
                         }
@@ -2463,8 +2876,17 @@ class ObsidianPlaybackService : MediaLibraryService() {
             }
         }
         serviceScope.launch {
-            userPreferencesManager.spatialAudioEnabledFlow.collect {
+            userPreferencesManager.spatialAudioEnabledFlow.drop(1).collect {
+                val prevEnabled = spatialAudioProcessorA.enabled
                 applySpatialAudio()
+                val newEnabled = spatialAudioProcessorA.enabled
+                val sink = activePrecisionSinkOrNull()
+                val actuallySupported = sink != null &&
+                    sink.isPrecisionActive &&
+                    sink.activeFormat?.channelCount == 2
+                if (newEnabled != prevEnabled && actuallySupported) {
+                    confirmAudioPipelineTogglePauseResume()
+                }
             }
         }
         serviceScope.launch {
@@ -2473,8 +2895,14 @@ class ObsidianPlaybackService : MediaLibraryService() {
             }
         }
         serviceScope.launch {
+            userPreferencesManager.speakerPlacementsFlow.collect {
+                applySpatial8dReverb()
+            }
+        }
+        serviceScope.launch {
             NerdStats.current.collect {
                 applySpatialAudio()
+                syncDiscordPresence()
             }
         }
 
@@ -2509,7 +2937,13 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 if (!enabled) {
                     clearHardwareBitPerfectMixer()
                 }
-                requestOutputReconfiguration(forceRebuild = true)
+                val sink = activePrecisionSinkOrNull()
+                val bitPerfectActuallyApplies = !isAndroidAutoActive() &&
+                    sink != null &&
+                    sink.isPrecisionActive
+                if (bitPerfectActuallyApplies) {
+                    requestOutputReconfiguration(forceRebuild = true)
+                }
             }
         }
         serviceScope.launch {
@@ -2830,9 +3264,22 @@ class ObsidianPlaybackService : MediaLibraryService() {
             },
             onSessionPlayerSwitch = { next ->
                 sessionFacade?.switchTo(next)
+                syncDiscordPresence() // Prepared crossfade players may have emitted their events before handoff.
             },
             onCacheOriginMismatch = { p, item, uri, mismatch ->
                 reopenForCacheOriginMismatch(p, item, uri, 0L, mismatch, isStandby = true)
+            },
+            audioOutputSnapshotProvider = { player ->
+                val isA = player === playerA
+                val sink = if (isA) precisionAudioSinkA else precisionAudioSinkB
+                val sinkSnap = sink?.audioOutputSnapshot()
+                CrossfadeEngine.StandbyAudioOutputSnapshot(
+                    audioInputFormatChangedCount = (if (isA) audioInputFormatChangeCountA else audioInputFormatChangeCountB).get(),
+                    sinkConfigureCount = sinkSnap?.configureCount ?: 0L,
+                    sinkBuffersReceived = sinkSnap?.buffersReceived ?: 0L,
+                    configuredMimeType = sinkSnap?.configuredMimeType,
+                    selectedAudioTracks = CrossfadeEngine.extractAudioTrackSummaries(player),
+                )
             },
         )
         crossfadeEngine.attach(
@@ -2892,8 +3339,16 @@ class ObsidianPlaybackService : MediaLibraryService() {
      * never block ExoPlayer's loading thread on a cold network resolve.
      */
     private fun prewarmUpcomingStreams() {
-        if (audioStreamRepository.isBackgroundResolvePaused()) return
         val player = activePlayerOrNull() ?: return
+        if (!shouldPrewarmNextTrackNow(
+                isPlaying = player.isPlaying,
+                playbackState = player.playbackState,
+                bufferedPositionMs = player.bufferedPosition,
+                currentPositionMs = player.currentPosition,
+                durationMs = player.duration,
+                isBackgroundPaused = audioStreamRepository.isBackgroundResolvePaused(),
+            )
+        ) return
         val timeline = player.currentTimeline
         if (timeline.isEmpty || player.mediaItemCount == 0) return
         var cursor = player.currentMediaItemIndex
@@ -2921,6 +3376,12 @@ class ObsidianPlaybackService : MediaLibraryService() {
                     DirectSourceGate.openNext(id)
                     if (canPrefetchYouTubeBase(id, uri)) {
                         AudioCache.prefetch(uri)
+                    } else if (SourceResolver.canSubstituteForYouTube() &&
+                        userPreferencesManager.meteredConnection != true
+                    ) {
+                        // Warm the isolated #yt fallback bucket on unmetered networks so a slow alt
+                        // source never forces a 0-byte cold YouTube fallback start.
+                        AudioCache.prefetch(Uri.parse(PlaybackFallback.directYouTubeSourceUri(uri.toString())))
                     }
                 }
             }
@@ -2938,58 +3399,105 @@ class ObsidianPlaybackService : MediaLibraryService() {
         )
     }
 
+    private fun attachDeckAnalyticsListener(player: ExoPlayer, isDeckA: Boolean) {
+        val deckLabel = if (isDeckA) "A" else "B"
+        val previous = if (isDeckA) deckAnalyticsListenerA else deckAnalyticsListenerB
+        previous?.let { runCatching { player.removeAnalyticsListener(it) } }
+        val listener = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onPlaybackStateChanged(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                state: Int,
+            ) {
+                if (com.varun.obsidian.BuildConfig.VERBOSE_LOGGING && state == androidx.media3.common.Player.STATE_READY) {
+                    val targetPlayer = if (isDeckA) playerA else playerB
+                    val sinkSnap = (if (isDeckA) precisionAudioSinkA else precisionAudioSinkB)?.audioOutputSnapshot()
+                    val tracks = targetPlayer?.let { CrossfadeEngine.formatAudioTrackSummaries(CrossfadeEngine.extractAudioTrackSummaries(it)) } ?: "none"
+                    android.util.Log.d(
+                        "ObsidianAudioPath",
+                        "media3-ready deck=$deckLabel durA=${playerA.duration} durB=${playerB?.duration ?: -1L}" +
+                            " speed=${playerA.playbackParameters.speed}/${playerB?.playbackParameters?.speed ?: 1f}" +
+                            " posMs=${eventTime.currentPlaybackPositionMs}" +
+                            " sinkCfg=${sinkSnap?.configureCount ?: 0L} sinkBufs=${sinkSnap?.buffersReceived ?: 0L}" +
+                            " tracks=$tracks",
+                    )
+                    val cur = targetPlayer?.currentMediaItem?.localConfiguration?.uri?.toString()
+                    if (NerdStats.isLosslessFileUri(cur)) {
+                        android.util.Log.i(
+                            "ObsidianAudioPath",
+                            "LOSSLESS_PLAYBACK_STARTED deck=$deckLabel mediaId=${targetPlayer?.currentMediaItem?.mediaId} " +
+                                "durMs=${targetPlayer?.duration} speed=${targetPlayer?.playbackParameters?.speed}",
+                        )
+                    }
+                }
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                if (com.varun.obsidian.BuildConfig.VERBOSE_LOGGING) {
+                    android.util.Log.d(
+                        "ObsidianAudioPath",
+                        "audio-decoder deck=$deckLabel name=$decoderName initMs=$initializationDurationMs posMs=${eventTime.currentPlaybackPositionMs}",
+                    )
+                }
+            }
+
+            override fun onAudioInputFormatChanged(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                format: androidx.media3.common.Format,
+                decoderReuse: androidx.media3.exoplayer.DecoderReuseEvaluation?,
+            ) {
+                val count = (if (isDeckA) audioInputFormatChangeCountA else audioInputFormatChangeCountB).incrementAndGet()
+                if (com.varun.obsidian.BuildConfig.VERBOSE_LOGGING) {
+                    val targetPlayer = if (isDeckA) playerA else playerB
+                    val mediaId = targetPlayer?.currentMediaItem?.mediaId
+                    val quality = mediaId?.let { audioQualityStore.qualityFor(it) }
+                    val stats = NerdStats.current.value
+                    val bits = formatAudioBitsLabel(format.pcmEncoding, quality?.bitDepth ?: stats?.bitDepth)
+                    val bitrate = resolveAudioBitrateBps(
+                        format.bitrate,
+                        format.averageBitrate,
+                        stats?.bitrateKbps ?: stats?.claimed?.kbps,
+                    )
+                    val sinkSnap = (if (isDeckA) precisionAudioSinkA else precisionAudioSinkB)?.audioOutputSnapshot()
+                    android.util.Log.d(
+                        "ObsidianAudioPath",
+                        "audio-in deck=$deckLabel codec=${format.sampleMimeType} sr=${format.sampleRate} ch=${format.channelCount} " +
+                            "bits=$bits br=$bitrate posMs=${eventTime.currentPlaybackPositionMs} " +
+                            "inCount=$count sinkCfg=${sinkSnap?.configureCount ?: 0L} sinkBufs=${sinkSnap?.buffersReceived ?: 0L}",
+                    )
+                }
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeBytes: Long,
+                elapsedSinceLastFeedMs: Long,
+            ) {
+                if (com.varun.obsidian.BuildConfig.VERBOSE_LOGGING) {
+                    android.util.Log.w(
+                        "ObsidianAudioPath",
+                        "AUDIO UNDERRUN deck=$deckLabel bufferSize=$bufferSize (${bufferSizeBytes}B) sinceFeedMs=$elapsedSinceLastFeedMs",
+                    )
+                }
+            }
+        }
+        if (isDeckA) {
+            deckAnalyticsListenerA = listener
+        } else {
+            deckAnalyticsListenerB = listener
+        }
+        player.addAnalyticsListener(listener)
+    }
+
     private fun transferActiveAnalyticsListeners(oldActive: Player?, newActive: ExoPlayer) {
         if (::telemetryListener.isInitialized) {
             (oldActive as? ExoPlayer)?.removeAnalyticsListener(telemetryListener)
             newActive.addAnalyticsListener(telemetryListener)
-        }
-        verboseAnalyticsListener?.let { listener ->
-            (oldActive as? ExoPlayer)?.removeAnalyticsListener(listener)
-            newActive.addAnalyticsListener(listener)
-        }
-    }
-
-    private fun publishDecoderInputFormat(format: Format, mediaId: String?) {
-        NerdStats.onAudioInputFormatChanged(format, mediaId)
-        if (mediaId != null &&
-            NerdStats.isKnownLossyMime(format.sampleMimeType) &&
-            audioQualityStore.qualityFor(mediaId)?.lossless == true
-        ) {
-            audioQualityStore.clear(mediaId)
-        }
-    }
-
-    /** Local files never pass through stream resolution, so their real format is published when they become active. */
-    private fun publishLocalFileQuality(mediaItem: MediaItem?) {
-        val uri = mediaItem?.localConfiguration?.uri?.toString()
-        if (uri != null && (uri.startsWith("file:") || uri.startsWith("content:"))) {
-            val mediaId = mediaItem.mediaId
-            val inferred = inferLocalStreamFormat(uri, mediaItem.localConfiguration?.mimeType)
-            NerdStats.recordSource(mediaId, "Downloaded File")
-            if (inferred != null) {
-                NerdStats.onSourceStream(mediaId, inferred, "Downloaded File")
-            }
-            if (inferred?.isLossless == true) {
-                val badgeLabel = NerdStats.codecLabel(inferred.codec)
-                    ?: inferred.codec?.uppercase(java.util.Locale.ROOT)
-                    ?: "FLAC"
-                audioQualityStore.publish(
-                    mediaId,
-                    com.varun.obsidian.core.audio.AudioQuality(
-                        codec = badgeLabel,
-                        lossless = true,
-                        bitDepth = inferred.bitDepth ?: 16,
-                        sampleRateHz = inferred.sampleRateHz ?: 44100,
-                        channels = inferred.channels ?: 2,
-                        sourceName = "Downloaded File"
-                    )
-                )
-                android.util.Log.i("ObsidianAudioPath",
-                    "LOSSLESS_MEDIA_ITEM_CREATED mediaId=" + mediaId +
-                        " uri=" + uri.substringAfterLast('/') + " ($badgeLabel via Media3)")
-            } else {
-                audioQualityStore.clear(mediaId)
-            }
         }
     }
 
@@ -3001,12 +3509,13 @@ class ObsidianPlaybackService : MediaLibraryService() {
         newActive.addListener(playerListener)
         transferActiveAnalyticsListeners(oldActive, newActive)
         NerdStats.setActiveMediaId(newActive.currentMediaItem?.mediaId)
-        // The swapped-in player loaded its item and opened its decoder while on standby, before these
-        // listeners were attached. Replay both events or the quality badge falls back to "Standard".
-        publishLocalFileQuality(newActive.currentMediaItem)
-        newActive.audioFormat?.let { publishDecoderInputFormat(it, newActive.currentMediaItem?.mediaId) }
         val currentId = newActive.currentMediaItem?.mediaId
         lastObservedMediaId = currentId
+        if (currentId != null) {
+            // Automix swaps in an already-prepared standby deck whose decoder emitted
+            // onAudioInputFormatChanged BEFORE telemetryListener moved to newActive.
+            syncActivePlayerQualityFromFormat(newActive, currentId)
+        }
         // A prepared standby can predate a late radio append. Preserve the new tail on handoff.
         val preparedCount = newActive.mediaItemCount
         if (queueManager.radioModeActive() && preparedCount in 1 until oldActive.mediaItemCount &&
@@ -3058,6 +3567,126 @@ class ObsidianPlaybackService : MediaLibraryService() {
         if (!fromHotSwap) {
             prewarmUpcomingStreams()
             scheduleUpgradeCheckForActiveTrack(newActive)
+        }
+    }
+
+    private fun syncActivePlayerQualityFromFormat(
+        player: Player,
+        mediaId: String,
+        allowClearLossless: Boolean = true,
+    ) {
+        val currentItem = player.currentMediaItem?.takeIf { it.mediaId == mediaId } ?: return
+        val uriStr = currentItem.localConfiguration?.uri?.toString().orEmpty()
+        val isLocalUri = uriStr.startsWith("file:") || uriStr.startsWith("content:")
+        val sourceLabel = if (isLocalUri) "Downloaded File" else (NerdStats.current.value?.sourceName ?: "Stream")
+
+        val audioFmt = (player as? ExoPlayer)?.audioFormat
+        if (audioFmt != null) {
+            NerdStats.onAudioInputFormatChanged(audioFmt, mediaId)
+            val mime = audioFmt.sampleMimeType
+            when {
+                NerdStats.isLosslessMime(mime) -> {
+                    val existing = audioQualityStore.qualityFor(mediaId)
+                    val badgeLabel = NerdStats.codecLabel(mime) ?: "FLAC"
+                    val bitDepth = existing?.bitDepth?.takeIf { it > 0 } ?: when (audioFmt.pcmEncoding) {
+                        C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+                        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+                        else -> 16
+                    }
+                    audioQualityStore.publish(
+                        mediaId,
+                        AudioQuality(
+                            codec = badgeLabel,
+                            lossless = true,
+                            bitDepth = bitDepth,
+                            sampleRateHz = audioFmt.sampleRate.takeIf { it > 0 } ?: existing?.sampleRateHz ?: 44100,
+                            channels = audioFmt.channelCount.takeIf { it > 0 } ?: existing?.channels ?: 2,
+                            sourceName = existing?.sourceName ?: sourceLabel,
+                        )
+                    )
+                }
+                NerdStats.isKnownLossyMime(mime) -> {
+                    if (allowClearLossless && audioQualityStore.qualityFor(mediaId)?.lossless == true) {
+                        audioQualityStore.clear(mediaId)
+                    }
+                }
+            }
+        }
+
+        if (!isLocalUri) return
+        val explicitMime = currentItem.localConfiguration?.mimeType
+        val needsDeepProbe = audioQualityStore.qualityFor(mediaId)?.lossless != true ||
+            audioQualityStore.qualityFor(mediaId)?.bitDepth == null ||
+            audioFmt == null
+        if (!needsDeepProbe) return
+
+        serviceScope.launch(Dispatchers.IO) {
+            val isContent = uriStr.startsWith("content:")
+            val parsedUri = Uri.parse(uriStr)
+            val resolvedMime = explicitMime?.takeIf { it.isNotBlank() }
+                ?: if (isContent) runCatching { contentResolver.getType(parsedUri) }.getOrNull() else null
+            val docName = if (isContent) {
+                runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(this@ObsidianPlaybackService, parsedUri)?.name }.getOrNull()
+            } else null
+            val inferred = inferLocalStreamFormat(uriStr, resolvedMime)
+                ?: docName?.let { inferLocalStreamFormat(it, resolvedMime) }
+            val flacInfo = if (inferred?.isLossless == true || resolvedMime?.contains("flac", ignoreCase = true) == true || docName?.endsWith(".flac", ignoreCase = true) == true) {
+                runCatching {
+                    if (isContent) {
+                        contentResolver.openInputStream(parsedUri)?.use { com.varun.obsidian.core.audio.FlacStreamInfoParser.parse(it) }
+                    } else {
+                        parsedUri.path?.let { com.varun.obsidian.core.audio.FlacStreamInfoParser.parse(java.io.File(it)) }
+                    }
+                }.getOrNull()
+            } else null
+
+            withContext(Dispatchers.Main) {
+                val live = activePlayerOrNull()
+                if (live?.currentMediaItem?.mediaId != mediaId) return@withContext
+                when {
+                    flacInfo != null -> {
+                        val fmt = StreamFormat(
+                            codec = "flac",
+                            isLossless = true,
+                            bitDepth = flacInfo.bitDepth,
+                            sampleRateHz = flacInfo.sampleRateHz,
+                            channels = flacInfo.channels,
+                            kbps = if (flacInfo.sampleRateHz > 0 && flacInfo.bitDepth > 0) {
+                                ((flacInfo.sampleRateHz.toLong() * flacInfo.bitDepth * flacInfo.channels) / 2000).toInt()
+                            } else 900,
+                        )
+                        NerdStats.recordSource(mediaId, "Downloaded File")
+                        NerdStats.onSourceStream(mediaId, fmt, "Downloaded File")
+                        audioQualityStore.publish(
+                            mediaId,
+                            AudioQuality.flac(flacInfo.bitDepth, flacInfo.sampleRateHz, flacInfo.channels, "Downloaded File")
+                        )
+                    }
+                    inferred?.isLossless == true -> {
+                        val badgeLabel = NerdStats.codecLabel(inferred.codec) ?: "FLAC"
+                        NerdStats.recordSource(mediaId, "Downloaded File")
+                        NerdStats.onSourceStream(mediaId, inferred, "Downloaded File")
+                        audioQualityStore.publish(
+                            mediaId,
+                            AudioQuality(
+                                codec = badgeLabel,
+                                lossless = true,
+                                bitDepth = inferred.bitDepth ?: 16,
+                                sampleRateHz = inferred.sampleRateHz ?: 44100,
+                                channels = inferred.channels ?: 2,
+                                sourceName = "Downloaded File",
+                            )
+                        )
+                    }
+                    inferred != null && !inferred.isDolbyAtmos -> {
+                        if (audioFmt == null || NerdStats.isKnownLossyMime(audioFmt.sampleMimeType)) {
+                            NerdStats.recordSource(mediaId, "Downloaded File")
+                            NerdStats.onSourceStream(mediaId, inferred, "Downloaded File")
+                            audioQualityStore.clear(mediaId)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3134,7 +3763,15 @@ class ObsidianPlaybackService : MediaLibraryService() {
     }
 
     private fun applySpatial8dReverb() {
-        val cfg = userPreferencesManager.spatial8dReverbConfigFlow.value
+        val baseCfg = userPreferencesManager.spatial8dReverbConfigFlow.value
+        val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val placement = if (audioMgr != null) {
+            val btDevices = AudioRouting.listBluetoothOutputs(audioMgr)
+            AudioRouting.resolveActivePlacement(btDevices, userPreferencesManager.speakerPlacementsFlow.value)
+        } else {
+            com.varun.obsidian.core.audio.SpeakerPlacement.DEFAULT_8D_REVERB
+        }
+        val cfg = baseCfg.copy(speakerPlacement = placement)
         precisionAudioSinkA?.dspChain?.spatial8dReverb?.applyConfig(cfg)
         precisionAudioSinkB?.dspChain?.spatial8dReverb?.applyConfig(cfg)
         precisionAudioSinkA?.refreshTelemetry()
@@ -3361,6 +3998,118 @@ class ObsidianPlaybackService : MediaLibraryService() {
         }.getOrElse { false }
     }
 
+    private fun syncDiscordPresence(allowBufferingGrace: Boolean = true) {
+        if (!::discordRpcManager.isInitialized) return
+        val player = activePlayerOrNull()
+        val item = player?.currentMediaItem
+        if (player == null || item == null || player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) {
+            discordBufferingGraceJob?.cancel()
+            discordBufferingGraceJob = null
+            discordRpcManager.clearNowPlaying()
+            return
+        }
+        val previous = discordRpcManager.nowPlaying.value
+        if (allowBufferingGrace && shouldHoldDiscordPresenceDuringBuffering(
+                previousMediaId = previous?.videoId,
+                previousPlaying = previous?.isPlaying == true,
+                currentMediaId = item.mediaId,
+                isPlaying = player.isPlaying,
+                playWhenReady = player.playWhenReady,
+                playbackState = player.playbackState,
+                suppressionReason = player.playbackSuppressionReason,
+            )
+        ) {
+            if (discordBufferingGraceJob?.isActive != true) {
+                discordBufferingGraceJob = serviceScope.launch {
+                    delay(750L)
+                    discordBufferingGraceJob = null
+                    syncDiscordPresence(allowBufferingGrace = false)
+                }
+            }
+            return
+        }
+        discordBufferingGraceJob?.cancel()
+        discordBufferingGraceJob = null
+        val meta = player.mediaMetadata
+        val fallback = item.mediaMetadata
+        val title = meta.title?.toString().orEmpty().ifBlank { fallback.title?.toString().orEmpty() }
+        val artist = meta.artist?.toString().orEmpty().ifBlank { fallback.artist?.toString().orEmpty() }
+        if (title.isBlank() && artist.isBlank()) {
+            discordRpcManager.clearNowPlaying()
+            return
+        }
+        val rawArt = (meta.artworkUri ?: fallback.artworkUri)?.toString().orEmpty()
+        val artworkUrl = if (rawArt.startsWith("http://") || rawArt.startsWith("https://")) rawArt else ""
+        val qualityLabel = formatDiscordQualityLabel(NerdStats.current.value)
+        discordRpcManager.updateNowPlaying(
+            com.varun.obsidian.core.social.discord.DiscordNowPlaying(
+                videoId = item.mediaId,
+                title = title,
+                artist = artist,
+                album = meta.albumTitle?.toString().orEmpty().ifBlank { fallback.albumTitle?.toString().orEmpty() },
+                artworkUrl = artworkUrl,
+                positionMs = player.currentPosition.coerceAtLeast(0L),
+                durationMs = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L,
+                isPlaying = player.isPlaying,
+                updatedAtMs = System.currentTimeMillis(),
+                qualityLabel = qualityLabel,
+                playbackSpeed = player.playbackParameters.speed,
+            )
+        )
+    }
+
+    private fun formatDiscordQualityLabel(snap: NerdStats.Snapshot?): String {
+        if (snap == null) return ""
+        return when {
+            snap.isDolbyAtmos -> "Dolby Atmos"
+            snap.isHiRes -> "Hi-Res Lossless"
+            snap.isLossless -> "Lossless"
+            snap.isHiQuality -> "High Quality"
+            else -> ""
+        }
+    }
+
+    private fun cancelMediaNotification() {
+        runCatching {
+            getSystemService(android.app.NotificationManager::class.java)
+                ?.cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+        }
+    }
+
+    private fun dismissMediaNotificationAndResetPlayers(detachListeners: Boolean = false) {
+        discordBufferingGraceJob?.cancel()
+        discordBufferingGraceJob = null
+        notificationGeneration++
+        if (::discordRpcManager.isInitialized) {
+            discordRpcManager.clearNowPlaying()
+        }
+        if (detachListeners && ::playerListener.isInitialized) {
+            if (::playerA.isInitialized) playerA.removeListener(playerListener)
+            playerB?.removeListener(playerListener)
+        }
+        if (::playerA.isInitialized) {
+            runCatching {
+                playerA.playWhenReady = false
+                playerA.stop()
+                playerA.clearMediaItems()
+            }
+        }
+        playerB?.let { standby ->
+            runCatching {
+                standby.playWhenReady = false
+                standby.stop()
+                standby.clearMediaItems()
+            }
+        }
+        runCatching {
+            androidx.core.app.ServiceCompat.stopForeground(
+                this,
+                androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE
+            )
+        }
+        cancelMediaNotification()
+    }
+
     private fun stopSafelyAfterForegroundStart(startId: Int? = null) {
         if (promoteMinimalForegroundSafely() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
@@ -3370,6 +4119,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 )
             }
         }
+        cancelMediaNotification()
         if (startId != null) {
             stopSelfResult(startId)
         } else {
@@ -3379,16 +4129,21 @@ class ObsidianPlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = activePlayerOrNull()
-        val isMusicActive = player != null && (player.isPlaying || player.playWhenReady) &&
-                player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
-        if (!isMusicActive && !isAndroidAutoActive()) {
-            Log.d("ObsidianService", "App dismissed and playback inactive -> stopping service")
+        val shouldDismiss = shouldDismissSessionOnTaskRemoved(
+            isPlaying = player?.isPlaying == true,
+            playWhenReady = player?.playWhenReady == true,
+            playbackState = player?.playbackState ?: Player.STATE_IDLE,
+            isAndroidAutoActive = isAndroidAutoActive(),
+        )
+        if (shouldDismiss) {
+            Log.d("ObsidianService", "App dismissed and playback inactive -> clearing media notification and stopping service")
+            dismissMediaNotificationAndResetPlayers(detachListeners = true)
             releaseLocks()
             stopSelf()
         } else {
             Log.d("ObsidianService", "App dismissed but playback or Android Auto is ACTIVE -> keeping service running")
+            super.onTaskRemoved(rootIntent)
         }
-        super.onTaskRemoved(rootIntent)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -3421,6 +4176,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
         }
         dspRouteSettleJob?.cancel()
         directWindowJob?.cancel()
+        com.varun.obsidian.core.network.AndroidNetworkKey.removeRouteChangeListener(networkRouteChangeListener)
         AudioCache.cancelPrefetch()
         DirectSourceGate.clear()
         mainToastHandler.post {
@@ -3433,6 +4189,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
         NerdStats.recordPlaybackState("Idle / No track active")
         NerdStats.clear()
         releaseLocks()
+        abandonPlaybackAudioFocus()
         audioDeviceCallback?.let { callback ->
             audioManager?.unregisterAudioDeviceCallback(callback)
         }
@@ -3448,11 +4205,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
         if (::trackAnalyzer.isInitialized) {
             trackAnalyzer.release()
         }
-        notificationGeneration++
-        if (::playerListener.isInitialized) {
-            if (::playerA.isInitialized) playerA.removeListener(playerListener)
-            playerB?.removeListener(playerListener)
-        }
+        dismissMediaNotificationAndResetPlayers(detachListeners = true)
         if (::crossfadeEngine.isInitialized) crossfadeEngine.release()
         if (::spatialAudioEngine.isInitialized) spatialAudioEngine.release()
         if (::autoConnectionTracker.isInitialized) {
@@ -3485,6 +4238,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
             newPlayerB.skipSilenceEnabled = effectiveSkipSilenceEnabled()
             newPlayerB.volume = 0f
             playerB = newPlayerB
+            attachDeckAnalyticsListener(newPlayerB, isDeckA = false)
             if (::spatialAudioEngine.isInitialized) {
                 spatialAudioEngine.attachPlayerB(newPlayerB.audioSessionId)
                 applySpatialAudio()
@@ -3556,6 +4310,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 AudioRouting.forget()
                 val willRebuild = shouldEnableFloatOutput() != configuredFloatOutput
                 requestOutputReconfiguration()
+                applySpatial8dReverb()
                 scheduleDspRouteSettle(willRebuildPlayers = willRebuild)
                 if (addedDevices.any { isHeadsetDevice(it) }) {
                     handleHeadsetReconnected()
@@ -3569,6 +4324,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 }
                 val willRebuild = shouldEnableFloatOutput() != configuredFloatOutput
                 requestOutputReconfiguration()
+                applySpatial8dReverb()
                 scheduleDspRouteSettle(willRebuildPlayers = willRebuild)
                 if (removedDevices.any { isHeadsetDevice(it) }) {
                     handleHeadsetDisconnected()
@@ -3679,7 +4435,11 @@ class ObsidianPlaybackService : MediaLibraryService() {
     private fun refreshUpgradesForActivePlayback() {
         val livePlayer = activePlayerOrNull() ?: if (::playerA.isInitialized) playerA else return
         QualityUpgrade.onUpgradeSettingsChanged()
-        livePlayer.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }?.let { autoHotSwapRetryCounts.remove(it) }
+        livePlayer.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }?.let {
+            autoHotSwapRetryCounts.remove(it)
+            autoHotSwapCooldownUntilMs.remove(it)
+            QualityUpgrade.clearAuditionCooldown(it)
+        }
         prewarmUpcomingStreams()
         scheduleUpgradeCheckForActiveTrack(livePlayer)
     }
@@ -3687,7 +4447,15 @@ class ObsidianPlaybackService : MediaLibraryService() {
     private fun scheduleUpgradeCheckForActiveTrack(player: Player) {
         val currentItem = player.currentMediaItem ?: return
         val mediaId = currentItem.mediaId
-        if (mediaId.isBlank() || AudioStreamRepository.isLocalMediaId(mediaId)) return
+        if (mediaId.isBlank()) return
+        val isLocal = AudioStreamRepository.isLocalMediaId(mediaId)
+        if (!shouldStartLosslessUpgradeNow(
+                isPlaying = player.isPlaying,
+                playbackState = player.playbackState,
+                isLocal = isLocal,
+                isBackgroundPaused = audioStreamRepository.isBackgroundResolvePaused(),
+            )
+        ) return
         val uri = currentItem.localConfiguration?.uri
         val uriStr = uri?.toString().orEmpty()
         if (uriStr.startsWith("file:") || uriStr.startsWith("content:")) return
@@ -3894,19 +4662,17 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 }
 
                 val currentUri = currentItem.localConfiguration?.uri?.toString() ?: "youtube://$mediaId"
-                val upgradedUri = QualityUpgrade.upgradedUri(currentUri)
+                val upgradedUri = StreamContainer.withoutManifestReopen(QualityUpgrade.upgradedUri(currentUri))
 
-                val declaredMime = StreamContainer.manifestServing(mediaId) ?: StreamContainer.manifestMimeOf(stream.url)
+                // Never inherit APPLICATION_M3U8 / manifest_reopen from an earlier HLS fallback stream:
+                // only declare a manifest MIME when the actual upgrade stream URL being opened is a manifest.
+                val declaredMime = StreamContainer.manifestMimeOf(stream.url)
                 val upgradedItem = currentItem.buildUpon()
                     .setUri(Uri.parse(
                         if (declaredMime != null) StreamContainer.markedForManifestReopen(upgradedUri, declaredMime)
                         else upgradedUri
                     ))
-                    .apply {
-                        if (declaredMime != null) {
-                            setMimeType(declaredMime)
-                        }
-                    }
+                    .setMimeType(declaredMime)
                     .build()
 
                 val previousForced = QualityUpgrade.forcedStream(mediaId)
@@ -3922,6 +4688,23 @@ class ObsidianPlaybackService : MediaLibraryService() {
                     return@launch
                 }
 
+                // Skip redundant auto hot-swaps while another hot-swap is active or the track is in timeout cooldown
+                if (!notifyUser) {
+                    val cooldownUntil = autoHotSwapCooldownUntilMs[mediaId] ?: 0L
+                    if (SystemClock.elapsedRealtime() < cooldownUntil) {
+                        Log.d("ObsidianService", "Hot-swap deferred for $mediaId: audition cooldown active; keeping cached upgrade")
+                        QualityUpgrade.force(mediaId, stream)
+                        QualityUpgrade.unshelve(mediaId)
+                        return@launch
+                    }
+                    if (::crossfadeEngine.isInitialized && (crossfadeEngine.isCrossfadingState || crossfadeEngine.isHotSwappingActive)) {
+                        Log.d("ObsidianService", "Hot-swap skipped for $mediaId: transition/hot-swap already active; keeping cached upgrade")
+                        QualityUpgrade.force(mediaId, stream)
+                        QualityUpgrade.unshelve(mediaId)
+                        return@launch
+                    }
+                }
+
                 // ── Seamless Dual-Player Hot-Swap (Zero audio dropout & smooth 65ms blend) ──
                 val swapOutcome = if (::crossfadeEngine.isInitialized &&
                     !crossfadeEngine.isCrossfadingState &&
@@ -3935,11 +4718,31 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 when (swapOutcome) {
                     CrossfadeEngine.HotSwapOutcome.SWAPPED -> {
                         autoHotSwapRetryCounts.remove(mediaId)
+                        autoHotSwapCooldownUntilMs.remove(mediaId)
+                        QualityUpgrade.clearAuditionCooldown(mediaId)
                         publishUpgradedStreamState(mediaId, stream)
                         if (notifyUser) showQualityToast("Upgraded to ${stream.format.summary}")
                         return@launch
                     }
+                    CrossfadeEngine.HotSwapOutcome.AUDITION_TIMEOUT -> {
+                        // Standby simply timed out buffering a slow-starting Lossless/Hi-Res stream:
+                        // preserve the resolved upgrade URL, apply a per-track cooldown, and NEVER
+                        // race duplicate settledForLess searches that fight for bandwidth.
+                        QualityUpgrade.force(mediaId, stream)
+                        QualityUpgrade.unshelve(mediaId)
+                        autoHotSwapCooldownUntilMs[mediaId] = SystemClock.elapsedRealtime() + HOT_SWAP_TIMEOUT_COOLDOWN_MS
+                        autoHotSwapRetryCounts[mediaId] = (autoHotSwapRetryCounts[mediaId] ?: 0) + 1
+                        QualityUpgrade.recordAuditionCooldown(mediaId, HOT_SWAP_TIMEOUT_COOLDOWN_MS)
+                        Log.d("ObsidianService", "Hot-swap standby audition timed out buffering for $mediaId; preserving cached upgrade with ${HOT_SWAP_TIMEOUT_COOLDOWN_MS}ms cooldown")
+                        if (notifyUser) showQualityToast("Upgrade stream buffered too slowly — kept current audio")
+                        return@launch
+                    }
                     CrossfadeEngine.HotSwapOutcome.FAILED_STREAM -> {
+                        SourceResolver.rejectCandidateStream(
+                            mediaId = mediaId,
+                            streamUrl = stream.url,
+                            reason = "hot_swap_failed_stream",
+                        )
                         audioStreamRepository.markStreamFailed(mediaId, stream.url, demoteCodec = false)
                         QualityUpgrade.clearUnappliedUpgrade(mediaId, stream.url)
                         if (previousForced != null && previousForced.url != stream.url) {
@@ -3950,6 +4753,8 @@ class ObsidianPlaybackService : MediaLibraryService() {
                             com.varun.obsidian.core.sources.monochrome.MonochromeSource.sessionRequiredAlert.value &&
                                 com.varun.obsidian.core.sources.monochrome.MonochromeSource.isMonochromeHostUrl(stream.url)
                         if (isMonochromeSessionIssue) {
+                            autoHotSwapCooldownUntilMs[mediaId] = SystemClock.elapsedRealtime() + HOT_SWAP_TIMEOUT_COOLDOWN_MS
+                            QualityUpgrade.recordAuditionCooldown(mediaId, HOT_SWAP_TIMEOUT_COOLDOWN_MS)
                             if (notifyUser) showQualityToast("Native Lossless session expired — verify in Profile Settings")
                             return@launch
                         }
@@ -3975,12 +4780,18 @@ class ObsidianPlaybackService : MediaLibraryService() {
                                     )
                                     return@launch
                                 }
-                            } else if ((autoHotSwapRetryCounts[mediaId] ?: 0) < 1) {
+                            } else if ((autoHotSwapRetryCounts[mediaId] ?: 0) < 1 &&
+                                SystemClock.elapsedRealtime() >= (autoHotSwapCooldownUntilMs[mediaId] ?: 0L)
+                            ) {
                                 autoHotSwapRetryCounts[mediaId] = 1
+                                autoHotSwapCooldownUntilMs[mediaId] = SystemClock.elapsedRealtime() + HOT_SWAP_TIMEOUT_COOLDOWN_MS
                                 QualityUpgrade.settledForLess(mediaId, retryTarget, currentPlayingFormat, "youtube")
+                                QualityUpgrade.recordAuditionCooldown(mediaId, HOT_SWAP_TIMEOUT_COOLDOWN_MS)
                                 return@launch
                             }
                         }
+                        autoHotSwapCooldownUntilMs[mediaId] = SystemClock.elapsedRealtime() + HOT_SWAP_TIMEOUT_COOLDOWN_MS
+                        QualityUpgrade.recordAuditionCooldown(mediaId, HOT_SWAP_TIMEOUT_COOLDOWN_MS)
                         if (notifyUser) showQualityToast("Upgrade stream failed to play")
                         return@launch
                     }
@@ -4020,6 +4831,15 @@ class ObsidianPlaybackService : MediaLibraryService() {
             Uri.parse(QualityUpgrade.upgradedUri(uriString))
         }
         if (targetUri.toString() == uriString) return false
+        val oldKey = AudioCache.cacheKeyOf(uri)
+        val newKey = AudioCache.cacheKeyOf(targetUri)
+        if (mismatch.resolvedUri != null) {
+            if (pendingOriginReopens.size >= 48) {
+                val oldest = pendingOriginReopens.entries.minByOrNull { it.value.createdAtMs }?.key
+                oldest?.let(pendingOriginReopens::remove)
+            }
+            pendingOriginReopens[targetUri.toString()] = mismatch
+        }
         val reopenedItem = item.buildUpon()
             .setUri(targetUri)
             .setMimeType(null)
@@ -4027,11 +4847,13 @@ class ObsidianPlaybackService : MediaLibraryService() {
         val entryId = item.queueEntryId()
         Log.w(
             "ObsidianService",
-            "Reopening ${mismatch.mediaId} into isolated cache bucket (direct=${mismatch.reopenAsDirectYouTube}, standby=$isStandby)"
+            "Reopening ${mismatch.mediaId} into isolated cache bucket (direct=${mismatch.reopenAsDirectYouTube}, standby=$isStandby, reused=${mismatch.resolvedUri != null})"
         )
         val action: suspend () -> Unit = {
-            delay(150)
-            withContext(Dispatchers.IO) { AudioCache.discardKey(AudioCache.cacheKeyOf(uri)) }
+            if (oldKey == newKey) {
+                delay(150)
+                withContext(Dispatchers.IO) { AudioCache.discardKey(oldKey) }
+            }
             if (isStandby) {
                 if (::crossfadeEngine.isInitialized &&
                     player === crossfadeEngine.standbyPlayerInstance &&
@@ -4108,9 +4930,8 @@ class ObsidianPlaybackService : MediaLibraryService() {
             .setMimeType(mime)
             .build()
         val action: () -> Unit = {
-            serviceScope.launch(Dispatchers.IO) {
-                delay(300)
-                AudioCache.discard(playbackUri, keepComplete = false)
+            if (required == null) {
+                AudioCache.requestDirtyDiscard(AudioCache.cacheKeyOf(playbackUri))
             }
             if (isStandby) {
                 if (::crossfadeEngine.isInitialized &&
@@ -4219,7 +5040,6 @@ class ObsidianPlaybackService : MediaLibraryService() {
         Log.w("ObsidianService", "Downloaded file missing ($uri) for $mediaId; forgetting stale record and streaming online at ${position}ms")
         streamRetryState.onTrackChanged(null)
         streamRetryState.onTrackChanged(streamRetryKey(restreamItem))
-        audioStreamRepository.clearFailures(mediaId)
         errorRecoveryJob = serviceScope.launch(Dispatchers.Main) {
             withContext(Dispatchers.IO) { downloadRepository.forgetMissingDownload(mediaId) }
             val current = activePlayerOrNull() ?: return@launch
@@ -4254,11 +5074,15 @@ class ObsidianPlaybackService : MediaLibraryService() {
             mediaItemTargets[mediaId]?.isDirectYouTube == true
         if (isDirectYouTube) return false
 
-        val isAlternativeOrLossless = knownAlternative ||
-            PlaybackFallback.isAlternative(uriString, mediaId) ||
-            uriString.contains("q=hifi") ||
-            NerdStats.isLosslessFileUri(uriString) ||
-            QualityUpgrade.forcedStream(mediaId) != null
+        val servedUrl = StreamContainer.lastServedUrl(mediaId) ?: uriString
+        val servedIsNativeYouTube = servedUrl.contains("googlevideo.com", ignoreCase = true)
+        val isAlternativeOrLossless = knownAlternative || (!servedIsNativeYouTube && (
+            PlaybackFallback.isAlternative(servedUrl, mediaId) ||
+                StreamContainer.isAlternative(mediaId, servedUrl) ||
+                uriString.contains("q=hifi") ||
+                NerdStats.isLosslessFileUri(servedUrl) ||
+                QualityUpgrade.forcedStream(mediaId) != null
+            ))
 
         if (!isAlternativeOrLossless) return false
 
@@ -4269,12 +5093,16 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 .build()
 
         QualityUpgrade.clear(mediaId)
+        QualityUpgrade.refuseUpgrades(mediaId)
         QualityUpgrade.unshelve(mediaId)
+        StreamContainer.clear(mediaId)
         StreamChoice.refuseSubstitutes(mediaId)
         StreamChoice.forget(mediaId)
+        DirectSourceGate.forget(mediaId)
         directFallbackMediaIds += mediaId
         NerdStats.clear(null)
-        audioStreamRepository.invalidateCache(mediaId)
+        // Preserve targetCache metadata so subsequent retries/upgrades don't re-run resolveTarget().
+        audioStreamRepository.invalidateStreamOnly(mediaId)
         // Only the replacement MediaItem URI carries `direct=1` for this attempt; keep the shared
         // Target clean (`isDirectYouTube = false`) so future replays still attempt lossless/addons.
         mediaItemTargets.putIfAbsent(
@@ -4287,7 +5115,6 @@ class ObsidianPlaybackService : MediaLibraryService() {
             "$mediaId failed on an alternative source; falling back cleanly to YouTube at ${position}ms"
         )
         errorRecoveryJob = serviceScope.launch(Dispatchers.Main) {
-            kotlinx.coroutines.delay(300)
             if (uri != null) {
                 withContext(Dispatchers.IO) { AudioCache.discard(uri, keepComplete = false) }
             }
@@ -4319,7 +5146,10 @@ class ObsidianPlaybackService : MediaLibraryService() {
             confirmedUnavailable,
             consecutiveTrackSkipsOnError,
         )
-        val quietSkip = shouldQuietlySkipOnTrackError(
+        // Never silently jump tracks on container/EOF read corruption; pause with a clear message so the user knows.
+        val isContainerOrEofError = isContainerCorruptionErrorCode(error.errorCode) ||
+            isEofThrowable(error)
+        val quietSkip = !isContainerOrEofError && shouldQuietlySkipOnTrackError(
             hasNextMediaItem = canMoveNext,
             isOffline = isOffline,
             reason = reason,
@@ -4521,22 +5351,26 @@ class ObsidianPlaybackService : MediaLibraryService() {
         manualQualityJob = serviceScope.launch(Dispatchers.Main) {
             val nowPlayer = activePlayerOrNull() ?: livePlayer
             if (nowPlayer.currentMediaItem?.mediaId != mediaId) return@launch
-            val pos = nowPlayer.currentPosition.coerceAtLeast(0L)
-            val outcome = if ((nowPlayer.isPlaying || nowPlayer.playWhenReady) &&
+            val activeTracks = CrossfadeEngine.extractAudioTrackSummaries(nowPlayer)
+            val activeIsSilentUnsupported = activeTracks.isNotEmpty() && !CrossfadeEngine.hasSelectedSupportedAudioTrack(activeTracks)
+            val pos = if (activeIsSilentUnsupported) 0L else nowPlayer.currentPosition.coerceAtLeast(0L)
+            val activeDur = nowPlayer.duration
+            val safeToHotSwap = !activeIsSilentUnsupported &&
+                (activeDur <= 0L || activeDur - pos > 3_000L) &&
+                (nowPlayer.isPlaying || nowPlayer.playWhenReady) &&
                 ::crossfadeEngine.isInitialized &&
                 !crossfadeEngine.isCrossfadingState &&
                 !crossfadeEngine.isHotSwappingActive
-            ) {
+            val outcome = if (safeToHotSwap) {
                 crossfadeEngine.hotSwapActiveStreamOutcome(originalItem, mediaId)
             } else {
                 CrossfadeEngine.HotSwapOutcome.ABORTED_NO_ERROR
             }
 
-            if (outcome == CrossfadeEngine.HotSwapOutcome.ABORTED_NO_ERROR) {
+            if (outcome != CrossfadeEngine.HotSwapOutcome.SWAPPED) {
+                // Always honor an explicit user tap on "Original Audio" (especially when the active
+                // stream is silent/broken or near EOF on a mismatched duration) via clean direct replace.
                 replaceCurrentItemPreservingPosition(nowPlayer, originalItem, pos, preservePlayState = true)
-            } else if (outcome == CrossfadeEngine.HotSwapOutcome.FAILED_STREAM) {
-                showQualityToast("Could not switch to Original Audio")
-                return@launch
             }
 
             audioQualityStore.clear(mediaId)

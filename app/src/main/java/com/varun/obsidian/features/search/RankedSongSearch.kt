@@ -36,6 +36,7 @@ internal data class SongSearchOutcome(
     val results: List<SearchResult>,
     val unavailable: Boolean,
     val continuationToken: String? = null,
+    val spellCorrection: String? = null,
 )
 
 /**
@@ -47,7 +48,7 @@ internal class RankedSongSearch(
     private val musicService: MusicService,
     private val requests: SearchRequests = SearchRequests(),
 ) {
-    suspend fun searchSongs(rawQuery: String): SongSearchOutcome = coroutineScope {
+    suspend fun searchSongs(rawQuery: String, songsOnly: Boolean = false): SongSearchOutcome = coroutineScope {
         val trimmed = rawQuery.trim()
         if (trimmed.isBlank()) return@coroutineScope SongSearchOutcome(emptyList(), unavailable = false)
         val intent = SearchRanking.analyzeQuery(trimmed)
@@ -55,7 +56,7 @@ internal class RankedSongSearch(
             runCatching { requests.run { musicService.getSearchSuggestions(trimmed) } }
                 .getOrElse { if (it is CancellationException) throw it else null }
         }
-        val response = requests.run { musicService.searchYouTubeMusic(trimmed, null, SearchFilter.SONGS.params) }
+        val response = requests.run { musicService.searchYouTubeMusic(trimmed, null, SearchFilter.SONGS.params, rank = false) }
         val baseSanitized = response.results.map(::sanitizeSearchResultItem)
         val suggestions = suggestionsDeferred.await()
         val suggestionEntities = suggestions?.entities.orEmpty().map(::sanitizeSearchResultItem)
@@ -68,8 +69,9 @@ internal class RankedSongSearch(
             suggestionEntities = suggestionEntities,
             topSuggestionQuery = topSuggestionQuery,
             knownPlaylists = emptyList(),
-        ).filter { it.type == "song" || it.type == "video" }
-        SongSearchOutcome(ranked, response.unavailable, response.continuationToken)
+            songsOnly = songsOnly,
+        ).filter { if (songsOnly) it.type == "song" else (it.type == "song" || it.type == "video") }
+        SongSearchOutcome(ranked, response.unavailable, response.continuationToken, response.spellCorrection)
     }
 
     /**
@@ -84,8 +86,9 @@ internal class RankedSongSearch(
         suggestionEntities: List<SearchResult>,
         topSuggestionQuery: String?,
         knownPlaylists: List<SearchResult>,
+        songsOnly: Boolean = false,
     ): List<SearchResult> {
-        val suggestionPlayables = suggestionEntities.filter { it.type == "song" || it.type == "video" }
+        val suggestionPlayables = suggestionEntities.filter { if (songsOnly) it.type == "song" else (it.type == "song" || it.type == "video") }
         val suggestionCollections = suggestionEntities.filter {
             (it.type == "playlist" || it.type == "album") &&
                 (it.videoId.startsWith("VL") || it.videoId.startsWith("PL") ||
@@ -93,7 +96,7 @@ internal class RankedSongSearch(
         }
         val seedSongs = (suggestionPlayables + baseSongs)
             .map(::sanitizeSearchResultItem)
-            .filter { it.type == "song" || it.type == "video" }
+            .filter { if (songsOnly) it.type == "song" else (it.type == "song" || it.type == "video") }
         val supplement = if (!SearchRanking.hasStrongMatches(seedSongs, rawQuery) ||
             intent.wantsEditorialOrSoundtrack ||
             intent.preferLatest ||
@@ -104,6 +107,7 @@ internal class RankedSongSearch(
                 intent = intent,
                 knownPlaylists = (suggestionCollections + knownPlaylists).distinctBy { it.videoId },
                 topSuggestionQuery = topSuggestionQuery,
+                includeVideos = !songsOnly,
             ).map(::sanitizeSearchResultItem)
         } else {
             emptyList()
@@ -111,7 +115,7 @@ internal class RankedSongSearch(
         val suggestedIds = suggestionPlayables.mapTo(HashSet()) { it.videoId }
         return withContext(Dispatchers.Default) {
             SearchRanking.rankResults(
-                seedSongs + supplement.filter { it.type == "song" || it.type == "video" },
+                seedSongs + supplement.filter { if (songsOnly) it.type == "song" else (it.type == "song" || it.type == "video") },
                 rawQuery,
                 suggestedIds,
             )
@@ -127,13 +131,14 @@ internal class RankedSongSearch(
         intent: SearchRanking.QueryIntent,
         knownPlaylists: List<SearchResult>,
         topSuggestionQuery: String? = null,
+        includeVideos: Boolean = true,
     ): List<SearchResult> = coroutineScope {
         val coreQuery = intent.coreQuery
         val coreSongsDeferred: Deferred<List<SearchResult>>? =
             if (coreQuery.isNotBlank() && !coreQuery.equals(rawQuery, ignoreCase = true)) {
                 async {
                     runCatching {
-                        requests.run { musicService.searchYouTubeMusic(coreQuery, null, SearchFilter.SONGS.params).results }
+                        requests.run { musicService.searchYouTubeMusic(coreQuery, null, SearchFilter.SONGS.params, rank = false).results }
                     }.getOrElse { if (it is CancellationException) throw it else emptyList() }
                 }
             } else {
@@ -146,17 +151,17 @@ internal class RankedSongSearch(
             ) {
                 async {
                     runCatching {
-                        requests.run { musicService.searchYouTubeMusic(topSuggestionQuery, null, SearchFilter.SONGS.params).results }
+                        requests.run { musicService.searchYouTubeMusic(topSuggestionQuery, null, SearchFilter.SONGS.params, rank = false).results }
                     }.getOrElse { if (it is CancellationException) throw it else emptyList() }
                 }
             } else {
                 null
             }
-        val videosDeferred = async {
+        val videosDeferred = if (includeVideos) async {
             runCatching {
-                requests.run { musicService.searchYouTubeMusic(rawQuery, null, SearchFilter.VIDEOS.params).results }
+                requests.run { musicService.searchYouTubeMusic(rawQuery, null, SearchFilter.VIDEOS.params, rank = false).results }
             }.getOrElse { if (it is CancellationException) throw it else emptyList() }
-        }
+        } else null
         val playlistTracksDeferred: Deferred<List<SearchResult>>? =
             if (intent.wantsEditorialOrSoundtrack || intent.preferLatest) {
                 async {
@@ -190,7 +195,7 @@ internal class RankedSongSearch(
 
         val coreSongs = coreSongsDeferred?.await().orEmpty()
         val suggestionQuerySongs = suggestionQueryDeferred?.await().orEmpty()
-        val videos = videosDeferred.await()
+        val videos = videosDeferred?.await().orEmpty()
         val playlistTracks = playlistTracksDeferred?.await().orEmpty()
         suggestionQuerySongs + coreSongs + playlistTracks + videos
     }

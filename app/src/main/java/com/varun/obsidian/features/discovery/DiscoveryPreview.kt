@@ -38,9 +38,13 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.varun.obsidian.core.network.NetworkModule
+import com.varun.obsidian.core.playback.ChunkedDataSource
 import com.varun.obsidian.core.playback.StreamContainer
+import com.varun.obsidian.core.playback.httpResponseCodeOf
+import com.varun.obsidian.core.playback.isNonRetryableHttpStatus
 import com.varun.obsidian.core.sources.SourceStream
 import com.varun.obsidian.core.sources.StreamHealthProber
+import com.varun.obsidian.core.sources.YouTubeInnertubeResolver
 import kotlinx.coroutines.*
 
 internal data class DiscoveryClip(
@@ -151,6 +155,8 @@ private class DiscoveryPlayers(
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val meter = DefaultBandwidthMeter.getSingletonInstance(context)
     private var slowUntil = 0L
+    private var stallCount = 0
+    private var lastStallAt = 0L
     var low by mutableStateOf(discoveryLowBandwidth(meter.bitrateEstimate, 0, false))
         private set
     private var enabled by mutableStateOf(false)
@@ -226,7 +232,9 @@ private class DiscoveryPlayers(
         var cachedSource: SourceStream? = null
         var cachedFactory: DefaultMediaSourceFactory? = null
         var cachedEvidence: DiscoveryEvidence = DiscoveryEvidence()
-        var error = false
+        @Volatile var error = false
+        @Volatile var rejectableError = false
+        @Volatile var lastHttpRefusalCode: Int? = null
         var startedBuffering = 0L
         var reclipGeneration = 0
 
@@ -267,6 +275,18 @@ private class DiscoveryPlayers(
                 override fun onPlayerError(e: PlaybackException) {
                     ObsidianLog.w("DiscoverPreview", e.errorCodeName)
                     error = true
+                    val httpCode = httpResponseCodeOf(e)
+                    if (DiscoveryStreamEngine.shouldAbortImmediately(httpCode)) {
+                        lastHttpRefusalCode = httpCode
+                    }
+                    val isDecoderOrContainer = e.errorCode in setOf(
+                        PlaybackException.ERROR_CODE_DECODING_FAILED,
+                        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    )
+                    // Never blacklist healthy URLs on transient VPN/IO drops or timeouts.
+                    rejectableError = isNonRetryableHttpStatus(httpCode) || isDecoderOrContainer
                 }
             })
         }
@@ -352,9 +372,12 @@ private class DiscoveryPlayers(
                 position.longValue = if (finished) desiredClipMs else resumeMs
                 val customStart = viewModel.customStartFor(song.videoId)
                 var chosenRange: LongRange? = matchingCheckpoint?.range
-                repeat(2) { attempt ->
-                    val light = low || attempt > 0
-                    val clip = viewModel.resolveClip(song, attempt, light, control.standby, chosenRange)
+                val hadHttpRefusal = java.util.concurrent.atomic.AtomicBoolean(false)
+                repeat(DiscoveryStreamEngine.MAX_ATTEMPTS) { attempt ->
+                    val refusedPreviously = hadHttpRefusal.get()
+                    val light = low || (attempt > 0 && !refusedPreviously)
+                    val maxKbps = DiscoveryStreamEngine.previewCapForAttempt(attempt, light, refusedPreviously)
+                    val clip = viewModel.resolveClip(song, attempt, light, control.standby, chosenRange, maxKbps)
                     if (clip == null) {
                         if (control.standby) return@launch fail()
                         delay(160)
@@ -362,10 +385,18 @@ private class DiscoveryPlayers(
                     }
                     val source = clip.source
                     error = false
+                    rejectableError = false
+                    lastHttpRefusalCode = null
                     try {
-                        val http = OkHttpDataSource.Factory(NetworkModule.sharedClient)
-                            .setDefaultRequestProperties(StreamHealthProber.mergeHeadersForProbe(source.url, source.headers))
-                        val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+                        val factory = DiscoveryStreamEngine.createMediaSourceFactory(
+                            context = context,
+                            source = source,
+                            onHttpRefused = { refusedUrl, statusCode ->
+                                hadHttpRefusal.set(true)
+                                lastHttpRefusalCode = statusCode
+                                viewModel.onStreamRefused(song, refusedUrl, statusCode)
+                            },
+                        )
                         cachedSource = source
                         cachedFactory = factory
                         cachedEvidence = clip.evidence
@@ -373,14 +404,19 @@ private class DiscoveryPlayers(
                         val item = MediaItem.Builder().setMediaId(song.videoId).setUri(source.url)
                             .setMimeType(StreamContainer.manifestMimeOf(source.url))
                         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                            .setMaxAudioBitrate(if (light) 96_000 else 160_000).build()
-                        val resolvedDur = if (clip.durationMs > 0L) clip.durationMs else {
-                            player.setMediaSource(factory.createMediaSource(item.build()))
-                            player.prepare()
-                            withTimeoutOrNull(8_000L) {
-                                while (player.duration <= 0 && !error) delay(60)
-                                player.duration
-                            } ?: 0L
+                            .setMaxAudioBitrate(if (maxKbps == null) Int.MAX_VALUE else if (light) 96_000 else 160_000).build()
+                        val fallbackKnownDur = song.durationSeconds.takeIf { it > 0 }?.times(1_000L) ?: 0L
+                        val resolvedDur = when {
+                            clip.durationMs > 0L -> clip.durationMs
+                            fallbackKnownDur > 0L -> fallbackKnownDur
+                            else -> {
+                                player.setMediaSource(factory.createMediaSource(item.build()))
+                                player.prepare()
+                                withTimeoutOrNull(8_000L) {
+                                    while (player.duration <= 0 && !error) delay(60)
+                                    player.duration
+                                } ?: 0L
+                            }
                         }
                         if (resolvedDur > 0L) {
                             fullDurationMs = resolvedDur
@@ -427,8 +463,13 @@ private class DiscoveryPlayers(
                                     if (stall > 16_000L) break
                                     if (!light && stall >= 3_000L && !control.standby &&
                                         source.url.startsWith("http") && (source.format.kbps ?: 160) > 96) {
-                                        slowUntil = now + 45_000L
-                                        low = true
+                                        if (now - lastStallAt <= 15_000L) stallCount++ else stallCount = 1
+                                        lastStallAt = now
+                                        if (stallCount >= 2) {
+                                            slowUntil = now + 18_000L
+                                            low = true
+                                            stallCount = 0
+                                        }
                                         resumeMs = position.longValue
                                         break
                                     }
@@ -461,10 +502,18 @@ private class DiscoveryPlayers(
                     player.stop()
                     prepared = false
                     if (control.standby) return@launch fail()
-                    // A slow connection is not evidence that a URL is invalid.
-                    if (error) viewModel.rejectSource(song, source)
+                    // Only blacklist confirmed HTTP refusals or decoder/container errors — never transient VPN/IO drops.
+                    if (error && rejectableError) {
+                        val refusal = lastHttpRefusalCode
+                        if (refusal != null) {
+                            hadHttpRefusal.set(true)
+                            viewModel.onStreamRefused(song, source.url, refusal)
+                        } else {
+                            viewModel.rejectSource(song, source)
+                        }
+                    }
                     resumeMs = position.longValue
-                    delay(100)
+                    delay(if (lastHttpRefusalCode != null) 40 else 100)
                 }
                 fail()
             }
@@ -519,7 +568,11 @@ private class DiscoveryPlayers(
         low = now < slowUntil || discoveryLowBandwidth(meter.bitrateEstimate, 0, low)
         val standby = upcoming
         if (standby?.track != null && standby.track?.videoId != next?.videoId) standby.clear()
-        if (current.buffering && standby?.track != null) standby.clear()
+        if (current.buffering && standby?.track != null) {
+            standby.control.standby = true
+            standby.player.pause()
+            return
+        }
         if (!enabled || !current.playing || next == null || current.track?.videoId == next.videoId ||
             standby?.track?.videoId == next.videoId) return
         if (!discoveryCanPreload(current.player.totalBufferedDuration,
@@ -687,7 +740,8 @@ internal fun rememberDiscoveryTransport(
     }
     LaunchedEffect(players, foreground, active, track?.videoId, next?.videoId) {
         if (!active) players.setPlaybackAllowed(false)
-        players.select(track.takeIf { foreground })
+        // Never wipe the loaded track/range/lyrics just because the app paused to Instagram Story!
+        if (track != null) players.select(track)
         if (active) players.setPlaybackAllowed(true)
         while (active && isActive) {
             players.updateNext(next)

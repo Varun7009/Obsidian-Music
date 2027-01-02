@@ -222,7 +222,6 @@ fun AudioPipelineDialog(
         peqEnabled = peqEnabled,
         peqBandsOn = peqBands.count { it.isEnabled },
     )
-    val effectiveDspActive = dspStatus.isActive
     val effectiveSpatialEnabled = !bitPerfectMode && spatialEnabled
 
     val otherEffectsActive = effectiveSpatialEnabled || spatial8dReverb.isActive || crossfadeState.isCrossfading
@@ -384,9 +383,11 @@ fun AudioPipelineDialog(
                             PipelineRow("Native Sample Rate", sampleRate)
                             PipelineRow("Internal Precision", if (audioOutputStatus.dspFormat == "Bit-Exact Bypass") "Direct Native PCM (Zero-Copy)" else "32-bit Float PCM (IEEE 754)")
                             PipelineRow("Processing Pipeline", when {
-                                effectiveDspActive && spatial8dReverb.isActive -> "JadOO Studio DSP + 8D/Reverb"
-                                effectiveDspActive -> "JadOO Studio DSP Engine"
+                                dspStatus.isProcessing && spatial8dReverb.isActive -> "JadOO Studio DSP + 8D/Reverb"
+                                dspStatus.isProcessing -> "JadOO Studio DSP Engine"
                                 spatial8dReverb.isActive -> "Obsidian 32-bit Float FX (8D/Reverb)"
+                                dspStatus.isUnavailable -> "Direct Passthrough (EQ Unavailable)"
+                                dspStatus.isActive -> "Waiting for Audio (EQ Enabled)"
                                 else -> "Direct Zero-Copy Passthrough"
                             })
                         }
@@ -402,8 +403,8 @@ fun AudioPipelineDialog(
                             PipelineRow("Master DSP", dspStatus.masterLabel)
                             PipelineRow("Equalizer Profile", dspStatus.equalizerLabel)
                             PipelineRow("Parametric EQ", dspStatus.parametricLabel)
-                            PipelineRow("Dynamic Bass (DBFB)", if (effectiveDspActive && dbfbMode != DbfbMode.Off) "$dbfbMode (Dual MBC)" else "Disabled")
-                            PipelineRow("Analog Bass / Pultec", if (effectiveDspActive && analogBass) "Active (Tube Drive & Warmth)" else "Disabled")
+                            PipelineRow("Dynamic Bass (DBFB)", dspStatus.dbfbLabel(dbfbMode.toString(), dbfbMode != DbfbMode.Off))
+                            PipelineRow("Analog Bass / Pultec", dspStatus.analogBassLabel(analogBass))
                             PipelineRow("Spatial Audio", when {
                                 bitPerfectMode -> "Bypassed (Bit-Perfect)"
                                 effectiveSpatialEnabled -> "Enabled (3D HRTF Binaural)"
@@ -421,7 +422,7 @@ fun AudioPipelineDialog(
                             PipelineRow("DSP Bit-Exactness", bitExactnessLabel(
                                 bitExact = isBitExact,
                                 lossless = isLossless,
-                                dspActive = effectiveDspActive,
+                                dsp = dspStatus,
                                 fx8dReverbActive = spatial8dReverb.isActive,
                                 otherEffectsActive = otherEffectsActive,
                             ))
@@ -443,9 +444,9 @@ fun AudioPipelineDialog(
                         val signalVerdict = when {
                             audioOutputStatus.hardwareBitPerfect && isBitExact -> "● Hardware Bit-Perfect Passthrough"
                             isBitExact -> "● Bit-Exact App PCM Passthrough"
-                            isLossless && effectiveDspActive -> "JadOO 32-bit Lossless Studio Chain"
+                            isLossless && dspStatus.isProcessing -> "JadOO 32-bit Lossless Studio Chain"
                             isLossless -> "High-Fidelity Android AudioTrack"
-                            effectiveDspActive -> "JadOO DSP Enhanced Audio"
+                            dspStatus.isProcessing -> "JadOO DSP Enhanced Audio"
                             else -> "Standard Android AudioTrack"
                         }
                         PipelineSection(

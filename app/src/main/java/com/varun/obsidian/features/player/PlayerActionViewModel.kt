@@ -66,7 +66,8 @@ class PlayerActionViewModel @Inject constructor(
     audioQualityStore: com.varun.obsidian.core.audio.AudioQualityStore,
     private val playbackController: com.varun.obsidian.core.playback.PlaybackController,
     val musicService: com.varun.obsidian.core.music.MusicService,
-    val jadooDspManager: com.varun.obsidian.core.audio.dsp.JadooDspManager
+    val jadooDspManager: com.varun.obsidian.core.audio.dsp.JadooDspManager,
+    val listenTogetherManager: com.varun.obsidian.core.social.listentogether.ListenTogetherManager,
 ) : ViewModel() {
 
     suspend fun getTrackLinks(videoId: String): com.varun.obsidian.core.music.TrackLinks? {
@@ -554,6 +555,11 @@ class PlayerActionViewModel @Inject constructor(
 
         fetchLyricsJob = viewModelScope.launch {
             try {
+                // Priority order: active audio first, active artwork second, lyrics third.
+                com.varun.obsidian.core.network.AdaptiveLoadManager.awaitTurn(
+                    com.varun.obsidian.core.network.AdaptiveLoadManager.LoadPriority.LYRICS_AND_EXTRAS
+                )
+                if (generation != lyricsGeneration) return@launch
                 val advancedLyrics = lyricsRepository.getAdvancedLyricsWithProgress(
                     trackName = trackTitle,
                     artistName = cleanArtist,
@@ -851,6 +857,9 @@ class PlayerActionViewModel @Inject constructor(
         if (fetchNextLyricsJob?.isActive == true) return
 
         fetchNextLyricsJob = viewModelScope.launch {
+            com.varun.obsidian.core.network.AdaptiveLoadManager.awaitTurn(
+                com.varun.obsidian.core.network.AdaptiveLoadManager.LoadPriority.BACKGROUND
+            )
             val advancedLyrics = lyricsRepository.getAdvancedLyrics(trackTitle, cleanArtist, durationMs)
             if (advancedLyrics.isNotEmpty() && !isPlaceholderNotFound(advancedLyrics)) {
                 lyricsCache[key] = advancedLyrics

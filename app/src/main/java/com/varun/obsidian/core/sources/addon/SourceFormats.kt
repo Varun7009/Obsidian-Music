@@ -18,9 +18,9 @@ object SourceFormats {
     private const val TAG = "SourceFormats"
 
     private val httpClient = com.varun.obsidian.core.network.NetworkModule.sharedClient.newBuilder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .addInterceptor { chain ->
@@ -106,7 +106,7 @@ object SourceFormats {
             val body = bodyResult.getOrElse { failure ->
                 if (index == 0) primaryFailure = failure
                 val httpCode = (failure as? AddonClient.HttpStatusException)?.code
-                if (httpCode == 401 || httpCode == 403) {
+                if (index == 0 && (httpCode == 401 || httpCode == 403)) {
                     return@withContext Result.failure(failure)
                 }
                 lastFailure = failure

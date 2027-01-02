@@ -63,7 +63,6 @@ class DownloadManager @Inject constructor(
     private val musicServiceLazy: dagger.Lazy<MusicService>,
 ) {
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val rejectedCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val client = com.varun.obsidian.core.network.NetworkModule.sharedClient.newBuilder()
         .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
         .retryOnConnectionFailure(true)
@@ -91,7 +90,33 @@ class DownloadManager @Inject constructor(
         val preferredArtworkUrl: String = "",
     )
 
-    private val downloadSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+    private data class PendingDownloadRequest(
+        val videoId: String,
+        val title: String,
+        val artist: String,
+        val thumbnailUrl: String,
+        val playlistName: String,
+        val metadata: DownloadTrackMetadata?,
+        val folderId: Long,
+        val onComplete: suspend () -> Unit,
+    )
+
+    private data class TransferOutcome(
+        val success: Boolean,
+        val stagedFile: File? = null,
+        val extension: String = "m4a",
+        val mimeType: String = "audio/mp4",
+        val terminalRejected: Boolean = false,
+        val wifiOnlyAborted: Boolean = false,
+        val usedStream: com.varun.obsidian.core.sources.SourceStream? = null,
+    )
+
+    private data class ResolvedDownloadSource(
+        val stream: com.varun.obsidian.core.sources.SourceStream?,
+        val manifestFallback: com.varun.obsidian.core.sources.SourceStream?,
+    )
+
+    private val queueManager = DownloadQueueManager<PendingDownloadRequest>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, okhttp3.Call>()
     private val safDirMutex = Mutex()
@@ -100,6 +125,10 @@ class DownloadManager @Inject constructor(
     private var lastMeteredToastAtMs = 0L
     @Volatile
     private var lastStorageToastAtMs = 0L
+
+    init {
+        activeInstance = this
+    }
 
     private suspend fun ensureStorageHeadroom(expectedBytes: Long = 0L) {
         val stageAvail = runCatching { context.cacheDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
@@ -130,14 +159,16 @@ class DownloadManager @Inject constructor(
      * file/SAF streams are closed before callers unlink files on storage.
      */
     suspend fun cancelDownloadAndAwait(videoId: String, deleteDbRow: Boolean = true) {
+        val removedFromQueue = queueManager.removeQueued(videoId)
         activeCalls.remove(videoId)?.cancel()
         val activeJob = activeJobs[videoId]
         if (activeJob != null) {
             runCatching { withTimeoutOrNull(2_000L) { activeJob.cancelAndJoin() } }
         }
-        if (deleteDbRow && activeJob != null && activeJob.isCompleted) {
+        if (deleteDbRow && (removedFromQueue || (activeJob != null && activeJob.isCompleted))) {
             downloadRepository.discardCancelledDownload(videoId)
         }
+        pumpQueue()
     }
 
     fun invalidateSafFolderCache(playlistName: String? = null) {
@@ -594,484 +625,793 @@ class DownloadManager @Inject constructor(
         val nowMs = System.currentTimeMillis()
         if (!bypassRejectedCooldown && isRejectedCooldownActive(rejectedCooldowns[videoId], nowMs)) {
             ObsidianLog.d("DownloadManager", "Skipping download for $videoId during 403 cooldown")
-            downloadScope.launch { runCatching { onComplete() } }
+            downloadScope.launch {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Download temporarily paused after server refusal. Try again shortly.", Toast.LENGTH_SHORT).show()
+                }
+                runCatching { onComplete() }
+            }
             return
         }
-
-        val job = downloadScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-            val publication = Publication()
-            var acquired = false
-            var registered = false
-            var stagedRawFile: File? = null
-            var stagedTaggedFile: File? = null
-            var transferCommitted = false
-            var wifiOnlyAborted = false
-            var enrichmentDeferred: kotlinx.coroutines.Deferred<EnrichedDownloadBundle>? = null
-            try {
-                if (!downloadRepository.isFolderMember(folderId, videoId)) return@launch
-                val local = AudioStreamRepository.isLocalMediaId(videoId)
-                // Idempotency check: if track is already downloaded and file exists, skip audio transfer
-                // while repairing missing offline artwork if needed.
-                val existingDownload = downloadRepository.getDownloadSync(videoId)
-                if (existingDownload != null && existingDownload.status == DownloadState.COMPLETED.name &&
-                    downloadRepository.resolveValidLocalUri(existingDownload.localFilePath) != null
-                ) {
-                    val existingArt = downloadRepository.resolveValidLocalUri(existingDownload.localArtworkPath)
-                    transferCommitted = true
-                    if (!local && userPreferencesManager.downloadsAllowedNow && existingArt == null &&
-                        (thumbnailUrl.isNotBlank() || title.isNotBlank())) {
-                        downloadSemaphore.acquire()
-                        acquired = true
-                        downloadAndSaveArtwork(videoId, thumbnailUrl, title, artist)?.let { repairedArt ->
-                            downloadRepository.updateArtworkPath(videoId, repairedArt.localFileUri)
-                        }
-                    }
-                    return@launch
-                }
-
-                if (!local && !userPreferencesManager.downloadsAllowedNow) {
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (lastMeteredToastAtMs == 0L || now - lastMeteredToastAtMs >= 5_000L) {
-                        lastMeteredToastAtMs = now
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "Download over Wi-Fi only is enabled. Connect to Wi-Fi to download.", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    ObsidianLog.w("DownloadManager", "Download blocked for $videoId: Wi-Fi only downloads enabled on metered network")
-                    return@launch
-                }
-
-                // Register in DB immediately so UI tracks progress
-                val entity = DownloadEntity(
-                    videoId = videoId,
-                    title = title,
-                    artist = artist,
-                    thumbnailUrl = thumbnailUrl,
-                    status = DownloadState.PENDING.name
-                )
-                registered = true
-                downloadRepository.insertDownload(folderId, entity)
-                downloadSemaphore.acquire()
-                acquired = true
-                if (!local && !userPreferencesManager.downloadsAllowedNow) {
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (lastMeteredToastAtMs == 0L || now - lastMeteredToastAtMs >= 5_000L) {
-                        lastMeteredToastAtMs = now
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "Download over Wi-Fi only is enabled. Connect to Wi-Fi to download.", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    throw WifiOnlyAbortedException()
-                }
-                ensureStorageHeadroom()
-                if (!local) enrichmentDeferred = downloadScope.async {
-                    enrichTrackMetadataAndArtwork(
-                        videoId = videoId,
-                        rawTitle = title,
-                        rawArtist = artist,
-                        thumbnailUrl = thumbnailUrl,
-                        callerMeta = metadata,
-                    )
-                }
-
-                var downloadSuccess = false
-                var resolvedExtension = "m4a"
-                var resolvedMimeType = "audio/mp4"
-                val cleanPlaylistName = sanitizeFilename(playlistName.ifBlank { "Downloads" })
-
-                run {
-                    downloadRepository.updateProgress(videoId, 0f, DownloadState.DOWNLOADING.name)
-
-                    // 1. Get stream based on user's DownloadQuality preference (Lossless/FLAC, High, Standard)
-                    val target = TrackMatcher.Target(title = title, artist = artist)
-                    val quality = userPreferencesManager.downloadQuality
-                    val wantsLossless = quality.keepsLossless
-                    var sourceStream = audioStreamRepository.getStream(
-                        videoId = videoId,
-                        target = target,
-                        forceLossless = wantsLossless,
-                        downloadQuality = quality
-                    )
-                    // Never save HLS/DASH manifests (.m3u8/.mpd) as raw audio files; fall back to progressive YouTube stream.
-                    if (sourceStream != null && StreamContainer.isManifest(sourceStream.url)) {
-                        ObsidianLog.w("DownloadManager", "Resolved stream for $videoId is a manifest; falling back to direct YouTube stream")
-                        sourceStream = audioStreamRepository.getStream(
-                            videoId = videoId,
-                            target = target.copy(isDirectYouTube = true),
-                            forceLossless = false,
-                            downloadQuality = quality
+        val request = PendingDownloadRequest(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            thumbnailUrl = thumbnailUrl,
+            playlistName = playlistName,
+            metadata = metadata,
+            folderId = folderId,
+            onComplete = onComplete,
+        )
+        val enqueued = queueManager.enqueue(DownloadQueueManager.Entry(videoId, folderId, request))
+        if (!enqueued) {
+            return
+        }
+        // Register PENDING row immediately so every queued playlist shows accurate status in the UI.
+        downloadScope.launch {
+            runCatching {
+                if (downloadRepository.isFolderMember(folderId, videoId)) {
+                    val existing = downloadRepository.getDownloadSync(videoId)
+                    if (existing == null || existing.status != DownloadState.COMPLETED.name) {
+                        downloadRepository.insertDownload(
+                            folderId,
+                            DownloadEntity(
+                                videoId = videoId,
+                                title = title,
+                                artist = artist,
+                                thumbnailUrl = thumbnailUrl,
+                                status = DownloadState.PENDING.name,
+                            ),
                         )
-                    }
-                    if (sourceStream == null || StreamContainer.isManifest(sourceStream.url)) {
-                        error("No downloadable audio stream")
-                    }
-                    val stageDir = File(context.cacheDir, "dl_stage").apply { mkdirs() }
-                    var transfer = requireNotNull(sourceStream)
-                    var terminalRejected = false
-                    for (attempt in 1..MAX_TRANSFER_ATTEMPTS) {
-                        var rejected = false
-                        var stopRetry = false
-                        var triedDirectFallback = false
-                        val streamUrl = transfer.url
-                        if (!local && !AudioStreamRepository.isLocalMediaId(streamUrl) &&
-                            wantsLossless && transfer.format.isLossless != true && !transfer.format.isDolbyAtmos
-                        ) {
-                            ObsidianLog.w("DownloadManager", "Lossless download fell back to ${transfer.format.summary} for $videoId")
-                        }
-
-                        val (extension, audioMimeType) = resolveDownloadContainer(transfer.format, streamUrl)
-                        resolvedExtension = extension
-                        resolvedMimeType = audioMimeType
-
-                        val rawStage = File.createTempFile("obs", ".raw.$extension", stageDir)
-                        stagedRawFile = rawStage
-                        if (AudioStreamRepository.isLocalMediaId(streamUrl)) {
-                            // Stage an independent copy so removing this download cannot erase the original.
-                            val source = AudioStreamRepository.toLocalMediaUri(streamUrl)
-                            val mime = context.contentResolver.getType(source)?.lowercase(java.util.Locale.ROOT)
-                            when (mime) {
-                                "audio/mpeg" -> { resolvedExtension = "mp3"; resolvedMimeType = mime }
-                                "audio/flac", "audio/x-flac" -> { resolvedExtension = "flac"; resolvedMimeType = mime }
-                                "audio/ogg", "application/ogg" -> { resolvedExtension = "ogg"; resolvedMimeType = "audio/ogg" }
-                                "audio/aac" -> { resolvedExtension = "aac"; resolvedMimeType = mime }
-                            }
-                            context.contentResolver.openAssetFileDescriptor(source, "r")?.use { fd ->
-                                val expected = fd.length
-                                fd.createInputStream().use { input ->
-                                    rawStage.outputStream().use { output ->
-                                        val buffer = ByteArray(64 * 1024)
-                                        while (true) {
-                                            ensureActive()
-                                            val n = input.read(buffer)
-                                            if (n < 0) break
-                                            output.write(buffer, 0, n)
-                                        }
-                                    }
-                                }
-                                check(expected < 0 || isVerifiedCopy(expected, rawStage.length())) { "Incomplete local audio" }
-                            } ?: error("Local file missing or permission revoked")
-                            downloadSuccess = rawStage.length() > 0
-                            break
-                        }
-                        check(!local && isDownloadHttpUrl(streamUrl)) { "Unsupported audio source" }
-
-                        // 2. Download chunks into cache staging file first so tags + cover art can be written atomically before publishing
-                        val clenParam = runCatching { Uri.parse(streamUrl).getQueryParameter("clen")?.toLongOrNull() }.getOrNull()
-                        val hasCallerRange = transfer.headers.keys.any { it.equals("Range", ignoreCase = true) }
-                        var currentOutputStream: OutputStream? = null
-                        try {
-                            currentOutputStream = BufferedOutputStream(FileOutputStream(rawStage), 64 * 1024)
-
-                            var offset = 0L
-                            var totalBytes = clenParam?.takeIf { it > 0L } ?: -1L
-                            var useRange = !hasCallerRange
-                            var bytesCopied = 0L
-                            var lastProgressUpdate = 0L
-                            var lastReportedProgress = 0f
-                            val buffer = ByteArray(64 * 1024)
-
-                            while (true) {
-                                ensureActive()
-                                val requestBuilder = Request.Builder().url(streamUrl)
-                                transfer.headers.forEach { (name, value) -> requestBuilder.header(name, value) }
-                                requestBuilder.addHeader("Accept", "*/*")
-                                val requestedEnd = if (totalBytes > 0L) {
-                                    minOf(totalBytes - 1L, offset + DOWNLOAD_RANGE_CHUNK_BYTES - 1L)
-                                } else {
-                                    offset + DOWNLOAD_RANGE_CHUNK_BYTES - 1L
-                                }
-                                if (useRange) {
-                                    requestBuilder.header("Range", "bytes=$offset-$requestedEnd")
-                                }
-
-                                val call = client.newCall(
-                                    requestBuilder.apply {
-                                        val effectiveUa = resolveEffectiveUserAgent(streamUrl, transfer.headers)
-                                        if (transfer.headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                                            header("User-Agent", effectiveUa)
-                                        }
-                                    }.build()
-                                )
-                                activeCalls[videoId] = call
-                                var chunkRead = 0L
-                                var finishedAll = false
-                                var retryDirectWithoutRange = false
-                                try {
-                                    call.execute().use { response ->
-                                        if (shouldFallbackDirectWithoutRange(useRange, offset, response.code, triedDirectFallback)) {
-                                            useRange = false
-                                            triedDirectFallback = true
-                                            retryDirectWithoutRange = true
-                                            return@use
-                                        }
-                                        if (!response.isSuccessful || response.body == null) {
-                                            rejected = isRefusalStatus(response.code)
-                                            stopRetry = response.header("Retry-After") != null ||
-                                                (response.code in 400..499 && !rejected)
-                                            throw java.io.IOException("Unsuccessful response: ${response.code}")
-                                        }
-                                        val respContentType = response.header("Content-Type").orEmpty()
-                                        if (!isAudioResponse(respContentType)) {
-                                            stopRetry = true
-                                            throw java.io.IOException("Unexpected non-audio content type: $respContentType")
-                                        }
-
-                                        val body = response.body!!
-                                        val isPartial = response.code == 206
-                                        if (!isPartial && offset > 0L) {
-                                            throw java.io.IOException("Server ignored download offset")
-                                        }
-                                        if (isPartial) {
-                                            val total = parseContentRangeTotal(response.header("Content-Range"))
-                                            if (totalBytes <= 0L && total != null) totalBytes = total
-                                        } else {
-                                            useRange = false
-                                            if (totalBytes <= 0L) totalBytes = body.contentLength()
-                                        }
-                                        if (totalBytes > 0L) {
-                                            ensureStorageHeadroom(totalBytes)
-                                        }
-
-                                        val estimatedTotalBytes = if (totalBytes > 0L) {
-                                            totalBytes
-                                        } else {
-                                            val estimatedSeconds = 210L
-                                            if (wantsLossless) estimatedSeconds * 100_000L else estimatedSeconds * 22_000L
-                                        }
-
-                                        val chunkStream = body.byteStream()
-                                        var bytes = chunkStream.read(buffer)
-                                        while (bytes >= 0) {
-                                            if (!userPreferencesManager.downloadsAllowedNow) {
-                                                throw WifiOnlyAbortedException()
-                                            }
-                                            ensureActive()
-                                            if (totalBytes > 0 && bytes > totalBytes - bytesCopied) {
-                                                throw java.io.IOException("Unexpected bytes beyond audio length")
-                                            }
-                                            currentOutputStream.write(buffer, 0, bytes)
-                                            bytesCopied += bytes
-                                            chunkRead += bytes
-
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastProgressUpdate >= 800L) {
-                                                val rawRatio = bytesCopied.toFloat() / estimatedTotalBytes.toFloat()
-                                                val progress = if (totalBytes > 0L) {
-                                                    rawRatio.coerceIn(0.01f, 0.95f)
-                                                } else {
-                                                    rawRatio.coerceIn(0.05f, 0.95f)
-                                                }
-                                                if (kotlin.math.abs(progress - lastReportedProgress) >= 0.05f || now - lastProgressUpdate >= 2_000L) {
-                                                    downloadRepository.updateProgress(videoId, progress, DownloadState.DOWNLOADING.name)
-                                                    lastProgressUpdate = now
-                                                    lastReportedProgress = progress
-                                                }
-                                            }
-
-                                            bytes = chunkStream.read(buffer)
-                                        }
-
-                                        if (isPartial) validateRange(response.header("Content-Range"), offset, chunkRead, totalBytes)
-                                        val expectedChunk = requestedEnd - offset + 1L
-                                        finishedAll = isTransferComplete(useRange && isPartial, totalBytes, bytesCopied, chunkRead, expectedChunk)
-                                    }
-                                } finally {
-                                    activeCalls.remove(videoId, call)
-                                }
-
-                                if (retryDirectWithoutRange) continue
-                                offset += chunkRead
-                                if (finishedAll) {
-                                    break
-                                }
-                            }
-
-                            currentOutputStream.flush()
-                            currentOutputStream.close()
-                            currentOutputStream = null
-                            downloadSuccess = isVerifiedCopy(bytesCopied, rawStage.length())
-                            if (!downloadSuccess) throw java.io.IOException("Incomplete audio staging")
-                            break
-                        } catch (e: WifiOnlyAbortedException) {
-                            try { currentOutputStream?.close() } catch (_: Exception) {}
-                            wifiOnlyAborted = true
-                            ObsidianLog.w("DownloadManager", "Download aborted for $videoId: Network switched to cellular while downloadWifiOnly is true")
-                            return@launch
-                        } catch (e: InsufficientStorageException) {
-                            try { currentOutputStream?.close() } catch (_: Exception) {}
-                            ObsidianLog.w("DownloadManager", "Download aborted for $videoId: insufficient storage headroom")
-                            throw e
-                        } catch (e: Exception) {
-                            try { currentOutputStream?.close() } catch (_: Exception) {}
-                            if (e is kotlinx.coroutines.CancellationException) {
-                                throw e
-                            }
-                            ensureActive()
-                            ObsidianLog.w("DownloadManager", "Download attempt $attempt failed: ${ObsidianLog.describe(e)}")
-                            if (rejected) terminalRejected = true
-                            if (stopRetry) break
-                            if (attempt < MAX_TRANSFER_ATTEMPTS) {
-                                if (!rawStage.delete() && rawStage.exists()) break
-                                if (rejected) {
-                                    audioStreamRepository.markStreamFailed(videoId, streamUrl)
-                                    val fresh = audioStreamRepository.getStream(
-                                        videoId = videoId,
-                                        target = target.copy(isDirectYouTube = attempt >= 2),
-                                        forceLossless = wantsLossless && attempt == 1,
-                                        downloadQuality = quality,
-                                    ) ?: break
-                                    if (fresh.url == streamUrl || StreamContainer.isManifest(fresh.url)) break
-                                    transfer = fresh
-                                    terminalRejected = false
-                                }
-                                kotlinx.coroutines.delay(500)
-                            }
-                        }
-                    }
-                    if (!downloadSuccess && terminalRejected) {
-                        if (rejectedCooldowns.size >= 128) rejectedCooldowns.clear()
-                        rejectedCooldowns[videoId] = System.currentTimeMillis() + REJECTED_403_COOLDOWN_MS
-                    } else if (downloadSuccess) {
-                        rejectedCooldowns.remove(videoId)
-                    }
-
-                    if (!downloadSuccess && terminalRejected) {
-                        throw java.io.IOException("Stream URL was rejected (HTTP 403) after re-extracting. Retry later.")
-                    }
-                    check(downloadSuccess && stagedRawFile?.let(::hasAudioHeader) == true) { "Missing or invalid audio data" }
-                    // Trust the actual opening bytes over the source's claimed codec/URL extension
-                    // so mislabeled files (e.g. AAC/MP3/WebM labeled as FLAC) are stored accurately.
-                    stagedRawFile?.let { raw ->
-                        val sniffed = sniffContainerFromFile(raw, statedCodec = transfer.format.codec)
-                        if (sniffed is SniffResult.Audio) {
-                            resolvedExtension = sniffed.extension
-                            resolvedMimeType = sniffed.mimeType
-                        }
-                    }
-                    downloadRepository.updateProgress(videoId, 0.96f, DownloadState.DOWNLOADING.name)
-                }
-
-                // 3. Collect enriched catalog metadata, lyrics, and cover art, then write tags atomically
-                val enrichment = runCatching {
-                    withTimeoutOrNull(8_000L) { enrichmentDeferred?.await() }
-                }.getOrNull() ?: EnrichedDownloadBundle(
-                    targetMeta = audioStreamRepository.getTarget(videoId),
-                    preferredArtworkUrl = thumbnailUrl,
-                )
-                val effectiveMetadata = DownloadMetadataResolver.mergeMetadata(
-                    videoId = videoId,
-                    rawTitle = title,
-                    rawArtist = artist,
-                    callerMeta = metadata,
-                    targetMeta = enrichment.targetMeta,
-                    trackLinks = enrichment.trackLinks,
-                    catalogMeta = enrichment.catalogMeta,
-                    fetchedLyrics = enrichment.fetchedLyrics,
-                )
-
-                val rawFile = stagedRawFile!!
-                val taggedCandidate = File(rawFile.parentFile, "${rawFile.nameWithoutExtension}.tagged.$resolvedExtension")
-                stagedTaggedFile = taggedCandidate
-                ensureActive()
-                val embedResult = if (local) TagEmbedResult(false, resolvedExtension, resolvedMimeType)
-                else AudioTagWriter.embedMetadataResolvingExtension(
-                    sourceFile = rawFile,
-                    extension = resolvedExtension,
-                    mimeType = resolvedMimeType,
-                    metadata = effectiveMetadata,
-                    artwork = enrichment.artwork?.embedded,
-                    outputFile = taggedCandidate,
-                )
-                val tagged = embedResult.success && hasAudioHeader(taggedCandidate) && isPlayableAudioFile(taggedCandidate)
-                val finalExtension = if (tagged) embedResult.resolvedExtension else resolvedExtension
-                val finalMimeType = if (tagged) embedResult.resolvedMimeType else resolvedMimeType
-                val fileToPublish = if (tagged) {
-                    taggedCandidate
-                } else {
-                    runCatching { taggedCandidate.delete() }
-                    if (!local) ObsidianLog.w("DownloadManager", "Metadata embedding fell back to untagged stream for $videoId ($resolvedExtension)")
-                    rawFile
-                }
-
-                val finalAudioFileName = DownloadMetadataResolver.buildOutputFileName(
-                    title = effectiveMetadata.title,
-                    artist = effectiveMetadata.artist,
-                    extension = finalExtension,
-                )
-                ensureActive()
-                val finalFilePath = publishStagedAudioToDestination(
-                    stagedFile = fileToPublish,
-                    cleanPlaylistName = cleanPlaylistName,
-                    audioFileName = finalAudioFileName,
-                    audioMimeType = finalMimeType,
-                    metadata = effectiveMetadata,
-                    customTreeUriStr = userPreferencesManager.downloadDirectoryUri,
-                    publication = publication,
-                ).orEmpty()
-                ensureActive()
-                check(finalFilePath.isNotBlank()) { "No download destination" }
-
-                // 4. Mark completed in DB with enriched metadata & offline artwork path
-                withContext(NonCancellable) {
-                    downloadRepository.markCompletedWithMetadata(
-                        videoId = videoId,
-                        path = finalFilePath,
-                        artworkPath = enrichment.artwork?.localFileUri,
-                        title = effectiveMetadata.title,
-                        artist = effectiveMetadata.artist,
-                        thumbnailUrl = enrichment.preferredArtworkUrl,
-                    )
-                    transferCommitted = true
-                }
-            } catch (e: WifiOnlyAbortedException) {
-                wifiOnlyAborted = true
-                ObsidianLog.w("DownloadManager", "Download blocked for $videoId: Wi-Fi only downloads enabled on metered network")
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                ObsidianLog.w("DownloadManager", "Download failed: ${ObsidianLog.describe(e)}")
-            } finally {
-                enrichmentDeferred?.cancel()
-                if (acquired) downloadSemaphore.release()
-                withContext(NonCancellable) {
-                    runCatching { stagedRawFile?.delete() }
-                    runCatching { stagedTaggedFile?.delete() }
-                    if (!transferCommitted) {
-                        runCatching { publication.file?.delete() }
-                        publication.uri?.let { uri ->
-                            runCatching {
-                                if (DocumentFile.fromSingleUri(context, uri)?.delete() != true) {
-                                    context.contentResolver.delete(uri, null, null)
-                                }
-                            }
-                        }
-                        if (registered) {
-                            val terminalState = resolveFailureDownloadStatus(wifiOnlyAborted)
-                            runCatching {
-                                if (terminalState == DownloadState.PENDING) {
-                                    downloadRepository.updateProgress(videoId, 0f, DownloadState.PENDING.name)
-                                } else {
-                                    downloadRepository.markFailed(videoId)
-                                }
-                            }
-                        }
                     }
                 }
             }
+            pumpQueue()
+        }
+    }
+
+    private fun pumpQueue() {
+        val metered = userPreferencesManager.meteredConnection
+        while (true) {
+            val next = queueManager.pollNext(metered) ?: break
+            launchQueuedDownload(next.payload)
+        }
+    }
+
+    private fun launchQueuedDownload(req: PendingDownloadRequest) {
+        val videoId = req.videoId
+        val job = downloadScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            executeDownloadRequest(req)
         }
         val owner = activeJobs.putIfAbsent(videoId, job) ?: job
-        if (owner !== job) job.cancel()
+        if (owner !== job) {
+            job.cancel()
+            return
+        }
         owner.invokeOnCompletion {
             activeJobs.remove(videoId, owner)
+            queueManager.markFinished(videoId)
             downloadScope.launch {
-                runCatching { onComplete() }.onFailure {
+                runCatching { req.onComplete() }.onFailure {
                     ObsidianLog.w("DownloadManager", "Unable to reconcile download folder", it)
                 }
+                pumpQueue()
             }
         }
         owner.start()
     }
 
+    private fun showWifiOnlyToastIfNeeded() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastMeteredToastAtMs == 0L || now - lastMeteredToastAtMs >= 5_000L) {
+            lastMeteredToastAtMs = now
+            downloadScope.launch(Dispatchers.Main) {
+                Toast.makeText(context, "Download over Wi-Fi only is enabled. Connect to Wi-Fi to download.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun applyDownloadClientCooldowns(videoId: String) {
+        val cooledDown = queueManager.cooledDownClientTags()
+        if (cooledDown.isEmpty()) return
+        for (tag in cooledDown) {
+            com.varun.obsidian.core.sources.YouTubeInnertubeResolver.excludeClientForTrack(videoId, tag)
+        }
+        ObsidianLog.d("DownloadManager", "Skipping cooled-down download clients $cooledDown for $videoId")
+    }
+
+    private suspend fun executeDownloadRequest(req: PendingDownloadRequest) {
+        val videoId = req.videoId
+        val publication = Publication()
+        var registered = false
+        var stagedRawFile: File? = null
+        var stagedTaggedFile: File? = null
+        var transferCommitted = false
+        var wifiOnlyAborted = false
+        try {
+            if (!downloadRepository.isFolderMember(req.folderId, videoId)) return
+            val local = AudioStreamRepository.isLocalMediaId(videoId)
+            val existingDownload = downloadRepository.getDownloadSync(videoId)
+            if (existingDownload != null && existingDownload.status == DownloadState.COMPLETED.name &&
+                downloadRepository.resolveValidLocalUri(existingDownload.localFilePath) != null
+            ) {
+                val existingArt = downloadRepository.resolveValidLocalUri(existingDownload.localArtworkPath)
+                transferCommitted = true
+                if (!local && userPreferencesManager.downloadsAllowedNow && existingArt == null &&
+                    (req.thumbnailUrl.isNotBlank() || req.title.isNotBlank())
+                ) {
+                    downloadAndSaveArtwork(videoId, req.thumbnailUrl, req.title, req.artist)?.let { repairedArt ->
+                        downloadRepository.updateArtworkPath(videoId, repairedArt.localFileUri)
+                    }
+                }
+                return
+            }
+
+            if (!local && !userPreferencesManager.downloadsAllowedNow) {
+                showWifiOnlyToastIfNeeded()
+                ObsidianLog.w("DownloadManager", "Download blocked for $videoId: Wi-Fi only downloads enabled on metered network")
+                wifiOnlyAborted = true
+                registered = true
+                return
+            }
+
+            val entity = DownloadEntity(
+                videoId = videoId,
+                title = req.title,
+                artist = req.artist,
+                thumbnailUrl = req.thumbnailUrl,
+                status = DownloadState.PENDING.name,
+            )
+            registered = true
+            downloadRepository.insertDownload(req.folderId, entity)
+            ensureStorageHeadroom()
+
+            downloadRepository.updateProgress(videoId, 0f, DownloadState.DOWNLOADING.name)
+            val target = TrackMatcher.Target(title = req.title, artist = req.artist)
+            val quality = userPreferencesManager.downloadQuality
+            val wantsLossless = quality.keepsLossless
+
+            if (!local) {
+                applyDownloadClientCooldowns(videoId)
+            }
+
+            val resolved = resolveDownloadSource(videoId, target, quality, wantsLossless)
+            val outcome = transferAudioWithFallbacks(
+                req = req,
+                target = target,
+                quality = quality,
+                wantsLossless = wantsLossless,
+                local = local,
+                resolved = resolved,
+            )
+            stagedRawFile = outcome.stagedFile
+            if (outcome.wifiOnlyAborted) {
+                wifiOnlyAborted = true
+                return
+            }
+            if (!outcome.success && outcome.terminalRejected) {
+                if (rejectedCooldowns.size >= 128) rejectedCooldowns.clear()
+                rejectedCooldowns[videoId] = System.currentTimeMillis() + REJECTED_403_COOLDOWN_MS
+                throw java.io.IOException("Stream URL was rejected (HTTP 403) after re-extracting. Retry later.")
+            } else if (outcome.success) {
+                rejectedCooldowns.remove(videoId)
+                outcome.usedStream?.url?.let { usedUrl ->
+                    com.varun.obsidian.core.sources.YouTubeInnertubeResolver.clientTagOfStreamUrl(usedUrl)
+                        ?.let(queueManager::recordClientSuccess)
+                }
+            }
+
+            val rawFile = stagedRawFile
+            check(outcome.success && rawFile != null && hasAudioHeader(rawFile)) { "Missing or invalid audio data" }
+
+            var resolvedExtension = outcome.extension
+            var resolvedMimeType = outcome.mimeType
+            val sniffed = sniffContainerFromFile(rawFile, statedCodec = outcome.usedStream?.format?.codec)
+            if (sniffed is SniffResult.Audio) {
+                resolvedExtension = sniffed.extension
+                resolvedMimeType = sniffed.mimeType
+            }
+            downloadRepository.updateProgress(videoId, 0.96f, DownloadState.DOWNLOADING.name)
+
+            // Fetch metadata/lyrics/artwork AFTER audio download finishes so slow connections never stall audio.
+            val enrichment = if (local) {
+                EnrichedDownloadBundle(preferredArtworkUrl = req.thumbnailUrl)
+            } else {
+                runCatching {
+                    withTimeoutOrNull(8_000L) {
+                        enrichTrackMetadataAndArtwork(
+                            videoId = videoId,
+                            rawTitle = req.title,
+                            rawArtist = req.artist,
+                            thumbnailUrl = req.thumbnailUrl,
+                            callerMeta = req.metadata,
+                        )
+                    }
+                }.getOrNull() ?: EnrichedDownloadBundle(
+                    targetMeta = audioStreamRepository.getTarget(videoId),
+                    preferredArtworkUrl = req.thumbnailUrl,
+                )
+            }
+
+            val cleanPlaylistName = sanitizeFilename(req.playlistName.ifBlank { "Downloads" })
+            val finalPathAndMeta = finalizeAndPublishDownload(
+                req = req,
+                rawFile = rawFile,
+                local = local,
+                cleanPlaylistName = cleanPlaylistName,
+                resolvedExtension = resolvedExtension,
+                resolvedMimeType = resolvedMimeType,
+                enrichment = enrichment,
+                publication = publication,
+                onTaggedFileCreated = { stagedTaggedFile = it },
+            )
+            withContext(NonCancellable) {
+                downloadRepository.markCompletedWithMetadata(
+                    videoId = videoId,
+                    path = finalPathAndMeta.first,
+                    artworkPath = enrichment.artwork?.localFileUri,
+                    title = finalPathAndMeta.second.title,
+                    artist = finalPathAndMeta.second.artist,
+                    thumbnailUrl = enrichment.preferredArtworkUrl,
+                )
+                transferCommitted = true
+            }
+        } catch (e: WifiOnlyAbortedException) {
+            wifiOnlyAborted = true
+            ObsidianLog.w("DownloadManager", "Download blocked for $videoId: Wi-Fi only downloads enabled on metered network")
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            ObsidianLog.w("DownloadManager", "Download failed: ${ObsidianLog.describe(e)}")
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { stagedRawFile?.delete() }
+                runCatching { stagedTaggedFile?.delete() }
+                if (!transferCommitted) {
+                    runCatching { publication.file?.delete() }
+                    publication.uri?.let { uri ->
+                        runCatching {
+                            if (DocumentFile.fromSingleUri(context, uri)?.delete() != true) {
+                                context.contentResolver.delete(uri, null, null)
+                            }
+                        }
+                    }
+                    if (registered) {
+                        val terminalState = resolveFailureDownloadStatus(wifiOnlyAborted)
+                        runCatching {
+                            if (terminalState == DownloadState.PENDING) {
+                                downloadRepository.updateProgress(videoId, 0f, DownloadState.PENDING.name)
+                            } else {
+                                downloadRepository.markFailed(videoId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveDownloadSource(
+        videoId: String,
+        target: TrackMatcher.Target,
+        quality: com.varun.obsidian.core.download.DownloadQuality,
+        wantsLossless: Boolean,
+    ): ResolvedDownloadSource {
+        var sourceStream = audioStreamRepository.getStream(
+            videoId = videoId,
+            target = target,
+            forceLossless = wantsLossless,
+            downloadQuality = quality,
+        )
+        var savedManifest: com.varun.obsidian.core.sources.SourceStream? = null
+        var manifestFallbackAttempt = 0
+        while (sourceStream != null && StreamContainer.isManifest(sourceStream.url) && manifestFallbackAttempt < 3) {
+            manifestFallbackAttempt++
+            val manifestUrl = sourceStream.url
+            if (savedManifest == null && (manifestUrl.contains(".m3u8", ignoreCase = true) ||
+                    manifestUrl.contains("mpegurl", ignoreCase = true) ||
+                    manifestUrl.contains("hls_playlist", ignoreCase = true))
+            ) {
+                savedManifest = sourceStream
+            }
+            audioStreamRepository.markStreamFailed(
+                videoId = videoId,
+                failedUrl = manifestUrl,
+                demoteCodec = true,
+                demoteClient = true,
+            )
+            com.varun.obsidian.core.sources.YouTubeInnertubeResolver.clientTagOfStreamUrl(manifestUrl)?.let { tag ->
+                com.varun.obsidian.core.sources.YouTubeInnertubeResolver.excludeClientForTrack(videoId, tag)
+            }
+            ObsidianLog.w("DownloadManager", "Resolved stream for $videoId is a manifest; trying direct YouTube stream (attempt $manifestFallbackAttempt)")
+            sourceStream = audioStreamRepository.getStream(
+                videoId = videoId,
+                target = target.copy(isDirectYouTube = true),
+                forceLossless = false,
+                downloadQuality = quality,
+            )
+            if (sourceStream == null && !audioStreamRepository.hasUntriedYouTubeClient(videoId)) break
+        }
+        val directStream = sourceStream?.takeUnless { StreamContainer.isManifest(it.url) }
+        return ResolvedDownloadSource(stream = directStream, manifestFallback = savedManifest)
+    }
+
+    private suspend fun transferAudioWithFallbacks(
+        req: PendingDownloadRequest,
+        target: TrackMatcher.Target,
+        quality: com.varun.obsidian.core.download.DownloadQuality,
+        wantsLossless: Boolean,
+        local: Boolean,
+        resolved: ResolvedDownloadSource,
+    ): TransferOutcome {
+        val stageDir = File(context.cacheDir, "dl_stage").apply { mkdirs() }
+        var activeStream = resolved.stream
+        var manifestFallback = resolved.manifestFallback
+        var terminalRejected = false
+        var lastRawFile: File? = null
+        var lastExtension = "m4a"
+        var lastMimeType = "audio/mp4"
+        var resumeBytesCopied = 0L
+
+        if (activeStream != null) {
+            for (attempt in 1..MAX_TRANSFER_ATTEMPTS) {
+                val transfer = activeStream ?: break
+                val streamUrl = transfer.url
+                if (!local && !AudioStreamRepository.isLocalMediaId(streamUrl) &&
+                    wantsLossless && transfer.format.isLossless != true && !transfer.format.isDolbyAtmos
+                ) {
+                    ObsidianLog.w("DownloadManager", "Lossless download fell back to ${transfer.format.summary} for ${req.videoId}")
+                }
+                val (extension, audioMimeType) = resolveDownloadContainer(transfer.format, streamUrl)
+                lastExtension = extension
+                lastMimeType = audioMimeType
+
+                val rawStage = lastRawFile ?: File.createTempFile("obs", ".raw.$extension", stageDir)
+                lastRawFile = rawStage
+
+                if (AudioStreamRepository.isLocalMediaId(streamUrl)) {
+                    val localRes = copyLocalAudioToStage(streamUrl, rawStage, extension, audioMimeType)
+                    return TransferOutcome(
+                        success = localRes.first,
+                        stagedFile = rawStage,
+                        extension = localRes.second,
+                        mimeType = localRes.third,
+                        usedStream = transfer,
+                    )
+                }
+                check(!local && isDownloadHttpUrl(streamUrl)) { "Unsupported audio source" }
+
+                val chunkResult = downloadProgressiveToStage(
+                    videoId = req.videoId,
+                    transfer = transfer,
+                    rawStage = rawStage,
+                    startOffset = resumeBytesCopied,
+                    wantsLossless = wantsLossless,
+                )
+                resumeBytesCopied = chunkResult.bytesCopied
+                if (chunkResult.wifiOnlyAborted) {
+                    return TransferOutcome(success = false, stagedFile = rawStage, wifiOnlyAborted = true)
+                }
+                if (chunkResult.success) {
+                    return TransferOutcome(
+                        success = true,
+                        stagedFile = rawStage,
+                        extension = lastExtension,
+                        mimeType = lastMimeType,
+                        usedStream = transfer,
+                    )
+                }
+                if (chunkResult.slowNetworkDetected) {
+                    queueManager.reportSlowNetwork()
+                }
+                if (chunkResult.rejected) {
+                    terminalRejected = true
+                    val refusedCode = if (chunkResult.refusedStatusCode > 0) chunkResult.refusedStatusCode else 403
+                    com.varun.obsidian.core.sources.YouTubeInnertubeResolver.clientTagOfStreamUrl(streamUrl)
+                        ?.let { tag -> queueManager.recordClientRefusal(tag) }
+                    audioStreamRepository.onStreamHttpRefused(
+                        url = streamUrl,
+                        statusCode = refusedCode,
+                        videoIdHint = req.videoId,
+                    )
+                    runCatching { rawStage.delete() }
+                    lastRawFile = null
+                    resumeBytesCopied = 0L
+
+                    if (attempt >= MAX_TRANSFER_ATTEMPTS || !audioStreamRepository.hasUntriedYouTubeClient(req.videoId)) {
+                        break
+                    }
+                    applyDownloadClientCooldowns(req.videoId)
+                    val fresh = audioStreamRepository.getStream(
+                        videoId = req.videoId,
+                        target = target.copy(isDirectYouTube = true),
+                        forceLossless = false,
+                        downloadQuality = quality,
+                    )
+                    if (fresh == null || fresh.url == streamUrl) break
+                    if (StreamContainer.isManifest(fresh.url)) {
+                        if (manifestFallback == null) manifestFallback = fresh
+                        break
+                    }
+                    activeStream = fresh
+                    terminalRejected = false
+                    kotlinx.coroutines.delay(DownloadQueueManager.retryDelayMs(attempt))
+                    continue
+                }
+                if (chunkResult.stopRetry) break
+                if (chunkResult.resetPartialFile) {
+                    runCatching { rawStage.delete() }
+                    lastRawFile = null
+                    resumeBytesCopied = 0L
+                }
+                if (attempt < MAX_TRANSFER_ATTEMPTS) {
+                    kotlinx.coroutines.delay(DownloadQueueManager.retryDelayMs(attempt))
+                }
+            }
+        }
+
+        // Fallback: stitch an HLS (.m3u8) manifest stream into a single offline audio file.
+        if (manifestFallback != null && !local) {
+            runCatching { lastRawFile?.delete() }
+            val hlsStage = File.createTempFile("obs", ".raw.m4a", stageDir)
+            ObsidianLog.w("DownloadManager", "Falling back to HLS segment download for ${req.videoId}")
+            val userAgent = resolveEffectiveUserAgent(manifestFallback.url, manifestFallback.headers)
+            val callerJob = kotlinx.coroutines.currentCoroutineContext()[Job]
+            val hlsResult = HlsAudioDownloader.downloadToFile(
+                client = client,
+                manifestUrl = manifestFallback.url,
+                headers = manifestFallback.headers,
+                outputFile = hlsStage,
+                userAgent = userAgent,
+                isAllowedNow = { userPreferencesManager.downloadsAllowedNow },
+                ensureActive = {
+                    if (callerJob?.isActive == false) {
+                        throw kotlinx.coroutines.CancellationException()
+                    }
+                },
+                onCallCreated = { call ->
+                    if (call != null) activeCalls[req.videoId] = call else activeCalls.remove(req.videoId)
+                },
+                onProgress = { progress ->
+                    downloadRepository.updateProgress(req.videoId, progress, DownloadState.DOWNLOADING.name)
+                },
+            )
+            if (hlsResult.success && hlsStage.length() > 0L) {
+                return TransferOutcome(
+                    success = true,
+                    stagedFile = hlsStage,
+                    extension = "m4a",
+                    mimeType = "audio/mp4",
+                    usedStream = manifestFallback,
+                )
+            }
+            if (hlsResult.errorMessage == "Wi-Fi only") {
+                return TransferOutcome(success = false, stagedFile = hlsStage, wifiOnlyAborted = true)
+            }
+            if (hlsResult.refusedStatusCode > 0) {
+                terminalRejected = true
+                com.varun.obsidian.core.sources.YouTubeInnertubeResolver.clientTagOfStreamUrl(manifestFallback.url)
+                    ?.let { tag -> queueManager.recordClientRefusal(tag) }
+            }
+            runCatching { hlsStage.delete() }
+            ObsidianLog.w("DownloadManager", "HLS fallback failed for ${req.videoId}: ${hlsResult.errorMessage}")
+        }
+
+        if (activeStream == null && manifestFallback == null) {
+            error("No downloadable audio stream")
+        }
+        return TransferOutcome(
+            success = false,
+            stagedFile = lastRawFile,
+            extension = lastExtension,
+            mimeType = lastMimeType,
+            terminalRejected = terminalRejected,
+            usedStream = activeStream ?: manifestFallback,
+        )
+    }
+
+    private suspend fun copyLocalAudioToStage(
+        streamUrl: String,
+        rawStage: File,
+        defaultExt: String,
+        defaultMime: String,
+    ): Triple<Boolean, String, String> = coroutineScope {
+        var resolvedExtension = defaultExt
+        var resolvedMimeType = defaultMime
+        val source = AudioStreamRepository.toLocalMediaUri(streamUrl)
+        val mime = context.contentResolver.getType(source)?.lowercase(java.util.Locale.ROOT)
+        when (mime) {
+            "audio/mpeg" -> { resolvedExtension = "mp3"; resolvedMimeType = mime }
+            "audio/flac", "audio/x-flac" -> { resolvedExtension = "flac"; resolvedMimeType = mime }
+            "audio/ogg", "application/ogg" -> { resolvedExtension = "ogg"; resolvedMimeType = "audio/ogg" }
+            "audio/aac" -> { resolvedExtension = "aac"; resolvedMimeType = mime }
+        }
+        context.contentResolver.openAssetFileDescriptor(source, "r")?.use { fd ->
+            val expected = fd.length
+            fd.createInputStream().use { input ->
+                rawStage.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                    }
+                }
+            }
+            check(expected < 0 || isVerifiedCopy(expected, rawStage.length())) { "Incomplete local audio" }
+        } ?: error("Local file missing or permission revoked")
+        Triple(rawStage.length() > 0, resolvedExtension, resolvedMimeType)
+    }
+
+    private data class ChunkDownloadResult(
+        val success: Boolean = false,
+        val bytesCopied: Long = 0L,
+        val rejected: Boolean = false,
+        val refusedStatusCode: Int = 0,
+        val stopRetry: Boolean = false,
+        val wifiOnlyAborted: Boolean = false,
+        val slowNetworkDetected: Boolean = false,
+        val resetPartialFile: Boolean = false,
+    )
+
+    private suspend fun downloadProgressiveToStage(
+        videoId: String,
+        transfer: com.varun.obsidian.core.sources.SourceStream,
+        rawStage: File,
+        startOffset: Long,
+        wantsLossless: Boolean,
+    ): ChunkDownloadResult = coroutineScope {
+        val streamUrl = transfer.url
+        val clenParam = runCatching { Uri.parse(streamUrl).getQueryParameter("clen")?.toLongOrNull() }.getOrNull()
+        val hasCallerRange = transfer.headers.keys.any { it.equals("Range", ignoreCase = true) }
+        var currentOutputStream: OutputStream? = null
+        var offset = startOffset.coerceAtLeast(0L)
+        var bytesCopied = offset
+        var rejected = false
+        var refusedStatusCode = 0
+        var stopRetry = false
+        var triedDirectFallback = false
+        var slowNetwork = false
+        var resetPartial = false
+
+        try {
+            val append = offset > 0L && rawStage.exists() && rawStage.length() == offset
+            if (!append) {
+                offset = 0L
+                bytesCopied = 0L
+            }
+            currentOutputStream = BufferedOutputStream(FileOutputStream(rawStage, append), 64 * 1024)
+
+            var totalBytes = clenParam?.takeIf { it > 0L } ?: -1L
+            var useRange = !hasCallerRange
+            var lastProgressUpdate = 0L
+            var lastReportedProgress = 0f
+            val buffer = ByteArray(64 * 1024)
+
+            while (true) {
+                ensureActive()
+                val requestBuilder = Request.Builder().url(streamUrl)
+                val effectiveHeaders = com.varun.obsidian.core.sources.StreamHealthProber
+                    .mergeHeadersForProbe(streamUrl, transfer.headers)
+                effectiveHeaders.forEach { (name, value) -> requestBuilder.header(name, value) }
+                if (effectiveHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                    requestBuilder.header("User-Agent", resolveEffectiveUserAgent(streamUrl, transfer.headers))
+                }
+                requestBuilder.header("Accept", "*/*")
+                val requestedEnd = if (totalBytes > 0L) {
+                    minOf(totalBytes - 1L, offset + DOWNLOAD_RANGE_CHUNK_BYTES - 1L)
+                } else {
+                    offset + DOWNLOAD_RANGE_CHUNK_BYTES - 1L
+                }
+                if (useRange) {
+                    requestBuilder.header("Range", "bytes=$offset-$requestedEnd")
+                }
+
+                val call = client.newCall(requestBuilder.build())
+                activeCalls[videoId] = call
+                var chunkRead = 0L
+                var finishedAll = false
+                var retryDirectWithoutRange = false
+                try {
+                    call.execute().use { response ->
+                        if (shouldFallbackDirectWithoutRange(useRange, offset, response.code, triedDirectFallback)) {
+                            useRange = false
+                            triedDirectFallback = true
+                            retryDirectWithoutRange = true
+                            return@use
+                        }
+                        if (!response.isSuccessful || response.body == null) {
+                            rejected = isRefusalStatus(response.code)
+                            if (rejected) refusedStatusCode = response.code
+                            stopRetry = response.header("Retry-After") != null ||
+                                (response.code in 400..499 && !rejected)
+                            throw java.io.IOException("Unsuccessful response: ${response.code}")
+                        }
+                        val respContentType = response.header("Content-Type").orEmpty()
+                        if (!isAudioResponse(respContentType)) {
+                            stopRetry = true
+                            resetPartial = true
+                            throw java.io.IOException("Unexpected non-audio content type: $respContentType")
+                        }
+
+                        val body = response.body!!
+                        val isPartial = response.code == 206
+                        if (!isPartial && offset > 0L) {
+                            resetPartial = true
+                            throw java.io.IOException("Server ignored download offset")
+                        }
+                        if (isPartial) {
+                            val total = parseContentRangeTotal(response.header("Content-Range"))
+                            if (totalBytes <= 0L && total != null) totalBytes = total
+                        } else {
+                            useRange = false
+                            if (totalBytes <= 0L) totalBytes = body.contentLength()
+                        }
+                        if (totalBytes > 0L) {
+                            ensureStorageHeadroom(totalBytes)
+                        }
+
+                        val estimatedTotalBytes = if (totalBytes > 0L) {
+                            totalBytes
+                        } else {
+                            val estimatedSeconds = 210L
+                            if (wantsLossless) estimatedSeconds * 100_000L else estimatedSeconds * 22_000L
+                        }
+
+                        val chunkStream = body.byteStream()
+                        var bytes = chunkStream.read(buffer)
+                        while (bytes >= 0) {
+                            if (!userPreferencesManager.downloadsAllowedNow) {
+                                throw WifiOnlyAbortedException()
+                            }
+                            ensureActive()
+                            if (totalBytes > 0 && bytes > totalBytes - bytesCopied) {
+                                resetPartial = true
+                                throw java.io.IOException("Unexpected bytes beyond audio length")
+                            }
+                            currentOutputStream.write(buffer, 0, bytes)
+                            bytesCopied += bytes
+                            chunkRead += bytes
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastProgressUpdate >= 800L) {
+                                val rawRatio = bytesCopied.toFloat() / estimatedTotalBytes.toFloat()
+                                val progress = if (totalBytes > 0L) {
+                                    rawRatio.coerceIn(0.01f, 0.95f)
+                                } else {
+                                    rawRatio.coerceIn(0.05f, 0.95f)
+                                }
+                                if (kotlin.math.abs(progress - lastReportedProgress) >= 0.05f || now - lastProgressUpdate >= 2_000L) {
+                                    downloadRepository.updateProgress(videoId, progress, DownloadState.DOWNLOADING.name)
+                                    lastProgressUpdate = now
+                                    lastReportedProgress = progress
+                                }
+                            }
+                            bytes = chunkStream.read(buffer)
+                        }
+
+                        if (isPartial) validateRange(response.header("Content-Range"), offset, chunkRead, totalBytes)
+                        val expectedChunk = requestedEnd - offset + 1L
+                        finishedAll = isTransferComplete(useRange && isPartial, totalBytes, bytesCopied, chunkRead, expectedChunk)
+                    }
+                } finally {
+                    activeCalls.remove(videoId, call)
+                }
+
+                if (retryDirectWithoutRange) continue
+                offset += chunkRead
+                if (finishedAll) break
+            }
+
+            currentOutputStream.flush()
+            currentOutputStream.close()
+            currentOutputStream = null
+            val ok = isVerifiedCopy(bytesCopied, rawStage.length())
+            if (!ok) {
+                resetPartial = true
+                throw java.io.IOException("Incomplete audio staging")
+            }
+            ChunkDownloadResult(success = true, bytesCopied = bytesCopied)
+        } catch (e: WifiOnlyAbortedException) {
+            try { currentOutputStream?.close() } catch (_: Exception) {}
+            ChunkDownloadResult(wifiOnlyAborted = true, bytesCopied = bytesCopied)
+        } catch (e: InsufficientStorageException) {
+            try { currentOutputStream?.close() } catch (_: Exception) {}
+            throw e
+        } catch (e: Exception) {
+            try { currentOutputStream?.flush() } catch (_: Exception) {}
+            try { currentOutputStream?.close() } catch (_: Exception) {}
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException) {
+                slowNetwork = true
+            }
+            ObsidianLog.w("DownloadManager", "Download chunk failed for $videoId at ${bytesCopied}B: ${ObsidianLog.describe(e)}")
+            ChunkDownloadResult(
+                success = false,
+                bytesCopied = bytesCopied,
+                rejected = rejected,
+                refusedStatusCode = refusedStatusCode,
+                stopRetry = stopRetry,
+                slowNetworkDetected = slowNetwork,
+                resetPartialFile = resetPartial,
+            )
+        }
+    }
+
+    private suspend fun finalizeAndPublishDownload(
+        req: PendingDownloadRequest,
+        rawFile: File,
+        local: Boolean,
+        cleanPlaylistName: String,
+        resolvedExtension: String,
+        resolvedMimeType: String,
+        enrichment: EnrichedDownloadBundle,
+        publication: Publication,
+        onTaggedFileCreated: (File) -> Unit,
+    ): Pair<String, DownloadTrackMetadata> = coroutineScope {
+        val effectiveMetadata = DownloadMetadataResolver.mergeMetadata(
+            videoId = req.videoId,
+            rawTitle = req.title,
+            rawArtist = req.artist,
+            callerMeta = req.metadata,
+            targetMeta = enrichment.targetMeta,
+            trackLinks = enrichment.trackLinks,
+            catalogMeta = enrichment.catalogMeta,
+            fetchedLyrics = enrichment.fetchedLyrics,
+        )
+        val taggedCandidate = File(rawFile.parentFile, "${rawFile.nameWithoutExtension}.tagged.$resolvedExtension")
+        onTaggedFileCreated(taggedCandidate)
+        ensureActive()
+        val embedResult = if (local) TagEmbedResult(false, resolvedExtension, resolvedMimeType)
+        else AudioTagWriter.embedMetadataResolvingExtension(
+            sourceFile = rawFile,
+            extension = resolvedExtension,
+            mimeType = resolvedMimeType,
+            metadata = effectiveMetadata,
+            artwork = enrichment.artwork?.embedded,
+            outputFile = taggedCandidate,
+        )
+        val tagged = embedResult.success && hasAudioHeader(taggedCandidate) && isPlayableAudioFile(taggedCandidate)
+        val finalExtension = if (tagged) embedResult.resolvedExtension else resolvedExtension
+        val finalMimeType = if (tagged) embedResult.resolvedMimeType else resolvedMimeType
+        val fileToPublish = if (tagged) {
+            taggedCandidate
+        } else {
+            runCatching { taggedCandidate.delete() }
+            if (!local) ObsidianLog.w("DownloadManager", "Metadata embedding fell back to untagged stream for ${req.videoId} ($resolvedExtension)")
+            rawFile
+        }
+        val finalAudioFileName = DownloadMetadataResolver.buildOutputFileName(
+            title = effectiveMetadata.title,
+            artist = effectiveMetadata.artist,
+            extension = finalExtension,
+        )
+        ensureActive()
+        val finalFilePath = publishStagedAudioToDestination(
+            stagedFile = fileToPublish,
+            cleanPlaylistName = cleanPlaylistName,
+            audioFileName = finalAudioFileName,
+            audioMimeType = finalMimeType,
+            metadata = effectiveMetadata,
+            customTreeUriStr = userPreferencesManager.downloadDirectoryUri,
+            publication = publication,
+        ).orEmpty()
+        ensureActive()
+        check(finalFilePath.isNotBlank()) { "No download destination" }
+        finalFilePath to effectiveMetadata
+    }
+
     internal companion object {
+        @Volatile
+        private var activeInstance: DownloadManager? = null
+        private val rejectedCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        /** Clears per-track 403 refusal cooldowns and blocked-client cooldowns when network route changes. */
+        fun onNetworkRouteChanged() {
+            rejectedCooldowns.clear()
+            activeInstance?.queueManager?.onNetworkRouteChanged()
+        }
+
         internal fun isDownloadHttpUrl(value: String): Boolean =
             (value.startsWith("https://", true) || value.startsWith("http://", true)) && value.toHttpUrlOrNull() != null
 
@@ -1173,8 +1513,8 @@ class DownloadManager @Inject constructor(
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         const val DOWNLOAD_RANGE_CHUNK_BYTES = 1024L * 1024L
-        internal const val MAX_TRANSFER_ATTEMPTS = 3
-        internal const val REJECTED_403_COOLDOWN_MS = 2 * 60_000L
+        internal const val MAX_TRANSFER_ATTEMPTS = 5
+        internal const val REJECTED_403_COOLDOWN_MS = 30_000L
 
         internal fun resolveFailureDownloadStatus(wifiOnlyAborted: Boolean): DownloadState =
             if (wifiOnlyAborted) DownloadState.PENDING else DownloadState.FAILED

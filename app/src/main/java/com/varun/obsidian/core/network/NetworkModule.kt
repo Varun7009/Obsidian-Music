@@ -31,7 +31,9 @@ object ObsidianDns : Dns {
     private const val STALE_FALLBACK_TTL_MS = 15 * 60_000L
     private const val NEGATIVE_COOLDOWN_MS = 5_000L
     private const val MAX_CACHE_ENTRIES = 128
-    private const val DOH_BUDGET_MS = 4_000L
+    private const val DOH_BUDGET_MS = 1_800L
+    private const val DOH_FAILURE_COOLDOWN_MS = 60_000L
+    @Volatile private var dohSkipUntilMs: Long = 0L
 
     private val DOH_BOOTSTRAP_IPS = setOf("1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4")
     private val IPV4_LITERAL_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
@@ -77,6 +79,7 @@ object ObsidianDns : Dns {
     internal fun clearCache() {
         // Lookups already running on the previous route must not refill the new cache.
         networkCache = NetworkCache()
+        dohSkipUntilMs = 0L
     }
 
     internal fun isPublicInternetHost(hostname: String): Boolean {
@@ -146,8 +149,10 @@ object ObsidianDns : Dns {
         }
     }
 
-    internal fun lookupViaDoh(hostname: String): List<InetAddress> {
+    internal fun lookupViaDoh(hostname: String, budgetMs: Long = DOH_BUDGET_MS): List<InetAddress> {
         if (!isPublicInternetHost(hostname)) return emptyList()
+        val now = System.currentTimeMillis()
+        if (now < dohSkipUntilMs) return emptyList()
         val encoded = URLEncoder.encode(hostname, "UTF-8")
         val endpoints = listOf(
             "https://1.1.1.1/dns-query?name=$encoded&type=A",
@@ -156,7 +161,7 @@ object ObsidianDns : Dns {
             "https://1.1.1.1/dns-query?name=$encoded&type=AAAA",
             "https://8.8.8.8/resolve?name=$encoded&type=AAAA",
         )
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DOH_BUDGET_MS)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
         for (url in endpoints) {
             val remaining = deadline - System.nanoTime()
             if (remaining <= 0L || Thread.currentThread().isInterrupted) break
@@ -166,17 +171,21 @@ object ObsidianDns : Dns {
                     .header("Accept", "application/dns-json")
                     .build()
                 val call = dohClient.newCall(req)
-                call.timeout().timeout(minOf(remaining, TimeUnit.SECONDS.toNanos(2)), TimeUnit.NANOSECONDS)
+                call.timeout().timeout(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(900L)), TimeUnit.NANOSECONDS)
                 call.execute().use { res ->
                     if (!res.isSuccessful) return@use
                     val body = res.body?.string().orEmpty()
                     val addrs = parseDohJsonAddresses(hostname, body)
-                    if (addrs.isNotEmpty()) return addrs
+                    if (addrs.isNotEmpty()) {
+                        dohSkipUntilMs = 0L
+                        return addrs
+                    }
                 }
             } catch (_: Throwable) {
                 // Try next DoH endpoint
             }
         }
+        dohSkipUntilMs = System.currentTimeMillis() + DOH_FAILURE_COOLDOWN_MS
         return emptyList()
     }
 
@@ -246,7 +255,12 @@ object ObsidianDns : Dns {
                 if (dohAddrs.isNotEmpty()) {
                     resolved = dohAddrs
                 }
-            } else if (resolved.none { it is Inet4Address } && isPublicInternetHost(hostname)) {
+            } else if (resolved.none { it is Inet4Address } &&
+                isPublicInternetHost(hostname) &&
+                nowMs >= dohSkipUntilMs
+            ) {
+                // System DNS already returned valid IPv6 addresses; keep any IPv4 supplement quick
+                // so a VPN blocking direct DoH never stalls lookups by multiple seconds.
                 val dohIpv4 = runCatching {
                     dohLookup(hostname).filterIsInstance<Inet4Address>()
                 }.getOrDefault(emptyList())
@@ -263,17 +277,26 @@ object ObsidianDns : Dns {
                 )
             }
 
+            val entryNow = nowMs + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
             if (positiveCache.size >= MAX_CACHE_ENTRIES && !positiveCache.containsKey(key)) {
-                positiveCache.clear()
+                positiveCache.entries.removeIf { (_, v) -> (entryNow - v.resolvedAtMs) >= STALE_FALLBACK_TTL_MS }
+                if (positiveCache.size >= MAX_CACHE_ENTRIES) {
+                    positiveCache.entries.minByOrNull { it.value.resolvedAtMs }?.key?.let(positiveCache::remove)
+                }
             }
-            positiveCache[key] = CacheEntry(ordered, nowMs + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt))
+            positiveCache[key] = CacheEntry(ordered, entryNow)
             negativeUntil.remove(key)
             mine.complete(ordered)
             ordered
         } catch (uhe: UnknownHostException) {
             // Throttle from completion, even if a long lookup outlasted the cooldown.
             val finishedAt = nowMs + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-            if (negativeUntil.size >= MAX_CACHE_ENTRIES) negativeUntil.clear()
+            if (negativeUntil.size >= MAX_CACHE_ENTRIES && !negativeUntil.containsKey(key)) {
+                negativeUntil.entries.removeIf { (_, until) -> finishedAt >= until }
+                if (negativeUntil.size >= MAX_CACHE_ENTRIES) {
+                    negativeUntil.entries.minByOrNull { it.value }?.key?.let(negativeUntil::remove)
+                }
+            }
             negativeUntil[key] = finishedAt + NEGATIVE_COOLDOWN_MS
             if (cached != null && (finishedAt - cached.resolvedAtMs) < STALE_FALLBACK_TTL_MS) {
                 mine.complete(cached.addresses)
@@ -316,16 +339,28 @@ object NetworkModule {
             .dispatcher(
                 okhttp3.Dispatcher().apply {
                     maxRequests = 64
-                    maxRequestsPerHost = 12
+                    maxRequestsPerHost = 16
                 }
             )
-            .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .callTimeout(60, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+    }
+
+    private val registeredPools = java.util.concurrent.CopyOnWriteArraySet<ConnectionPool>()
+
+    fun registerConnectionPool(pool: ConnectionPool) {
+        registeredPools.add(pool)
+    }
+
+    /** Closes idle sockets across the shared pool and any derived client pools on network/VPN changes. */
+    fun evictAllConnectionPools() {
+        runCatching { sharedClient.connectionPool.evictAll() }
+        registeredPools.forEach { pool -> runCatching { pool.evictAll() } }
     }
 
     @Provides

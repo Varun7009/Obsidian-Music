@@ -47,6 +47,8 @@ object ArtworkUtils {
     // Fast in-memory caches for resolved studio artwork URLs and verified catalog metadata
     private val studioArtworkCache = LruCache<String, String>(250)
     private val catalogMetadataCache = LruCache<String, CatalogTrackMetadata>(250)
+    private val catalogMetadataMissCache = ConcurrentHashMap<String, Long>()
+    private const val CATALOG_MISS_TTL_MS = 10L * 60L * 1000L
 
     // Dedicated fast OkHttpClient for lightweight iTunes metadata lookups
     private val httpClient: OkHttpClient by lazy {
@@ -92,10 +94,11 @@ object ArtworkUtils {
      * Builds a standardized Coil [ImageRequest] for the ultra tier.
      * NOTE: no crossfade — quality upgrades must swap silently (transition policy lives in UI).
      */
-    fun buildArtworkModel(context: Context, url: String?): ImageRequest? {
+    fun buildArtworkModel(context: Context, url: String?, maxSizePx: Int = 0): ImageRequest? {
         if (url.isNullOrBlank()) return null
         return ImageRequest.Builder(context)
-            .data(getUltraArtworkUrl(url) ?: url)
+            .data(if (maxSizePx in 1..FAST_TIER_PX) getFastThumbnailUrl(url, maxSizePx) ?: url else getUltraArtworkUrl(url) ?: url)
+            .apply { if (maxSizePx > 0) size(maxSizePx) }
             .crossfade(false)
             .allowHardware(false)
             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -193,6 +196,10 @@ object ArtworkUtils {
 
         val cacheKey = "${cleanTitle.lowercase()}|${rawCleanArtist.lowercase()}|${albumHint.trim().lowercase()}|${durationSec ?: -1}"
         catalogMetadataCache.get(cacheKey)?.let { return@withContext it }
+        val missedAt = catalogMetadataMissCache[cacheKey]
+        if (missedAt != null && System.currentTimeMillis() - missedAt < CATALOG_MISS_TTL_MS) {
+            return@withContext null
+        }
 
         val isUsefulArtist = rawCleanArtist.isNotBlank() &&
             !CatalogMetadataMatcher.isGenericArtistName(rawCleanArtist) &&
@@ -204,6 +211,7 @@ object ArtworkUtils {
             add(cleanTitle)
         }.distinct()
 
+        var anyHttpSuccess = false
         for (query in queries) {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val url = "https://itunes.apple.com/search?term=$encoded&entity=song&limit=6"
@@ -213,7 +221,10 @@ object ArtworkUtils {
                 .build()
             val body = runCatching {
                 httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) null else response.body?.string()
+                    if (!response.isSuccessful) null else {
+                        anyHttpSuccess = true
+                        response.body?.string()
+                    }
                 }
             }.getOrNull() ?: continue
 
@@ -226,12 +237,17 @@ object ArtworkUtils {
                 durationSec = durationSec,
             )
             if (matched != null) {
+                catalogMetadataMissCache.remove(cacheKey)
                 catalogMetadataCache.put(cacheKey, matched)
                 matched.artworkUrl?.takeIf { it.isNotBlank() }?.let { artUrl ->
                     studioArtworkCache.put("$cleanTitle - $rawCleanArtist".lowercase(), artUrl)
                 }
                 return@withContext matched
             }
+        }
+        if (anyHttpSuccess) {
+            if (catalogMetadataMissCache.size > 250) catalogMetadataMissCache.clear()
+            catalogMetadataMissCache[cacheKey] = System.currentTimeMillis()
         }
         null
     }

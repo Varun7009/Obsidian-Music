@@ -2,6 +2,7 @@ package com.varun.obsidian.core.artwork
 
 import androidx.compose.ui.graphics.Color
 import com.varun.obsidian.core.utils.ObsidianLog
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -45,6 +47,8 @@ object MotionArtistArtRepository {
 
     private const val TAG = "MotionArtistArt"
     private const val CACHE_SIZE = 64
+    private const val MOTION_MISS_TTL_MS = 15L * 60L * 1000L
+    private const val MAX_RESPONSE_BYTES = 4L * 1024L * 1024L
     private const val HERO_WIDTH = 1200
     private const val LOGO_WIDTH = 1000
     private const val USER_AGENT =
@@ -58,16 +62,18 @@ object MotionArtistArtRepository {
         .build()
 
     private class Entry(val art: MotionArtistArt?)
+    private class MotionCacheEntry(val videoUrl: String?, val cachedAtMs: Long)
 
     private val cache = object : LinkedHashMap<String, Entry>(CACHE_SIZE, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>) =
             size > CACHE_SIZE
     }
 
-    private val motionCache = object : LinkedHashMap<String, String>(CACHE_SIZE, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) =
+    private val motionCache = object : LinkedHashMap<String, MotionCacheEntry>(CACHE_SIZE, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MotionCacheEntry>) =
             size > CACHE_SIZE
     }
+    private val motionInFlight = ConcurrentHashMap<String, CompletableDeferred<String?>>()
 
     private val _updates = MutableStateFlow(0)
     val updates: StateFlow<Int> = _updates
@@ -80,83 +86,190 @@ object MotionArtistArtRepository {
         val clean = cleanArtistName(artist)
         if (clean.isBlank() || title.isBlank()) return null
         val cacheKey = "$clean - ${album ?: title}".normalized()
-        synchronized(motionCache) { motionCache[cacheKey]?.let { return it } }
-
-        val videoUrl = withContext(Dispatchers.IO) {
-            runCatching {
-                lookupMotionArtwork(clean, title, album)
-            }.onFailure {
-                ObsidianLog.d(TAG, "motionArtwork lookup failed for $clean - $title: $it")
-            }.getOrNull()
-        }
-
-        // A failed lookup must not disable the loop until the app restarts.
-        if (videoUrl != null) synchronized(motionCache) { motionCache[cacheKey] = videoUrl }
-        return videoUrl
-    }
-
-    private fun lookupMotionArtwork(cleanArtist: String, title: String, album: String?): String? {
-        val term = "$cleanArtist $title"
-        val search = get(
-            "https://itunes.apple.com/search?term=${URLEncoder.encode(term, "UTF-8")}&entity=song&limit=3"
-        ) ?: return null
-        val results = JSONObject(search).optJSONArray("results") ?: JSONArray()
-        if (results.length() == 0) return null
-
-        var pageUrl: String? = null
-        for (i in 0 until results.length()) {
-            val r = results.getJSONObject(i)
-            val collectionUrl = r.optString("collectionViewUrl").takeIf { it.isNotBlank() }
-            val trackUrl = r.optString("trackViewUrl").takeIf { it.isNotBlank() }
-            val url = collectionUrl ?: trackUrl
-            if (url != null) {
-                pageUrl = url.substringBefore('?')
-                break
+        val now = System.currentTimeMillis()
+        synchronized(motionCache) {
+            motionCache[cacheKey]?.let { hit ->
+                if (hit.videoUrl != null || now - hit.cachedAtMs < MOTION_MISS_TTL_MS) {
+                    return hit.videoUrl
+                }
             }
         }
-        if (pageUrl == null) return null
 
-        val html = get(pageUrl) ?: return null
-        val marker = html.indexOf("id=\"serialized-server-data\"")
-        if (marker < 0) return null
-        val start = html.indexOf('>', marker) + 1
-        val end = html.indexOf("</script>", start)
-        if (start <= 0 || end < 0) return null
+        val created = CompletableDeferred<String?>()
+        val existing = motionInFlight.putIfAbsent(cacheKey, created)
+        if (existing != null) {
+            return existing.await()
+        }
 
-        val payload = JSONObject(html.substring(start, end).let { "{\"d\":$it}" }).opt("d") ?: return null
-        return extractMotionVideo(payload)
+        return try {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    lookupMotionArtwork(clean, title, album)
+                }.onFailure {
+                    ObsidianLog.d(TAG, "motionArtwork lookup failed for $clean - $title: $it")
+                }.getOrNull()
+            }
+            if (outcome != null) {
+                val (videoUrl, confirmedMiss) = outcome
+                if (videoUrl != null || confirmedMiss) {
+                    synchronized(motionCache) {
+                        motionCache[cacheKey] = MotionCacheEntry(videoUrl, System.currentTimeMillis())
+                    }
+                }
+                created.complete(videoUrl)
+                videoUrl
+            } else {
+                created.complete(null)
+                null
+            }
+        } catch (t: Throwable) {
+            created.complete(null)
+            throw t
+        } finally {
+            motionInFlight.remove(cacheKey, created)
+        }
     }
 
-    private fun extractMotionVideo(node: Any?): String? {
+    private fun lookupMotionArtwork(cleanArtist: String, title: String, album: String?): Pair<String?, Boolean> {
+        val term = "$cleanArtist $title"
+        val normArtist = cleanArtist.normalized()
+        val normTitle = title.normalized()
+        val normAlbum = album?.normalized()?.takeIf { it.isNotBlank() }
+        val userCountry = Locale.getDefault().country.lowercase(Locale.ROOT)
+            .takeIf { it.length == 2 }
+        val countries = listOfNotNull(userCountry, "us", "in").distinct()
+        var networkFailed = false
+        var sawResult = false
+
+        for (country in countries) {
+            val search = get(
+                "https://itunes.apple.com/search?term=${URLEncoder.encode(term, "UTF-8")}&entity=song&country=$country&limit=5"
+            )
+            if (search == null) {
+                networkFailed = true
+                continue
+            }
+            val results = JSONObject(search).optJSONArray("results") ?: JSONArray()
+            if (results.length() == 0) continue
+
+            var pageUrl: String? = null
+            var bestScore = 0
+            for (i in 0 until results.length()) {
+                val r = results.getJSONObject(i)
+                val rArtist = r.optString("artistName").normalized()
+                val rTrack = r.optString("trackName").normalized()
+                val rAlbum = r.optString("collectionName").normalized()
+                val artistOk = normArtist.isNotEmpty() && (rArtist == normArtist || rArtist.contains(normArtist) || normArtist.contains(rArtist))
+                val titleOk = normTitle.isNotEmpty() && (rTrack == normTitle || rTrack.contains(normTitle) || normTitle.contains(rTrack))
+                if (!artistOk || !titleOk) continue
+                val url = (r.optString("collectionViewUrl").takeIf { it.isNotBlank() }
+                    ?: r.optString("trackViewUrl").takeIf { it.isNotBlank() })?.substringBefore('?')
+                    ?: continue
+                var score = 0
+                if (rArtist == normArtist) score += 4 else score += 2
+                if (rTrack == normTitle) score += 4 else score += 2
+                if (normAlbum != null && rAlbum.contains(normAlbum)) score += 2
+                if (score > bestScore) {
+                    bestScore = score
+                    pageUrl = url
+                }
+            }
+            if (pageUrl == null) continue
+            sawResult = true
+
+            val html = get(pageUrl)
+            if (html == null) {
+                networkFailed = true
+                continue
+            }
+            val marker = html.indexOf("id=\"serialized-server-data\"")
+            if (marker < 0) continue
+            val start = html.indexOf('>', marker) + 1
+            val end = html.indexOf("</script>", start)
+            if (start <= 0 || end < 0) continue
+
+            val payload = JSONObject(html.substring(start, end).let { "{\"d\":$it}" }).opt("d") ?: continue
+            val video = extractPrimaryMotionVideo(payload)
+            if (video != null) return video to false
+            // Primary verified release found cleanly with no motion artwork.
+            return null to true
+        }
+        return null to (!networkFailed && !sawResult)
+    }
+
+    private fun extractPrimaryMotionVideo(node: Any?): String? {
+        val header = findReleaseHeader(node)
+        if (header != null) {
+            extractVideoFromContainer(header)?.let { return it }
+        }
+        // Fallback: Apple Music often places videoArtwork/editorialVideo on a node without
+        // contentDescriptor.kind on the exact same object — search recursively skipping related shelves.
+        return extractFallbackMotionVideo(node)
+    }
+
+    private fun extractFallbackMotionVideo(node: Any?): String? {
         when (node) {
             is JSONObject -> {
-                val videoArtwork = node.optJSONObject("videoArtwork")
-                    ?: node.optJSONObject("tallVideoArtwork")
-                    ?: node.optJSONObject("editorialVideo")
-                if (videoArtwork != null) {
-                    val clip = videoArtwork.optJSONObject("dictionary") ?: videoArtwork
-                    val motionObj = clip.optJSONObject("motionDetailSquare")
-                        ?: clip.optJSONObject("motionAlbumSquare1x1")
-                        ?: clip.optJSONObject("motionSquare")
-                        ?: clip.optJSONObject("motionDetailTall")
-                        ?: clip.optJSONObject("motionArtistFullscreen16x9")
-                    val video = motionObj?.optString("video")?.takeIf { it.startsWith("http") }
-                    if (!video.isNullOrEmpty()) return video
+                if (node.has("videoArtwork") || node.has("tallVideoArtwork") || node.has("editorialVideo")) {
+                    extractVideoFromContainer(node)?.let { return it }
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
-                    val res = extractMotionVideo(node.opt(keys.next()))
-                    if (res != null) return res
+                    val key = keys.next()
+                    if (key.contains("shelf", ignoreCase = true) || key.contains("related", ignoreCase = true)) continue
+                    extractFallbackMotionVideo(node.opt(key))?.let { return it }
                 }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) {
-                    val res = extractMotionVideo(node.opt(i))
-                    if (res != null) return res
+                    extractFallbackMotionVideo(node.opt(i))?.let { return it }
                 }
             }
         }
         return null
+    }
+
+    private fun findReleaseHeader(node: Any?): JSONObject? {
+        when (node) {
+            is JSONObject -> {
+                val hasVideo = node.has("videoArtwork") ||
+                    node.has("tallVideoArtwork") ||
+                    node.has("editorialVideo")
+                val kind = node.optJSONObject("contentDescriptor")
+                    ?.optString("kind")
+                    ?.lowercase(Locale.ROOT)
+                if (hasVideo && (kind == "album" || kind == "song" || kind == "music-video")) {
+                    return node
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    // Skip recommendation shelves ("More by Artist", "You Might Also Like").
+                    if (key.contains("shelf", ignoreCase = true) || key.contains("related", ignoreCase = true)) continue
+                    findReleaseHeader(node.opt(key))?.let { return it }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findReleaseHeader(node.opt(i))?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractVideoFromContainer(node: JSONObject): String? {
+        val videoArtwork = node.optJSONObject("videoArtwork")
+            ?: node.optJSONObject("tallVideoArtwork")
+            ?: node.optJSONObject("editorialVideo")
+            ?: return null
+        val clip = videoArtwork.optJSONObject("dictionary") ?: videoArtwork
+        val motionObj = clip.optJSONObject("motionDetailSquare")
+            ?: clip.optJSONObject("motionAlbumSquare1x1")
+            ?: clip.optJSONObject("motionSquare")
+            ?: clip.optJSONObject("motionDetailTall")
+            ?: clip.optJSONObject("motionArtistFullscreen16x9")
+        return motionObj?.optString("video")?.takeIf { it.startsWith("http") }
     }
 
     /**
@@ -429,7 +542,12 @@ object MotionArtistArtRepository {
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
-            return response.body?.string()
+            val body = response.body ?: return null
+            if (body.contentLength() > MAX_RESPONSE_BYTES) return null
+            return body.source().use { src ->
+                src.request(MAX_RESPONSE_BYTES + 1)
+                if (src.buffer.size > MAX_RESPONSE_BYTES) null else src.readUtf8()
+            }
         }
     }
 

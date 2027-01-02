@@ -1,5 +1,7 @@
 package com.varun.obsidian.core.sources
 
+import com.varun.obsidian.core.data.repository.AudioStreamRepository
+import com.varun.obsidian.core.data.repository.AudioStreamRepository.StreamFailureReason
 import com.varun.obsidian.core.utils.ObsidianLog
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -22,6 +24,12 @@ internal class PlaybackRequestCooldown(private val elapsedMs: () -> Long) {
 
     fun isActive(): Boolean = elapsedMs() < blockedUntilMs.get()
 
+    fun remainingMs(): Long = (blockedUntilMs.get() - elapsedMs()).coerceAtLeast(0L)
+
+    fun reset() {
+        blockedUntilMs.set(0L)
+    }
+
     fun record(retryAfter: String?) {
         val now = elapsedMs().coerceAtLeast(0L)
         val wait = retryAfterDelayMs(retryAfter, 30_000L).coerceAtLeast(1_000L)
@@ -41,14 +49,18 @@ object YouTubeInnertubeResolver {
 
     private const val TAG = "YTInnertube"
     private const val VISITOR_TTL_MS = 30L * 60L * 1000L
+    private const val VISITOR_FAILURE_TTL_MS = 2_500L
     internal const val CLIENT_FAILURE_COOLDOWN_MS = 3L * 60L * 1000L
+    internal const val CLIENT_TRANSIENT_COOLDOWN_MS = 10_000L
     private const val TRACK_CLIENT_EXCLUDE_MS = 10L * 60L * 1000L
     private const val MAX_CLIENT_SCOPES = 8
     private const val MAX_EXCLUDED_TRACKS = 128
     private const val WEB_MAX_RANGE_BYTES = 10L * 1024L * 1024L
     internal const val STATUS_SESSION_EXPIRED = "SESSION_EXPIRED"
-    private const val SINGLE_FLIGHT_WAIT_MS = 22_000L
-    internal const val HEDGE_DELAY_MS = 1_500L
+    private const val SINGLE_FLIGHT_WAIT_MS = 55_000L
+    internal const val HEDGE_DELAY_MS = 5_000L
+    internal const val SIGNED_IN_FAILURE_LIMIT = 3
+    internal const val SIGNED_IN_PAUSE_MS = 30L * 60L * 1000L
 
     private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
     private val STREAM_CLIENT_PARAM_REGEX = Regex("""(?:(?:[?&]|^)c=|/c/)([^/?&#]+)""", RegexOption.IGNORE_CASE)
@@ -69,7 +81,11 @@ object YouTubeInnertubeResolver {
     const val ANDROID_VR_USER_AGENT =
         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
     const val IOS_USER_AGENT =
+        "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    const val IOS_RECENT_USER_AGENT =
         "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)"
+    const val ANDROID_VR_LEGACY_USER_AGENT =
+        "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)"
     const val ANDROID_MUSIC_USER_AGENT =
         "com.google.android.apps.youtube.music/8.39.42 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip"
     const val ANDROID_USER_AGENT =
@@ -92,7 +108,7 @@ object YouTubeInnertubeResolver {
     internal var networkScopeProvider: (() -> String)? = null
 
     @Volatile
-    internal var poTokenAvailabilityProvider: () -> Boolean = { ObsidianPoTokenBridge.isAvailable() }
+    internal var poTokenAvailabilityProvider: () -> Boolean = { ObsidianPoTokenBridge.isWarmReady() }
 
     @Volatile
     internal var visitorDataFetcherOverride: ((String) -> String?)? = null
@@ -158,12 +174,17 @@ object YouTubeInnertubeResolver {
         ),
     )
 
+    private val ANDROID_VR_LEGACY_CLIENT = ANDROID_VR_CLIENT.copy(
+        clientVersion = "1.43.32",
+        userAgent = ANDROID_VR_LEGACY_USER_AGENT,
+    )
+
     private val IOS_CLIENT = PlayerClient(
         key = "IOS",
         clientName = "IOS",
-        clientVersion = "20.10.4",
+        clientVersion = "21.26.4",
         clientId = "5",
-        userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        userAgent = IOS_USER_AGENT,
         deviceFields = mapOf(
             "deviceMake" to "Apple",
             "deviceModel" to "iPhone16,2",
@@ -171,6 +192,11 @@ object YouTubeInnertubeResolver {
             "osVersion" to "18.3.2.22D82",
         ),
         supportsPoToken = false,
+    )
+
+    private val IOS_RECENT_CLIENT = IOS_CLIENT.copy(
+        clientVersion = "21.29.1",
+        userAgent = IOS_RECENT_USER_AGENT,
     )
 
     private val ANDROID_MUSIC_CLIENT = PlayerClient(
@@ -186,6 +212,7 @@ object YouTubeInnertubeResolver {
             "osName" to "Android",
             "osVersion" to "15",
         ),
+        playerEndpointHost = MUSIC_ORIGIN,
         supportsCookie = true,
         supportsPoToken = true,
     )
@@ -292,19 +319,20 @@ object YouTubeInnertubeResolver {
         return raw.trim().uppercase(Locale.ROOT)
     }
 
-    private fun isYouTubeMediaHost(url: String): Boolean {
+    internal fun isYouTubeMediaHost(url: String): Boolean {
         val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT)
             ?: runCatching { java.net.URI(url).host?.lowercase(Locale.ROOT) }.getOrNull()
             ?: return false
-        return host.endsWith("googlevideo.com") ||
-            host.endsWith("youtube.com") ||
-            host.endsWith("youtu.be")
+        return host == "googlevideo.com" || host.endsWith(".googlevideo.com") ||
+            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be"
     }
 
-    private fun profileForClientTag(tag: String): PlayerClient? = when {
-        tag == "ANDROID_VR" -> ANDROID_VR_CLIENT
+    private fun profileForClientTag(tag: String, version: String? = null): PlayerClient? = when {
+        tag == "ANDROID_VR" ->
+            if (version == ANDROID_VR_LEGACY_CLIENT.clientVersion) ANDROID_VR_LEGACY_CLIENT else ANDROID_VR_CLIENT
         tag == "ANDROID_MUSIC" -> ANDROID_MUSIC_CLIENT
-        tag.startsWith("IOS") -> IOS_CLIENT
+        tag.startsWith("IOS") ->
+            if (version == IOS_RECENT_CLIENT.clientVersion) IOS_RECENT_CLIENT else IOS_CLIENT
         tag == "VISIONOS" -> VISIONOS_CLIENT
         tag == "WEB_REMIX" || tag == "MWEB" -> WEB_REMIX_CLIENT
         tag.startsWith("TVHTML5") -> TVHTML5_CLIENT
@@ -316,15 +344,12 @@ object YouTubeInnertubeResolver {
     /**
      * Returns client-aligned request headers (`User-Agent`, plus `Origin`/`Referer`
      * for browser-shaped clients) so `googlevideo.com` media fetches match the
-     * client encoded in the URL's `c=` parameter.
+     * client encoded in the URL's `c=` / `cver=` parameters.
      */
     fun clientHeadersForStreamUrl(url: String): Map<String, String> {
-        val tag = clientTagOfStreamUrl(url)
-        if (tag == null) {
-            return if (isYouTubeMediaHost(url)) IOS_CLIENT.mediaHeaders() else emptyMap()
-        }
-        profileForClientTag(tag)?.let { return it.mediaHeaders() }
-        return if (isYouTubeMediaHost(url)) IOS_CLIENT.mediaHeaders() else emptyMap()
+        if (!isYouTubeMediaHost(url)) return emptyMap()
+        val tag = clientTagOfStreamUrl(url) ?: return emptyMap()
+        return profileForClientTag(tag, url.toHttpUrlOrNull()?.queryParameter("cver"))?.mediaHeaders().orEmpty()
     }
 
     fun maxRangeBytesForStreamUrl(url: String): Long {
@@ -349,15 +374,40 @@ object YouTubeInnertubeResolver {
         val blockedReason: String? = null,
     )
 
+    private val resolverPool = okhttp3.ConnectionPool(4, 30, TimeUnit.SECONDS).also {
+        com.varun.obsidian.core.network.NetworkModule.registerConnectionPool(it)
+    }
+
     private val client: OkHttpClient = com.varun.obsidian.core.network.NetworkModule.sharedClient.newBuilder()
-        .connectionPool(okhttp3.ConnectionPool(4, 30, TimeUnit.SECONDS))
-        .callTimeout(9, TimeUnit.SECONDS)
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
+        .connectionPool(resolverPool)
+        // Timeouts: 15s connect, 20s socket/read, 30s call.
+        .pingInterval(5, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
-    private val jsPlayerLock = Any()
+    private val jsPlayerLock = java.util.concurrent.locks.ReentrantLock()
+    private const val JS_PLAYER_LOCK_WAIT_MS = 1_500L
+
+    private inline fun <T> withJsPlayerLock(
+        timeoutMs: Long = JS_PLAYER_LOCK_WAIT_MS,
+        block: () -> T,
+    ): T? {
+        val acquired = try {
+            jsPlayerLock.tryLock(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        }
+        if (!acquired) return null
+        return try {
+            block()
+        } finally {
+            jsPlayerLock.unlock()
+        }
+    }
 
     @Volatile
     private var cachedVisitorData: String? = null
@@ -373,6 +423,7 @@ object YouTubeInnertubeResolver {
     private data class ScopeClientHealth(
         @Volatile var preferredClientKey: String? = null,
         val cooldownUntilMs: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
+        @Volatile var lastUsedAtMs: Long = 0L,
     )
 
     private data class ResolveFlightKey(
@@ -390,11 +441,60 @@ object YouTubeInnertubeResolver {
 
     internal fun isPlaybackRequestRateLimited(): Boolean = playbackRequestCooldown.isActive()
 
+    internal fun remainingPlaybackRateLimitMs(): Long = playbackRequestCooldown.remainingMs()
+
     internal fun recordPlaybackRateLimit(retryAfter: String?) {
         playbackRequestCooldown.record(retryAfter)
     }
-    private val inFlightResolves = ConcurrentHashMap<ResolveFlightKey, java.util.concurrent.CompletableFuture<ExtractionResult?>>()
+    private class FlightHandle(
+        val future: java.util.concurrent.CompletableFuture<ExtractionResult?> = java.util.concurrent.CompletableFuture(),
+        val stopSignal: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
+        val activeCalls: MutableSet<okhttp3.Call> = ConcurrentHashMap.newKeySet(),
+    ) {
+        fun cancel() {
+            stopSignal.set(true)
+            val snapshot = activeCalls.toList()
+            activeCalls.clear()
+            for (call in snapshot) {
+                runCatching { call.cancel() }
+            }
+        }
+    }
+
+    private val inFlightResolves = ConcurrentHashMap<ResolveFlightKey, FlightHandle>()
     private val excludedTrackClients = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
+
+    @Volatile
+    private var signedInFailures = 0
+
+    @Volatile
+    private var signedInPausedUntilMs = 0L
+
+    internal fun isSignedInPaused(nowMs: Long = clockMs()): Boolean = nowMs < signedInPausedUntilMs
+
+    internal fun recordSignedInClientSuccess() {
+        signedInFailures = 0
+        signedInPausedUntilMs = 0L
+    }
+
+    internal fun recordSignedInClientFailure(nowMs: Long = clockMs()): Boolean {
+        if (++signedInFailures < SIGNED_IN_FAILURE_LIMIT) return false
+        signedInFailures = 0
+        signedInPausedUntilMs = nowMs + SIGNED_IN_PAUSE_MS
+        ObsidianLog.w(TAG, "Signed-in clients failed $SIGNED_IN_FAILURE_LIMIT times in a row; trying anonymous clients first for 30m")
+        return true
+    }
+
+    /** Immediately aborts in-flight InnerTube resolution and live OkHttp calls for [videoId]. */
+    fun cancelResolve(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return
+        for ((key, handle) in inFlightResolves) {
+            if (key.videoId == cleanId) {
+                handle.cancel()
+            }
+        }
+    }
 
     private fun currentScopeKey(authSession: AuthSession? = sessionProvider?.invoke()): ScopeKey {
         val netId = networkScopeProvider?.invoke()?.takeIf { it.isNotBlank() } ?: "default"
@@ -404,10 +504,18 @@ object YouTubeInnertubeResolver {
     }
 
     private fun healthForScope(scope: ScopeKey): ScopeClientHealth {
-        if (scopedHealth.size >= MAX_CLIENT_SCOPES && !scopedHealth.containsKey(scope)) {
-            scopedHealth.clear()
+        val now = clockMs()
+        val existing = scopedHealth[scope]
+        if (existing != null) {
+            existing.lastUsedAtMs = now
+            return existing
         }
-        return scopedHealth.getOrPut(scope) { ScopeClientHealth() }
+        if (scopedHealth.size >= MAX_CLIENT_SCOPES) {
+            scopedHealth.entries.minByOrNull { it.value.lastUsedAtMs }?.key?.let(scopedHealth::remove)
+        }
+        return scopedHealth.getOrPut(scope) { ScopeClientHealth(lastUsedAtMs = now) }.also {
+            it.lastUsedAtMs = now
+        }
     }
 
     private fun throttled() = ExtractionResult("", "", null, emptyList(), blockedStatus = "RATE_LIMITED")
@@ -419,7 +527,7 @@ object YouTubeInnertubeResolver {
             msg.contains("recaptcha", ignoreCase = true) ||
             msg.contains("human verification", ignoreCase = true) ||
             msg.contains("unusual traffic", ignoreCase = true) ||
-            msg.contains("robot", ignoreCase = true)
+            msg.contains("not a robot", ignoreCase = true)
     }
 
     /** Rejects impossibly small stub payloads (< 12 kbps total, e.g. 127 KB for a 250s track). */
@@ -429,14 +537,21 @@ object YouTubeInnertubeResolver {
         return dur >= 30 && clen in 1L until (dur.toLong() * 1500L)
     }
 
-    /** Clears cached visitor session & client cooldowns when the underlying network route changes. */
+    /** Clears cached visitor session, client cooldowns, and IP-bound rate-limit timer when the network route changes. */
     fun onNetworkChanged() {
         synchronized(visitorLock) {
             cachedVisitorData = null
             visitorFetchedAtMs = 0L
             visitorCountry = null
+            inFlightVisitorFuture = null
+            inFlightVisitorCountry = null
         }
         scopedHealth.clear()
+        excludedTrackClients.clear()
+        signedInFailures = 0
+        signedInPausedUntilMs = 0L
+        playbackRequestCooldown.reset()
+        ObsidianPoTokenBridge.onNetworkChanged()
     }
 
     /** Clears session-scoped client state when the user signs in or out of YouTube. */
@@ -445,9 +560,13 @@ object YouTubeInnertubeResolver {
             cachedVisitorData = null
             visitorFetchedAtMs = 0L
             visitorCountry = null
+            inFlightVisitorFuture = null
+            inFlightVisitorCountry = null
         }
         scopedHealth.clear()
         excludedTrackClients.clear()
+        signedInFailures = 0
+        signedInPausedUntilMs = 0L
         ObsidianPoTokenBridge.onSessionChanged()
     }
 
@@ -455,11 +574,21 @@ object YouTubeInnertubeResolver {
         val cleanId = videoId.trim()
         val rawTag = clientTagOrKey?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return
         val normalizedKey = profileForClientTag(rawTag)?.key ?: rawTag
+        val now = clockMs()
         if (excludedTrackClients.size >= MAX_EXCLUDED_TRACKS && !excludedTrackClients.containsKey(cleanId)) {
-            excludedTrackClients.clear()
+            excludedTrackClients.entries.removeIf { (_, perClient) ->
+                perClient.entries.removeIf { (_, until) -> now >= until }
+                perClient.isEmpty()
+            }
+            if (excludedTrackClients.size >= MAX_EXCLUDED_TRACKS) {
+                excludedTrackClients.entries
+                    .minByOrNull { it.value.values.maxOrNull() ?: 0L }
+                    ?.key
+                    ?.let(excludedTrackClients::remove)
+            }
         }
         val map = excludedTrackClients.getOrPut(cleanId) { ConcurrentHashMap() }
-        map[normalizedKey] = clockMs() + TRACK_CLIENT_EXCLUDE_MS
+        map[normalizedKey] = now + TRACK_CLIENT_EXCLUDE_MS
         val scope = currentScopeKey()
         scopedHealth[scope]?.let { h ->
             if (h.preferredClientKey == normalizedKey) {
@@ -475,21 +604,20 @@ object YouTubeInnertubeResolver {
         val authSession = sessionProvider?.invoke()
         val scope = currentScopeKey(authSession)
         val health = scopedHealth[scope]
-        val excluded = excludedKeysForTrack(cleanId, now)
-        return CLIENTS.any { c ->
-            c.key !in excluded && ((health?.cooldownUntilMs?.get(c.key) ?: 0L) <= now)
-        }
+        return !isPlaybackRequestRateLimited() && orderedClientsForTieredSelection(
+            hasSession = !authSession?.cookie.isNullOrBlank(),
+            poTokenAvailable = poTokenAvailabilityProvider(),
+            preferredKey = health?.preferredClientKey,
+            excludedKeys = excludedKeysForTrack(cleanId, now),
+            cooldownUntilByClient = health?.cooldownUntilMs.orEmpty(),
+            nowMs = now,
+        ).isNotEmpty()
     }
 
     private fun excludedKeysForTrack(videoId: String, nowMs: Long = clockMs()): Set<String> {
         val map = excludedTrackClients[videoId] ?: return emptySet()
         map.entries.removeIf { it.value <= nowMs }
         return map.keys.toSet()
-    }
-
-    fun ensureVisitorData(country: String = "US"): String? {
-        sessionProvider?.invoke()?.visitorData?.takeIf { it.isNotBlank() }?.let { return it }
-        return fetchOrReuseVisitorData(country)
     }
 
     internal fun peekCachedVisitorData(): String? = synchronized(visitorLock) {
@@ -521,6 +649,7 @@ object YouTubeInnertubeResolver {
         data class HttpFailure(val code: Int, val errorStatus: String?, val summary: String, val retryAfter: String? = null) : PlayerOutcome
         object Throttled : PlayerOutcome
         object PoTokenUnavailable : PlayerOutcome
+        object Cancelled : PlayerOutcome
         object Failed : PlayerOutcome
     }
 
@@ -541,80 +670,28 @@ object YouTubeInnertubeResolver {
 
     private fun orderedClientsForTieredSelection(
         hasSession: Boolean,
-        prioritizeAuth: Boolean,
+        prioritizeAuth: Boolean = hasSession,
         poTokenAvailable: Boolean,
         preferredKey: String?,
         excludedKeys: Set<String>,
         cooldownUntilByClient: Map<String, Long>,
         nowMs: Long,
     ): List<PlayerClient> {
-        if (hasSession && prioritizeAuth) {
-            val cookieAll = CLIENTS.filter { it.supportsCookie }
-            // Keep non-PoToken cookie clients ahead of Web clients when PO token minting is unavailable.
-            val orderedCookieBase = if (poTokenAvailable) {
-                cookieAll
-            } else {
-                cookieAll.filter { !it.requiresPoToken } + cookieAll.filter { it.requiresPoToken }
-            }
-            val promotedCookie = if (preferredKey != null) {
-                val pref = orderedCookieBase.firstOrNull {
-                    it.key == preferredKey && (poTokenAvailable || !it.requiresPoToken)
-                }
-                if (pref != null) listOf(pref) + orderedCookieBase.filter { it.key != pref.key } else orderedCookieBase
-            } else {
-                orderedCookieBase
-            }
-            val activeCookie = promotedCookie.filter { c ->
-                c.key !in excludedKeys && (cooldownUntilByClient[c.key] ?: 0L) <= nowMs &&
-                    (poTokenAvailable || !c.requiresPoToken)
-            }.ifEmpty {
-                // Ensure a signed-in user never ends up with zero cookie-supporting clients.
-                val nonExcludedCookie = promotedCookie.filter { c -> c.key !in excludedKeys }
-                val recoveryPool = nonExcludedCookie.ifEmpty { promotedCookie }
-                val fallbackCookie = recoveryPool
-                    .filter { !it.requiresPoToken }
-                    .minByOrNull { cooldownUntilByClient[it.key] ?: 0L }
-                    ?: recoveryPool.minByOrNull { cooldownUntilByClient[it.key] ?: 0L }
-                listOfNotNull(fallbackCookie)
-            }
-
-            val anonAll = CLIENTS.filter { !it.supportsCookie }
-            val activeAnon = anonAll.filter { c ->
-                c.key !in excludedKeys && (cooldownUntilByClient[c.key] ?: 0L) <= nowMs
-            }
-            return activeCookie + activeAnon
-        }
-
-        val anonEligible = CLIENTS.filter { it.key != ANDROID_MUSIC_CLIENT.key }
-        val orderedAnonBase = if (poTokenAvailable) {
-            anonEligible
-        } else {
-            anonEligible.filter { !it.requiresPoToken } + anonEligible.filter { it.requiresPoToken }
-        }
-        val withPreferred = if (preferredKey != null) {
-            val pref = orderedAnonBase.firstOrNull {
-                it.key == preferredKey && (poTokenAvailable || !it.requiresPoToken)
-            }
-            if (pref != null) listOf(pref) + orderedAnonBase.filter { it.key != pref.key } else orderedAnonBase
-        } else {
-            orderedAnonBase
-        }
-        return withPreferred.filter { c ->
-            c.key !in excludedKeys && (cooldownUntilByClient[c.key] ?: 0L) <= nowMs &&
-                (poTokenAvailable || !c.requiresPoToken)
-        }.ifEmpty {
-            // Keep one least-cooled-down probe client so track-level blocks still report accurate status.
-            val nonExcluded = withPreferred.filter { it.key !in excludedKeys }.ifEmpty { withPreferred }
-            listOfNotNull(
-                nonExcluded.filter { !it.requiresPoToken }.minByOrNull { cooldownUntilByClient[it.key] ?: 0L }
-                    ?: nonExcluded.minByOrNull { cooldownUntilByClient[it.key] ?: 0L }
-            )
-        }
+        // Filtering is final. A cooled or explicitly excluded client is never a recovery probe.
+        return CLIENTS.filter { client ->
+            (hasSession || client != ANDROID_MUSIC_CLIENT) &&
+                client.key !in excludedKeys &&
+                (cooldownUntilByClient[client.key] ?: 0L) <= nowMs &&
+                (poTokenAvailable || !client.requiresPoToken)
+        }.sortedWith(
+            compareByDescending<PlayerClient> { hasSession && prioritizeAuth && it.supportsCookie }
+                .thenByDescending { it.key == preferredKey }
+        )
     }
 
     internal fun orderedClientKeysForTest(
         hasSession: Boolean,
-        prioritizeAuth: Boolean,
+        prioritizeAuth: Boolean = hasSession,
         poTokenAvailable: Boolean,
         preferredKey: String? = null,
         excludedKeys: Set<String> = emptySet(),
@@ -639,11 +716,38 @@ object YouTubeInnertubeResolver {
         health.cooldownUntilMs.remove(key)
     }
 
-    private fun markClientFailed(key: String, scope: ScopeKey) {
+    private fun markClientFailed(
+        key: String,
+        scope: ScopeKey,
+        cooldownMs: Long = CLIENT_FAILURE_COOLDOWN_MS,
+    ) {
         val health = healthForScope(scope)
-        health.cooldownUntilMs[key] = clockMs() + CLIENT_FAILURE_COOLDOWN_MS
-        if (health.preferredClientKey == key) {
+        health.cooldownUntilMs[key] = clockMs() + cooldownMs
+        if (cooldownMs >= CLIENT_FAILURE_COOLDOWN_MS && health.preferredClientKey == key) {
             health.preferredClientKey = null
+        }
+    }
+
+    internal fun buildPlayerAuthOriginHeaders(
+        clientKey: String,
+        activeCookie: String?,
+        authSession: AuthSession?,
+    ): Map<String, String> = buildMap {
+        val playerClient = CLIENTS.firstOrNull { it.key == clientKey } ?: return@buildMap
+        playerClient.origin?.let { origin ->
+            put("Origin", origin)
+            put("X-Origin", origin)
+            put("Referer", "$origin/")
+        }
+        if (activeCookie != null && authSession != null) {
+            val authOrigin = playerClient.origin ?: playerClient.playerEndpointHost
+            authSession.sapisidHashFor?.invoke(authOrigin)?.let { hash ->
+                put("Authorization", hash)
+            }
+            authSession.authUser?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                ?.let { put("X-Goog-AuthUser", it) }
+            authSession.pageId?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
+                ?.let { put("X-Goog-PageId", it) }
         }
     }
 
@@ -655,7 +759,10 @@ object YouTubeInnertubeResolver {
         preferMusicContainer: Boolean,
         authSession: AuthSession?,
         useCookie: Boolean,
+        stopSignal: java.util.concurrent.atomic.AtomicBoolean? = null,
+        activeCalls: MutableSet<okhttp3.Call>? = null,
     ): PlayerOutcome {
+        if (stopSignal?.get() == true) return PlayerOutcome.Cancelled
         val activeCookie = if (useCookie && playerClient.supportsCookie) authSession?.cookie?.takeIf { it.isNotBlank() } else null
         val poTokenPair = if (playerClient.supportsPoToken && !visitorData.isNullOrBlank() &&
             (playerClient.requiresPoToken || activeCookie == null)
@@ -664,6 +771,7 @@ object YouTubeInnertubeResolver {
         } else {
             null
         }
+        if (stopSignal?.get() == true) return PlayerOutcome.Cancelled
         if (playerClient.requiresPoToken && poTokenPair == null) {
             // Skip PoToken-mandatory web clients cleanly when WebView minter is unavailable or timed out.
             return PlayerOutcome.PoTokenUnavailable
@@ -674,6 +782,7 @@ object YouTubeInnertubeResolver {
         } else {
             null
         }
+        if (stopSignal?.get() == true) return PlayerOutcome.Cancelled
 
         val payload = buildPayloadFor(
             playerClient = playerClient,
@@ -691,27 +800,22 @@ object YouTubeInnertubeResolver {
             .header("X-YouTube-Client-Name", playerClient.clientId)
             .header("X-YouTube-Client-Version", playerClient.clientVersion)
 
-        playerClient.origin?.let { origin ->
-            reqBuilder.header("Origin", origin)
-            reqBuilder.header("X-Origin", origin)
-            reqBuilder.header("Referer", "$origin/")
-        }
-
-        // Send consent cookie only to web-shaped clients; mobile app clients reject/distrust browser SOCS cookies.
-        if (activeCookie != null || playerClient.origin != null) {
+        // Send browser consent cookies (SOCS/CONSENT) only to web-shaped clients;
+        // native mobile API clients receive auth cookies without browser-only consent cookies.
+        if (playerClient.origin != null) {
             val effectiveCookie = com.varun.obsidian.core.music.MusicService.resolveEffectiveCookie(
                 userCookie = activeCookie,
                 forceAnonymous = activeCookie == null,
             )
             reqBuilder.header("Cookie", effectiveCookie)
+        } else if (activeCookie != null) {
+            val mobileCookie = stripBrowserConsentCookies(activeCookie)
+            if (mobileCookie.isNotBlank()) {
+                reqBuilder.header("Cookie", mobileCookie)
+            }
         }
-        if (activeCookie != null && authSession != null) {
-            val authOrigin = playerClient.origin ?: YOUTUBE_ORIGIN
-            authSession.sapisidHashFor?.invoke(authOrigin)?.let { reqBuilder.header("Authorization", it) }
-            authSession.authUser?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
-                ?.let { reqBuilder.header("X-Goog-AuthUser", it) }
-            authSession.pageId?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
-                ?.let { reqBuilder.header("X-Goog-PageId", it) }
+        buildPlayerAuthOriginHeaders(playerClient.key, activeCookie, authSession).forEach { (k, v) ->
+            reqBuilder.header(k, v)
         }
         if (!visitorData.isNullOrBlank()) {
             reqBuilder.header("X-Goog-Visitor-Id", visitorData)
@@ -721,9 +825,16 @@ object YouTubeInnertubeResolver {
             .post(payload.toRequestBody("application/json".toMediaType()))
             .build()
 
+        if (stopSignal?.get() == true) return PlayerOutcome.Cancelled
         if (isPlaybackRequestRateLimited()) return PlayerOutcome.Throttled
+        val call = client.newCall(req)
+        activeCalls?.add(call)
         return try {
-            client.newCall(req).execute().use { resp ->
+            if (stopSignal?.get() == true) {
+                call.cancel()
+                return PlayerOutcome.Cancelled
+            }
+            call.execute().use { resp ->
                 if (resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty()
                     if (body.isBlank()) {
@@ -740,7 +851,7 @@ object YouTubeInnertubeResolver {
                         )
                     }
                 } else {
-                    val errorBody = if (resp.code == 400 || resp.code == 403) {
+                    val errorBody = if (resp.code in setOf(400, 401, 403)) {
                         runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
                     } else ""
                     val (errStatus, errSummary) = extractHttpErrorSummary(errorBody)
@@ -750,30 +861,29 @@ object YouTubeInnertubeResolver {
                 }
             }
         } catch (e: Exception) {
-            ObsidianLog.w(TAG, "${playerClient.clientName} player error for $videoId: ${ObsidianLog.describe(e)}")
-            PlayerOutcome.Failed
+            if (stopSignal?.get() == true || call.isCanceled()) {
+                PlayerOutcome.Cancelled
+            } else {
+                ObsidianLog.w(TAG, "${playerClient.clientName} player error for $videoId: ${ObsidianLog.describe(e)}")
+                PlayerOutcome.Failed
+            }
+        } finally {
+            activeCalls?.remove(call)
         }
     }
 
-    private fun obtainSignatureTimestamp(videoId: String): Int? = synchronized(jsPlayerLock) {
+    private fun obtainSignatureTimestamp(videoId: String): Int? = withJsPlayerLock {
         runCatching { YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId) }.getOrNull()
-    }
-
-    private fun isMoreInformativeBlocked(candidate: ExtractionResult, current: ExtractionResult?): Boolean {
-        if (current == null) return true
-        val candidateBot = candidate.blockedReason.orEmpty().contains("bot", ignoreCase = true)
-        val currentBot = current.blockedReason.orEmpty().contains("bot", ignoreCase = true)
-        if (candidateBot != currentBot) return candidateBot
-        return current.blockedReason.isNullOrBlank() && !candidate.blockedReason.isNullOrBlank()
     }
 
     fun resolve(
         videoId: String,
         preferMusicContainer: Boolean = false,
-        region: String = Locale.getDefault().country
+        region: String = Locale.getDefault().country,
+        isActive: () -> Boolean = { true },
     ): ExtractionResult? {
         val cleanId = videoId.trim()
-        if (!YOUTUBE_VIDEO_ID_REGEX.matches(cleanId)) return null
+        if (!YOUTUBE_VIDEO_ID_REGEX.matches(cleanId) || !isActive()) return null
         if (isPlaybackRequestRateLimited()) return throttled()
         val initialCountry = com.varun.obsidian.core.music.MusicService.normalizeMusicRegionCode(region)
         val authSessionSnapshot = sessionProvider?.invoke()
@@ -786,12 +896,12 @@ object YouTubeInnertubeResolver {
         )
         val existing = inFlightResolves[flightKey]
         if (existing != null) {
-            return runCatching { existing.get(SINGLE_FLIGHT_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+            return runCatching { existing.future.get(SINGLE_FLIGHT_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
         }
-        val created = java.util.concurrent.CompletableFuture<ExtractionResult?>()
+        val created = FlightHandle()
         val raced = inFlightResolves.putIfAbsent(flightKey, created)
         if (raced != null) {
-            return runCatching { raced.get(SINGLE_FLIGHT_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+            return runCatching { raced.future.get(SINGLE_FLIGHT_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
         }
         return try {
             resolveWithAnonymousHedge(
@@ -799,9 +909,12 @@ object YouTubeInnertubeResolver {
                 preferMusicContainer = preferMusicContainer,
                 initialCountry = initialCountry,
                 scopeKey = initialScope,
-            ).also { created.complete(it) }
+                outerStopSignal = created.stopSignal,
+                activeCalls = created.activeCalls,
+                isActive = isActive,
+            ).also { created.future.complete(it) }
         } catch (t: Throwable) {
-            created.complete(null)
+            created.future.complete(null)
             if (t is Exception) {
                 ObsidianLog.w(TAG, "InnerTube resolve error for $cleanId: ${ObsidianLog.describe(t)}")
                 null
@@ -809,6 +922,7 @@ object YouTubeInnertubeResolver {
                 throw t
             }
         } finally {
+            created.activeCalls.clear()
             inFlightResolves.remove(flightKey, created)
         }
     }
@@ -818,22 +932,33 @@ object YouTubeInnertubeResolver {
         preferMusicContainer: Boolean,
         initialCountry: String,
         scopeKey: ScopeKey,
+        outerStopSignal: java.util.concurrent.atomic.AtomicBoolean,
+        activeCalls: MutableSet<okhttp3.Call>,
+        isActive: () -> Boolean,
     ): ExtractionResult? {
-        val hedgeEnabled = anonymousHedgeOverride ?: (playerExecutorOverride == null)
+        val hedgeEnabled = anonymousHedgeOverride ?: false
         if (!hedgeEnabled) {
-            return resolveInternal(cleanId, preferMusicContainer, initialCountry, scopeKey)
+            return resolveInternal(
+                cleanId = cleanId,
+                preferMusicContainer = preferMusicContainer,
+                initialCountry = initialCountry,
+                scopeKey = scopeKey,
+                stopSignal = outerStopSignal,
+                activeCalls = activeCalls,
+                isActive = isActive,
+            )
         }
 
-        val stopSignal = java.util.concurrent.atomic.AtomicBoolean(false)
+        val stopSignal = outerStopSignal
         val primaryOnAnonVisionOs = java.util.concurrent.atomic.AtomicBoolean(false)
         val hedgeDelayMs = (hedgeDelayMsOverride ?: HEDGE_DELAY_MS).coerceAtLeast(1L)
         val primaryFuture = try {
             java.util.concurrent.CompletableFuture.supplyAsync(
-                { resolveInternal(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal, primaryOnAnonVisionOs) },
+                { resolveInternal(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal, primaryOnAnonVisionOs, activeCalls, isActive) },
                 hedgeExecutor,
             )
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            return resolveInternal(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal, primaryOnAnonVisionOs)
+            return resolveInternal(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal, primaryOnAnonVisionOs, activeCalls, isActive)
         }
 
         val primaryCompletedEarly = try {
@@ -848,7 +973,7 @@ object YouTubeInnertubeResolver {
         }
         if (primaryCompletedEarly) return null
 
-        val shouldHedge = !isPlaybackRequestRateLimited() &&
+        val shouldHedge = isActive() && !isPlaybackRequestRateLimited() &&
             !primaryOnAnonVisionOs.get() &&
             VISIONOS_CLIENT.key !in excludedKeysForTrack(cleanId, clockMs())
         if (!shouldHedge) {
@@ -858,7 +983,7 @@ object YouTubeInnertubeResolver {
         ObsidianLog.d(TAG, "$cleanId: no playable stream after ${hedgeDelayMs}ms; hedging anonymous VISIONOS")
         val hedgeFuture = try {
             java.util.concurrent.CompletableFuture.supplyAsync(
-                { resolveAnonymousVisionOs(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal) },
+                { resolveAnonymousVisionOs(cleanId, preferMusicContainer, initialCountry, scopeKey, stopSignal, activeCalls) },
                 hedgeExecutor,
             )
         } catch (_: java.util.concurrent.RejectedExecutionException) {
@@ -910,6 +1035,7 @@ object YouTubeInnertubeResolver {
         initialCountry: String,
         scopeKey: ScopeKey,
         stopSignal: java.util.concurrent.atomic.AtomicBoolean,
+        activeCalls: MutableSet<okhttp3.Call>? = null,
     ): ExtractionResult? {
         if (stopSignal.get() || isPlaybackRequestRateLimited()) return null
         val visitor = fetchOrReuseVisitorData(initialCountry)
@@ -930,13 +1056,15 @@ object YouTubeInnertubeResolver {
             preferMusicContainer = preferMusicContainer,
             authSession = null,
             useCookie = false,
+            stopSignal = stopSignal,
+            activeCalls = activeCalls,
         )
-        if (stopSignal.get()) return null
+        if (stopSignal.get() || outcome is PlayerOutcome.Cancelled) return null
         when (outcome) {
             is PlayerOutcome.Success -> {
                 val result = outcome.result
                 if (result != null && result.candidates.isNotEmpty()) {
-                    val verified = verifyCandidatesWithProbe(cleanId, VISIONOS_CLIENT, result)
+                    val verified = verifyCandidatesWithProbe(cleanId, VISIONOS_CLIENT, result, stopSignal)
                     if (stopSignal.get()) return null
                     if (verified != null) {
                         markClientHealthy(VISIONOS_CLIENT.key, scopeKey)
@@ -962,50 +1090,54 @@ object YouTubeInnertubeResolver {
         scopeKey: ScopeKey,
         stopSignal: java.util.concurrent.atomic.AtomicBoolean? = null,
         anonVisionOsActive: java.util.concurrent.atomic.AtomicBoolean? = null,
+        activeCalls: MutableSet<okhttp3.Call>? = null,
+        isActive: () -> Boolean,
     ): ExtractionResult? {
         val nowMs = clockMs()
         val health = healthForScope(scopeKey)
         if (isPlaybackRequestRateLimited()) return throttled()
         var country = initialCountry
         var bestBlocked: ExtractionResult? = null
+        var botBlockedClients = 0
         val authSession = sessionProvider?.invoke()
         val hasCookie = !authSession?.cookie.isNullOrBlank()
+        val prioritizeAuth = hasCookie && !isSignedInPaused(nowMs)
+        if (currentScopeKey(authSession) != scopeKey) return null
         val excludedForTrack = excludedKeysForTrack(cleanId, nowMs)
         var poTokenAvailable = poTokenAvailabilityProvider()
 
         val clientsToTry = orderedClientsForTieredSelection(
             hasSession = hasCookie,
-            prioritizeAuth = hasCookie,
+            prioritizeAuth = prioritizeAuth,
             poTokenAvailable = poTokenAvailable,
             preferredKey = health.preferredClientKey,
             excludedKeys = excludedForTrack,
             cooldownUntilByClient = health.cooldownUntilMs,
             nowMs = nowMs,
         )
-        var cookieSessionActive = hasCookie
-
         for (playerClient in clientsToTry) {
-            if (stopSignal?.get() == true) return null
-            if (!poTokenAvailable && playerClient.requiresPoToken) continue
-            // If a signed-in user loses valid session mid-loop or all cookie clients are done, stop sending stale cookies.
-            val activeSession = if (cookieSessionActive && playerClient.supportsCookie) authSession else null
+            if (!isActive() || stopSignal?.get() == true) return null
+            if (playerClient.requiresPoToken && !poTokenAvailable) continue
+            // A temporary account pause can start during this very resolution.
+            val activeSession = authSession?.takeIf { playerClient.supportsCookie && hasCookie }
             val useCookie = activeSession != null
             val needsVisitor = playerClient.supportsPoToken || playerClient.key == VISIONOS_CLIENT.key
-            var visitorRetried = false
             var attempt = 0
 
             while (attempt < 2) {
-                if (stopSignal?.get() == true) return null
+                if (!isActive() || stopSignal?.get() == true) return null
+                if (activeSession != null && sessionProvider?.invoke()?.cookie != activeSession.cookie) break
                 if (isPlaybackRequestRateLimited()) return throttled()
                 if (playerClient.key == VISIONOS_CLIENT.key && !useCookie) {
                     anonVisionOsActive?.set(true)
                 }
                 attempt++
-                val visitor = if (needsVisitor) {
-                    (activeSession?.visitorData)
-                        ?.takeIf { it.isNotBlank() }
-                        ?: fetchOrReuseVisitorData(country)
-                } else null
+                val visitor = when {
+                    !needsVisitor -> null
+                    activeSession != null -> com.varun.obsidian.core.music.MusicService.sanitizeVisitorData(activeSession.visitorData)
+                    else -> fetchOrReuseVisitorData(country)
+                }
+                if (!isActive() || stopSignal?.get() == true) return null
 
                 if (isPlaybackRequestRateLimited()) return throttled()
                 val outcome = playerExecutorOverride?.execute(
@@ -1024,117 +1156,121 @@ object YouTubeInnertubeResolver {
                     preferMusicContainer = preferMusicContainer,
                     authSession = activeSession,
                     useCookie = useCookie,
+                    stopSignal = stopSignal,
+                    activeCalls = activeCalls,
                 )
+                if (stopSignal?.get() == true || outcome is PlayerOutcome.Cancelled) return null
+                if (outcome is PlayerOutcome.HttpFailure && outcome.code == 429) {
+                    recordPlaybackRateLimit(outcome.retryAfter)
+                    return throttled()
+                }
+                if (!isActive()) return null
                 when (outcome) {
                     is PlayerOutcome.Success -> {
                         val result = outcome.result
                         if (result != null && result.candidates.isNotEmpty()) {
-                            val verified = verifyCandidatesWithProbe(cleanId, playerClient, result)
+                            val verified = verifyCandidatesWithProbe(cleanId, playerClient, result, stopSignal)
+                            if (!isActive() || stopSignal?.get() == true) return null
+                            if (isPlaybackRequestRateLimited()) return throttled()
                             if (verified != null) {
+                                if (useCookie) recordSignedInClientSuccess()
                                 activeSession?.onCookieAccepted?.invoke(activeSession.cookie)
                                 markClientHealthy(playerClient.key, scopeKey)
                                 return verified
                             }
+                            if (useCookie) recordSignedInClientFailure()
                             excludeClientForTrack(cleanId, playerClient.key)
                             break
                         }
                         val status = result?.blockedStatus
                         val reason = result?.blockedReason
-                        if (status.equals("RATE_LIMITED", ignoreCase = true)) {
-                            recordPlaybackRateLimit(null)
-                            return throttled()
+                        when (AudioStreamRepository.classifyPlayability(status, reason)) {
+                            StreamFailureReason.RATE_LIMITED -> {
+                                recordPlaybackRateLimit(null)
+                                return throttled()
+                            }
+                            StreamFailureReason.BOT_VERIFICATION -> {
+                                if (useCookie) recordSignedInClientFailure()
+                                markClientFailed(playerClient.key, scopeKey)
+                                bestBlocked = result
+                                if (++botBlockedClients >= 2) {
+                                    ObsidianLog.w(TAG, "Stopping client chain for $cleanId after $botBlockedClients bot-check rejections")
+                                    return bestBlocked
+                                }
+                                break
+                            }
+                            StreamFailureReason.LOGIN_REQUIRED -> {
+                                if (activeSession == null) return result
+                                recordSignedInClientFailure()
+                                markClientFailed(playerClient.key, scopeKey)
+                                if (activeSession.onCookieRejected?.invoke(playerClient.key, activeSession.cookie) == true) {
+                                    return result?.copy(blockedStatus = STATUS_SESSION_EXPIRED)
+                                }
+                                bestBlocked = result
+                                break
+                            }
+                            null -> Unit
+                            else -> return result
                         }
                         if (status == "FAILED_PRECONDITION" && country != "US" && attempt < 2) {
                             country = "US"
                             continue
                         }
-                        if (result != null && (!status.isNullOrBlank() || !reason.isNullOrBlank())) {
-                            if (isMoreInformativeBlocked(result, bestBlocked)) bestBlocked = result
-                        }
-                        val isBotOrRateBlock = isBotCheckMessage(reason) || status == "RATE_LIMITED"
-                        if (!isBotOrRateBlock &&
-                            needsVisitor &&
-                            !useCookie &&
-                            !visitorRetried &&
-                            !visitor.isNullOrBlank() &&
-                            playerClient.key == VISIONOS_CLIENT.key &&
-                            (status == "LOGIN_REQUIRED" || status == "BAD_REQUEST")
+                        if (!useCookie && !visitor.isNullOrBlank() &&
+                            playerClient.key == VISIONOS_CLIENT.key && status == "BAD_REQUEST" && attempt < 2
                         ) {
                             invalidateVisitorData(country, visitor)
-                            visitorRetried = true
                             continue
                         }
 
-                        val isClearLoginReject = status.equals("LOGIN_REQUIRED", ignoreCase = true) &&
-                            !isBotOrRateBlock &&
-                            !reason.orEmpty().contains("confirm your age", ignoreCase = true) &&
-                            !reason.orEmpty().contains("age-restricted", ignoreCase = true)
-
-                        if (activeSession != null && isClearLoginReject) {
-                            markClientFailed(playerClient.key, scopeKey)
-                            val expired = activeSession.onCookieRejected?.invoke(playerClient.key, activeSession.cookie) == true
-                            if (expired) {
-                                cookieSessionActive = false
-                                return ExtractionResult(
-                                    title = result?.title.orEmpty(),
-                                    artist = result?.artist.orEmpty(),
-                                    durationSec = result?.durationSec,
-                                    candidates = emptyList(),
-                                    blockedStatus = STATUS_SESSION_EXPIRED,
-                                    blockedReason = "Your YouTube session expired. Sign in to YouTube again.",
-                                )
-                            }
-                        } else if (isBotOrRateBlock || status.equals("LOGIN_REQUIRED", ignoreCase = true)) {
-                            markClientFailed(playerClient.key, scopeKey)
-                        }
-
-                        ObsidianLog.w(
-                            TAG,
-                            "${playerClient.clientName} blocked for $cleanId: status=$status reason=${reason.orEmpty().take(120)}"
-                        )
+                        if (bestBlocked == null) bestBlocked = result
                         break
                     }
                     is PlayerOutcome.HttpFailure -> {
-                        if (outcome.code == 429) {
-                            recordPlaybackRateLimit(outcome.retryAfter)
-                            return throttled()
+                        if (isBotCheckMessage(outcome.summary)) {
+                            markClientFailed(playerClient.key, scopeKey)
+                            val botResult = ExtractionResult("", "", null, emptyList(), "LOGIN_REQUIRED", outcome.summary)
+                            if (useCookie) {
+                                recordSignedInClientFailure()
+                                bestBlocked = botResult
+                                if (++botBlockedClients >= 2) {
+                                    ObsidianLog.w(TAG, "Stopping client chain for $cleanId after $botBlockedClients bot-check HTTP rejections")
+                                    return bestBlocked
+                                }
+                                break
+                            }
+                            return botResult
                         }
                         if ((outcome.code == 401 || outcome.code == 403) && activeSession != null) {
+                            recordSignedInClientFailure()
                             markClientFailed(playerClient.key, scopeKey)
-                            if (!isBotCheckMessage(outcome.summary)) {
-                                val expired = activeSession.onCookieRejected?.invoke(playerClient.key, activeSession.cookie) == true
-                                if (expired) {
-                                    cookieSessionActive = false
-                                    return ExtractionResult(
-                                        title = bestBlocked?.title.orEmpty(),
-                                        artist = bestBlocked?.artist.orEmpty(),
-                                        durationSec = bestBlocked?.durationSec,
-                                        candidates = emptyList(),
-                                        blockedStatus = STATUS_SESSION_EXPIRED,
-                                        blockedReason = "Your YouTube session expired. Sign in to YouTube again.",
-                                    )
-                                }
+                            if (activeSession.onCookieRejected?.invoke(playerClient.key, activeSession.cookie) == true) {
+                                return ExtractionResult("", "", null, emptyList(), STATUS_SESSION_EXPIRED)
                             }
                             break
                         }
-                        if (outcome.code == 400 && needsVisitor && attempt < 2) {
+                        if (outcome.code == 400 && !useCookie && needsVisitor && attempt < 2) {
                             val isRegionPrecondition = outcome.errorStatus == "FAILED_PRECONDITION" && country != "US"
                             val retryCountry = if (isRegionPrecondition) "US" else country
                             invalidateVisitorData(country, visitor)
                             if (isRegionPrecondition) country = retryCountry
-                            visitorRetried = true
                             continue
                         }
-                        markClientFailed(playerClient.key, scopeKey)
+                        markClientFailed(
+                            playerClient.key,
+                            scopeKey,
+                            if (outcome.code in 500..599) CLIENT_TRANSIENT_COOLDOWN_MS else CLIENT_FAILURE_COOLDOWN_MS,
+                        )
                         break
                     }
                     PlayerOutcome.Throttled -> return throttled()
+                    PlayerOutcome.Cancelled -> return null
                     PlayerOutcome.PoTokenUnavailable -> {
                         poTokenAvailable = false
                         break
                     }
                     PlayerOutcome.Failed -> {
-                        markClientFailed(playerClient.key, scopeKey)
+                        markClientFailed(playerClient.key, scopeKey, CLIENT_TRANSIENT_COOLDOWN_MS)
                         break
                     }
                 }
@@ -1155,8 +1291,10 @@ object YouTubeInnertubeResolver {
         videoId: String,
         playerClient: PlayerClient,
         result: ExtractionResult,
+        stopSignal: java.util.concurrent.atomic.AtomicBoolean? = null,
     ): ExtractionResult? {
         if (!StreamHealthProber.enabled) return result
+        if (stopSignal?.get() == true) return null
         val progressive = result.candidates.filter { !it.isHls }
         val hls = result.candidates.filter { it.isHls }
 
@@ -1170,29 +1308,41 @@ object YouTubeInnertubeResolver {
         }
 
         var workingPrimary: ExtractedCandidate? = null
-        val rejectedUrls = HashSet<String>()
+        val refusedUrls = HashSet<String>()
         var sawUnreachable = false
 
         for (candidate in probeOrder) {
+            if (stopSignal?.get() == true) return null
             when (StreamHealthProber.probe(candidate.url, candidate.headers, isHls = candidate.isHls, allowVideoMime = true)) {
+                StreamHealthProber.Verdict.RATE_LIMITED -> return null
                 StreamHealthProber.Verdict.OK -> {
                     workingPrimary = candidate
                     break
                 }
                 StreamHealthProber.Verdict.REFUSED -> {
-                    rejectedUrls += candidate.url
+                    refusedUrls += candidate.url
                 }
                 StreamHealthProber.Verdict.UNREACHABLE -> {
-                    rejectedUrls += candidate.url
                     sawUnreachable = true
+                    break
                 }
             }
         }
 
         if (workingPrimary == null) {
+            if (sawUnreachable) {
+                val surviving = result.candidates.filter { it.url !in refusedUrls }
+                if (surviving.isNotEmpty()) {
+                    ObsidianLog.w(
+                        TAG,
+                        "${playerClient.clientName} pre-flight probe was unreachable for $videoId; keeping ${surviving.size} non-refused candidate(s) for ExoPlayer"
+                    )
+                    return result.copy(candidates = surviving)
+                }
+            }
             ObsidianLog.w(
                 TAG,
-                "${playerClient.clientName} candidates failed pre-flight probe for $videoId (unreachable=$sawUnreachable); trying next client"
+                "${playerClient.clientName} candidates refused by pre-flight probe for $videoId; trying next client"
             )
             return null
         }
@@ -1201,10 +1351,10 @@ object YouTubeInnertubeResolver {
             add(workingPrimary)
             // When progressive probes were explicitly REFUSED (403) and HLS succeeded, drop any remaining
             // unprobed progressive formats from the same client response so ExoPlayer opens HLS directly.
-            val dropUnprobedProgressive = workingPrimary.isHls && progressive.any { it.url in rejectedUrls }
+            val dropUnprobedProgressive = workingPrimary.isHls && progressive.any { it.url in refusedUrls }
             result.candidates.forEach { cand ->
                 if (cand !== workingPrimary &&
-                    cand.url !in rejectedUrls &&
+                    cand.url !in refusedUrls &&
                     (!dropUnprobedProgressive || cand.isHls)
                 ) {
                     add(cand)
@@ -1412,11 +1562,11 @@ object YouTubeInnertubeResolver {
         }
 
         if (!videoId.isNullOrBlank() && STREAM_N_PARAM_REGEX.containsMatchIn(resolvedUrl)) {
-            resolvedUrl = synchronized(jsPlayerLock) {
+            resolvedUrl = withJsPlayerLock {
                 runCatching {
                     YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, resolvedUrl)
                 }.getOrDefault(resolvedUrl)
-            }
+            } ?: resolvedUrl
         }
 
         if (!contentPoToken.isNullOrBlank() && !resolvedUrl.contains("pot=")) {
@@ -1437,7 +1587,7 @@ object YouTubeInnertubeResolver {
         val sigParam = params["sp"]?.takeIf { it.isNotBlank() } ?: "signature"
         if (obfuscatedSig == null) return baseUrl
 
-        val decodedSig = synchronized(jsPlayerLock) {
+        val decodedSig = withJsPlayerLock {
             runCatching {
                 YoutubeJavaScriptPlayerManager.deobfuscateSignature(videoId, obfuscatedSig)
             }.getOrNull()
@@ -1449,6 +1599,16 @@ object YouTubeInnertubeResolver {
             ?.build()
             ?.toString()
     }
+
+    internal fun stripBrowserConsentCookies(cookie: String): String =
+        cookie.split(';')
+            .map { it.trim() }
+            .filter { pair ->
+                if (pair.isEmpty()) return@filter false
+                val name = pair.substringBefore('=').trim().uppercase(Locale.ROOT)
+                name != "SOCS" && name != "CONSENT" && name != "PREF"
+            }
+            .joinToString("; ")
 
     internal fun parseQueryParams(rawQuery: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
@@ -1479,17 +1639,17 @@ object YouTubeInnertubeResolver {
      * Fetches or reuses visitorData using lock-free cache reads and single-flight
      * CompletableFuture coalescing so no JVM monitor lock is ever held across network I/O.
      */
-    private fun fetchOrReuseVisitorData(country: String): String? =
-        fetchOrReuseVisitorDataWith { fetchCountry ->
-            visitorDataFetcherOverride?.invoke(fetchCountry) ?: fetchVisitorDataFromNetwork(fetchCountry)
-        }(country)
+    internal fun fetchOrReuseVisitorData(country: String): String? {
+        if (isPlaybackRequestRateLimited()) return null
+        return fetchOrReuseVisitorDataWith(visitorDataFetcherOverride ?: ::fetchVisitorDataFromNetwork)(country)
+    }
 
     internal fun fetchOrReuseVisitorDataWith(
         fetcher: (String) -> String?
     ): (String) -> String? = { country ->
         val fastNow = System.currentTimeMillis()
         val fastCached = cachedVisitorData.takeIf { visitorCountry == country }
-        val fastTtl = if (fastCached == null) 30_000L else VISITOR_TTL_MS
+        val fastTtl = if (fastCached == null) VISITOR_FAILURE_TTL_MS else VISITOR_TTL_MS
         if (inFlightVisitorFuture == null &&
             visitorCountry == country &&
             visitorFetchedAtMs > 0L &&
@@ -1506,7 +1666,7 @@ object YouTubeInnertubeResolver {
             synchronized(visitorLock) {
                 val freshNow = System.currentTimeMillis()
                 val freshCached = cachedVisitorData.takeIf { visitorCountry == country }
-                val ttl = if (freshCached == null) 30_000L else VISITOR_TTL_MS
+                val ttl = if (freshCached == null) VISITOR_FAILURE_TTL_MS else VISITOR_TTL_MS
                 if (inFlightVisitorCountry == country && inFlightVisitorFuture != null) {
                     futureToAwait = inFlightVisitorFuture
                     fallbackCached = freshCached
@@ -1527,24 +1687,21 @@ object YouTubeInnertubeResolver {
                 immediateResult
             } else if (!isLeader) {
                 try {
-                    futureToAwait?.get(4_500L, TimeUnit.MILLISECONDS) ?: fallbackCached
+                    futureToAwait?.get(6_500L, TimeUnit.MILLISECONDS) ?: fallbackCached
                 } catch (_: Exception) {
                     fallbackCached
                 }
             } else {
                 val created = futureToAwait!!
-                var resolved: String? = fallbackCached
+                var resolved: String? = null
                 try {
                     val fetched = fetcher(country)
                     synchronized(visitorLock) {
-                        visitorCountry = country
-                        visitorFetchedAtMs = System.currentTimeMillis()
-                        if (!fetched.isNullOrBlank()) {
-                            cachedVisitorData = fetched
-                            resolved = fetched
-                        } else {
-                            cachedVisitorData = fallbackCached
-                            resolved = fallbackCached
+                        if (inFlightVisitorFuture === created) {
+                            visitorCountry = country
+                            visitorFetchedAtMs = System.currentTimeMillis()
+                            resolved = fetched?.takeIf { it.isNotBlank() } ?: fallbackCached
+                            cachedVisitorData = resolved
                         }
                     }
                 } finally {
@@ -1578,14 +1735,14 @@ object YouTubeInnertubeResolver {
             .cacheControl(CacheControl.FORCE_NETWORK)
             .header("User-Agent", VISIONOS_USER_AGENT)
             .header("Content-Type", "application/json")
-            .header("Cookie", com.varun.obsidian.core.music.MusicService.DEFAULT_CONSENT_COOKIE)
             .header("X-YouTube-Client-Name", VISIONOS_CLIENT.clientId)
             .header("X-YouTube-Client-Version", VISIONOS_CLIENT.clientVersion)
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
 
         return try {
-            client.newCall(req).apply { timeout().timeout(3, TimeUnit.SECONDS) }.execute().use { resp ->
+            client.newCall(req).apply { timeout().timeout(6, TimeUnit.SECONDS) }.execute().use { resp ->
+                if (resp.code == 429) recordPlaybackRateLimit(resp.header("Retry-After"))
                 if (!resp.isSuccessful) return null
                 val json = JSONObject(resp.body?.string().orEmpty())
                 json.optJSONObject("responseContext")?.optString("visitorData")

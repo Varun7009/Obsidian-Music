@@ -23,7 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -437,7 +437,7 @@ fun LikedSongsScreen(
                 .zIndex(30f)
                 .detailBackGlass(backGlassBackdrop)
         ) {
-            Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = ObsidianChrome.ink)
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ObsidianChrome.ink)
         }
 
         // Right-edge fast-scroll bar for the liked-songs list (drag or tap to jump).

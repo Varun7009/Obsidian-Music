@@ -91,6 +91,18 @@ private val MONO_MESH = arrayOf(
 )
 
 /**
+ * Caps HSL lightness so bright/white/pastel album art stays rich and moody behind white player UI.
+ * Dark and mid-tone colors pass through untouched.
+ */
+internal fun clampMeshLuminance(rgb: Int, maxLightness: Float = 0.42f): Int {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(rgb, hsl)
+    if (hsl[2] <= maxLightness) return rgb
+    hsl[2] = maxLightness
+    return ColorUtils.HSLToColor(hsl)
+}
+
+/**
  * Extracts 4 accurate, visually distinct colors directly present in the artwork.
  * - For color artwork: identifies the true dominant, vibrant, and atmospheric tones without foreign fallbacks.
  * - For black & white / grayscale artwork: identifies the actual luminance spectrum to create a rich,
@@ -124,16 +136,16 @@ private fun extractAccurateMeshColors(bitmap: Bitmap): Array<Color> {
                 ?: ColorUtils.HSLToColor(floatArrayOf(0f, 0f, targetL))
         }
 
-        val targetL1 = (maxL * 0.90f).coerceIn(0.55f, 0.82f)
-        val targetL2 = (minL + (maxL - minL) * 0.60f).coerceIn(0.38f, 0.54f)
-        val targetL3 = (minL + (maxL - minL) * 0.30f).coerceIn(0.20f, 0.35f)
-        val targetL4 = (minL * 1.10f).coerceIn(0.08f, 0.18f)
+        val targetL1 = (maxL * 0.48f).coerceIn(0.32f, 0.42f)
+        val targetL2 = (minL + (maxL - minL) * 0.35f).coerceIn(0.24f, 0.33f)
+        val targetL3 = (minL + (maxL - minL) * 0.18f).coerceIn(0.15f, 0.23f)
+        val targetL4 = (minL * 0.90f).coerceIn(0.08f, 0.14f)
 
         return arrayOf(
-            Color(findClosestSwatch(targetL1)),
-            Color(findClosestSwatch(targetL2)),
-            Color(findClosestSwatch(targetL3)),
-            Color(findClosestSwatch(targetL4))
+            Color(clampMeshLuminance(findClosestSwatch(targetL1), 0.42f)),
+            Color(clampMeshLuminance(findClosestSwatch(targetL2), 0.34f)),
+            Color(clampMeshLuminance(findClosestSwatch(targetL3), 0.24f)),
+            Color(clampMeshLuminance(findClosestSwatch(targetL4), 0.15f))
         )
     }
 
@@ -185,7 +197,7 @@ private fun extractAccurateMeshColors(bitmap: Bitmap): Array<Color> {
                 val lightTone = ColorUtils.HSLToColor(floatArrayOf(
                     baseHsl[0],
                     baseHsl[1].coerceAtLeast(0.40f),
-                    (baseHsl[2] + 0.25f).coerceIn(0.45f, 0.75f)
+                    (baseHsl[2] + 0.16f).coerceIn(0.28f, 0.42f)
                 ))
                 chosenRgbs.add(lightTone)
             }
@@ -209,7 +221,7 @@ private fun extractAccurateMeshColors(bitmap: Bitmap): Array<Color> {
         }
     }
 
-    return Array(4) { Color(chosenRgbs[it]) }
+    return Array(4) { Color(clampMeshLuminance(chosenRgbs[it], 0.42f)) }
 }
 
 /**
@@ -268,7 +280,7 @@ private fun tuneAmbientGlowColor(r: Float, g: Float, b: Float): Color {
     }.let { if (it < 0f) it + 360f else it }
 
     val tunedS = if (s < 0.08f) s else (s * 1.18f).coerceAtMost(0.92f)
-    val tunedL = l.coerceIn(0.10f, 0.54f)
+    val tunedL = l.coerceIn(0.08f, 0.38f)
     return hslToComposeColor(h, tunedS, tunedL)
 }
 

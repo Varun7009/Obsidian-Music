@@ -264,12 +264,12 @@ internal fun PlayerHeaderGlassAction(
                 .then(
                     if (hapticsEnabled) Modifier.tapHapticClickable(
                         interactionSource = source,
-                        indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                        indication = null,
                         role = Role.Button,
                         onClick = onClick,
                     ) else Modifier.clickable(
                         interactionSource = source,
-                        indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                        indication = null,
                         role = Role.Button,
                         onClick = onClick,
                     )

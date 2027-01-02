@@ -98,6 +98,7 @@ class TrackTransitionPreferenceTest {
                 "putBoolean" -> { backing[args[0] as String] = args[1] as Boolean; editorProxy }
                 "putString" -> { backing[args[0] as String] = args[1] as String; editorProxy }
                 "putInt" -> { backing[args[0] as String] = args[1] as Int; editorProxy }
+                "putFloat" -> { backing[args[0] as String] = args[1] as Float; editorProxy }
                 "putStringSet" -> { backing[args[0] as String] = args[1] as Set<*>; editorProxy }
                 "remove" -> { backing.remove(args[0] as String); editorProxy }
                 "commit" -> { onCommit(); true }

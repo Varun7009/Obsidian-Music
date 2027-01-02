@@ -36,26 +36,34 @@ internal fun isNonRetryableHttpStatus(code: Int?): Boolean =
 internal fun isTransientBusyHttpStatus(code: Int?): Boolean =
     code == 429 || (code != null && code in 500..599)
 
-internal fun retryAfterDelayMsOf(t: Throwable?, defaultMs: Long = 1_500L): Long {
+internal fun retryAfterDelayMsOf(t: Throwable?, defaultMs: Long = 1_500L): Long =
+    retryAfterDelayMs(retryAfterHeaderOf(t), defaultMs)
+
+private fun retryAfterHeaderOf(t: Throwable?): String? {
     val invalid = generateSequence(t) { it.cause }
         .take(12)
         .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
         .firstOrNull()
-    val header = invalid?.headerFields?.entries
+    return invalid?.headerFields?.entries
         ?.firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }
         ?.value
         ?.firstOrNull()
-    return retryAfterDelayMs(header, defaultMs)
 }
+
+internal const val MAX_RETRY_AFTER_DELAY_MS = 120_250L
 
 internal fun retryAfterDelayMs(value: String?, defaultMs: Long): Long {
     val header = value?.trim() ?: return defaultMs
-    // A long Retry-After must stop automatic recovery, never shorten the provider's wait.
-    header.toLongOrNull()?.let { return it.coerceIn(1L, Long.MAX_VALUE / 1000L) * 1000L + 250L }
+    // Honor provider Retry-After values, bounded so a bogus proxy/VPN header cannot freeze playback for hours.
+    header.toLongOrNull()?.let {
+        val rawMs = (it.coerceIn(1L, Long.MAX_VALUE / 1000L) * 1000L + 250L)
+        return rawMs.coerceAtMost(MAX_RETRY_AFTER_DELAY_MS)
+    }
     val date = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
     date.isLenient = false
-    return runCatching { (date.parse(header)!!.time - System.currentTimeMillis()).coerceAtLeast(1_000L) }
-        .getOrDefault(defaultMs)
+    return runCatching {
+        (date.parse(header)!!.time - System.currentTimeMillis()).coerceIn(1_000L, MAX_RETRY_AFTER_DELAY_MS)
+    }.getOrDefault(defaultMs)
 }
 
 internal fun shouldSkipPassthroughFallback(code: Int?): Boolean =
@@ -150,12 +158,14 @@ class ChunkedDataSource internal constructor(
                     val statusCode = httpResponseCodeOf(e)
                     val who = hostLabel ?: "stream"
                     ObsidianLog.w(TAG, "$who refused the stream (HTTP $statusCode): ${e.javaClass.simpleName}")
-                    com.varun.obsidian.core.sources.SourceResolver.reportHostHttpFailure(
-                        urlForReport,
-                        statusCode,
-                    )
-                    if (urlForReport != null && statusCode != null && isNonRetryableHttpStatus(statusCode)) {
-                        onStreamRefused?.invoke(urlForReport, statusCode)
+                    if (statusCode != null) {
+                        com.varun.obsidian.core.sources.SourceResolver.reportHostHttpFailure(
+                            urlForReport,
+                            statusCode,
+                        )
+                        if (urlForReport != null && isNonRetryableHttpStatus(statusCode)) {
+                            onStreamRefused?.invoke(urlForReport, statusCode)
+                        }
                     }
                 }
                 throw e
@@ -186,15 +196,40 @@ class ChunkedDataSource internal constructor(
         }
     }
 
+    private fun recordMediaRateLimit(error: Throwable) {
+        val url = sourceUrl ?: return
+        if (com.varun.obsidian.core.sources.YouTubeInnertubeResolver.isYouTubeMediaHost(url)) {
+            com.varun.obsidian.core.sources.YouTubeInnertubeResolver.recordPlaybackRateLimit(retryAfterHeaderOf(error))
+        }
+    }
     private fun openPassthroughWithRetry(spec: DataSpec?, pos: Long, len: Long): Long {
         var remainingSleepBudgetMs = MAX_PASSTHROUGH_RETRY_SLEEP_MS
         for (attempt in 0 until MAX_PASSTHROUGH_OPEN_ATTEMPTS) {
             try {
-                return subRangeOpener(spec, pos, len)
+                val opened = subRangeOpener(spec, pos, len)
+                if (pos > 0L) {
+                    val contentRange = upstream.responseHeaders.entries
+                        .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+                        ?.value
+                        ?.firstOrNull()
+                    if (contentRange != null) {
+                        val actualStart = contentRange
+                            .substringAfter("bytes", "")
+                            .trim()
+                            .substringBefore('-')
+                            .trim()
+                            .toLongOrNull()
+                        if (actualStart != null && actualStart != pos) {
+                            throw IOException("Range mismatch: requested pos=$pos but server returned Content-Range=$contentRange")
+                        }
+                    }
+                }
+                return opened
             } catch (e: Exception) {
                 runCatching { upstream.close() }
                 if (isStreamCancellation(e)) throw e
                 val statusCode = httpResponseCodeOf(e)
+                if (statusCode == 429) recordMediaRateLimit(e)
                 if (statusCode != 429 && attempt < MAX_PASSTHROUGH_OPEN_ATTEMPTS - 1 && isTransientBusyHttpStatus(statusCode)) {
                     val waitMs = retryAfterDelayMsOf(e)
                     if (waitMs <= remainingSleepBudgetMs) {
@@ -247,13 +282,16 @@ class ChunkedDataSource internal constructor(
                 runCatching { upstream.close() }
                 if (isStreamCancellation(e)) throw e
                 val statusCode = httpResponseCodeOf(e)
+                if (statusCode == 429) recordMediaRateLimit(e)
                 val urlStr = this.sourceUrl ?: baseSpec?.uri?.toString()
-                com.varun.obsidian.core.sources.SourceResolver.reportHostHttpFailure(
-                    urlStr,
-                    statusCode,
-                )
-                if (urlStr != null && statusCode != null && isNonRetryableHttpStatus(statusCode)) {
-                    onStreamRefused?.invoke(urlStr, statusCode)
+                if (statusCode != null) {
+                    com.varun.obsidian.core.sources.SourceResolver.reportHostHttpFailure(
+                        urlStr,
+                        statusCode,
+                    )
+                    if (urlStr != null && isNonRetryableHttpStatus(statusCode)) {
+                        onStreamRefused?.invoke(urlStr, statusCode)
+                    }
                 }
                 if (isNonRetryableHttpStatus(statusCode) || statusCode == 429 ||
                     (isTransientBusyHttpStatus(statusCode) && retryAfterDelayMsOf(e, 0L) > 0L)
@@ -292,6 +330,7 @@ class ChunkedDataSource internal constructor(
             val read = try {
                 upstream.read(buffer, offset, length)
             } catch (e: IOException) {
+                if (httpResponseCodeOf(e) == 429) recordMediaRateLimit(e)
                 if (isStreamCancellation(e) || shouldSkipPassthroughFallback(httpResponseCodeOf(e)) || !canAttemptPassthroughRecovery()) {
                     throw e
                 }
@@ -338,13 +377,16 @@ class ChunkedDataSource internal constructor(
             } catch (e: IOException) {
                 if (isStreamCancellation(e)) throw e
                 val statusCode = httpResponseCodeOf(e)
+                if (statusCode == 429) recordMediaRateLimit(e)
                 val urlStr = this.sourceUrl ?: baseSpec?.uri?.toString()
-                com.varun.obsidian.core.sources.SourceResolver.reportHostHttpFailure(
-                    urlStr,
-                    statusCode,
-                )
-                if (urlStr != null && statusCode != null && isNonRetryableHttpStatus(statusCode)) {
-                    onStreamRefused?.invoke(urlStr, statusCode)
+                if (statusCode != null) {
+                    com.varun.obsidian.core.sources.SourceResolver.reportHostHttpFailure(
+                        urlStr,
+                        statusCode,
+                    )
+                    if (urlStr != null && isNonRetryableHttpStatus(statusCode)) {
+                        onStreamRefused?.invoke(urlStr, statusCode)
+                    }
                 }
                 closeChunk()
                 if (shouldSkipPassthroughFallback(httpResponseCodeOf(e))) throw e
@@ -415,9 +457,9 @@ class ChunkedDataSource internal constructor(
         const val MAX_EMPTY_RANGES = 3
         const val MAX_PASSTHROUGH_RECOVERIES = 4
         const val MAX_PASSTHROUGH_OPEN_ATTEMPTS = 3
-        const val MAX_PASSTHROUGH_RETRY_SLEEP_MS = 11_000L
+        const val MAX_PASSTHROUGH_RETRY_SLEEP_MS = 9_000L
         const val MIN_CHUNK_BYTES = 128L * 1024L
-        const val RETRY_BACKOFF_MS = 150L
+        const val RETRY_BACKOFF_MS = 400L
     }
 
     class Factory(

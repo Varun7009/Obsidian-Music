@@ -157,9 +157,25 @@ private object SearchRefraction {
 
     fun create(): LensEffect? = runCatching {
         val shader = android.graphics.RuntimeShader(SOURCE)
+        var lastL = Float.NaN
+        var lastR = Float.NaN
+        var lastY = Float.NaN
+        var lastRad = Float.NaN
+        var cached: RenderEffect? = null
         LensEffect { left, right, y, radius ->
+            if (cached != null &&
+                kotlin.math.abs(left - lastL) < 0.5f &&
+                kotlin.math.abs(right - lastR) < 0.5f &&
+                kotlin.math.abs(y - lastY) < 0.5f &&
+                kotlin.math.abs(radius - lastRad) < 0.5f
+            ) {
+                return@LensEffect cached
+            }
+            lastL = left; lastR = right; lastY = y; lastRad = radius
             shader.setFloatUniform("lens", left, right, y, radius)
-            android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "backdrop").asComposeRenderEffect()
+            android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "backdrop")
+                .asComposeRenderEffect()
+                .also { cached = it }
         }
     }.getOrNull()
 }

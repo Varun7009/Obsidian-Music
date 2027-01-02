@@ -317,6 +317,9 @@ class ChunkedEofAndRetryTest {
         assertTrue(shouldForceFreshOnPlaybackError(err403))
         assertTrue(shouldForceFreshOnPlaybackError(err503))
         assertTrue(shouldForceFreshOnPlaybackError(IOException("outer", ConnectException("IPv6 down"))))
+        assertTrue(isContainerCorruptionErrorCode(androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED))
+        assertTrue(isContainerCorruptionErrorCode(androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED))
+        assertFalse(isContainerCorruptionErrorCode(androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
 
         var httpOpenAttempts = 0
         val httpUpstream = object : BaseDataSource(false) {
@@ -398,8 +401,9 @@ class ChunkedEofAndRetryTest {
         // Only the 2 chunk attempts run; must NOT make a 3rd openPassthroughFromPosition() hit on 503.
         assertEquals(2, open503Attempts)
 
-        assertEquals(18_000L, CrossfadeEngine.hotSwapAuditionTimeoutMs(durationMs = 180_000L, currentPosMs = 30_000L))
-        assertEquals(18_000L, CrossfadeEngine.hotSwapAuditionTimeoutMs(durationMs = -1L, currentPosMs = 0L))
+        assertEquals(28_000L, CrossfadeEngine.hotSwapAuditionTimeoutMs(durationMs = 180_000L, currentPosMs = 30_000L))
+        assertEquals(28_000L, CrossfadeEngine.hotSwapAuditionTimeoutMs(durationMs = -1L, currentPosMs = 0L))
+        assertEquals(18_000L, CrossfadeEngine.hotSwapAuditionTimeoutMs(durationMs = 60_000L, currentPosMs = 25_000L))
         assertEquals(10_000L, CrossfadeEngine.hotSwapAuditionTimeoutMs(durationMs = 30_000L, currentPosMs = 5_000L))
         assertEquals(7_000L, CrossfadeEngine.hotSwapAuditionTimeoutMs(durationMs = 20_000L, currentPosMs = 6_000L))
         assertEquals(4_000L, CrossfadeEngine.hotSwapAuditionTimeoutMs(durationMs = 20_000L, currentPosMs = 11_000L))

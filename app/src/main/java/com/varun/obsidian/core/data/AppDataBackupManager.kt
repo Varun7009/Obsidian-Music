@@ -58,6 +58,12 @@ class AppDataBackupManager @Inject constructor(
                         put("uploader", item.uploader)
                         put("thumbnailUrl", item.thumbnailUrl)
                         put("timestampMs", item.timestampMs)
+                        put("type", item.type)
+                        put("views", item.views)
+                        put("durationSeconds", item.durationSeconds)
+                        item.albumId?.let { put("albumId", it) }
+                        item.artistId?.let { put("artistId", it) }
+                        item.isExplicit?.let { put("isExplicit", it) }
                     }
                     searchArray.put(obj)
                 }
@@ -179,7 +185,13 @@ class AppDataBackupManager @Inject constructor(
                             title = obj.optString("title", ""),
                             uploader = obj.optString("uploader", ""),
                             thumbnailUrl = obj.optString("thumbnailUrl", ""),
-                            timestampMs = obj.optLong("timestampMs", System.currentTimeMillis())
+                            timestampMs = obj.optLong("timestampMs", System.currentTimeMillis()),
+                            type = obj.optString("type", "song").ifBlank { "song" },
+                            views = obj.optLong("views", 0L),
+                            durationSeconds = obj.optInt("durationSeconds", 0),
+                            albumId = if (obj.has("albumId") && !obj.isNull("albumId")) obj.optString("albumId").takeIf { it.isNotBlank() } else null,
+                            artistId = if (obj.has("artistId") && !obj.isNull("artistId")) obj.optString("artistId").takeIf { it.isNotBlank() } else null,
+                            isExplicit = if (obj.has("isExplicit") && !obj.isNull("isExplicit")) obj.optBoolean("isExplicit") else null
                         )
                     )
                 }

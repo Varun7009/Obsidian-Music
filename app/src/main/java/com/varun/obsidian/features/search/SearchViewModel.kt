@@ -81,8 +81,16 @@ class SearchViewModel @Inject constructor(
     private val requests = SearchRequests()
     private val rankedSongSearch = RankedSongSearch(musicService, requests)
     private val catalogKey: String
-        get() = userPreferencesManager.region + "/" + java.util.Locale.getDefault().toLanguageTag() +
-            "/" + System.identityHashCode(accountManager.accountState.value)
+        get() {
+            val account = accountManager.accountState.value
+            val accountId = if (account == null) {
+                "anon"
+            } else {
+                val identity = "${account.email.trim().lowercase(java.util.Locale.ROOT)}|${account.authUser.orEmpty()}|${account.pageId.orEmpty()}"
+                if (identity != "||") identity else account.cookie.hashCode().toString()
+            }
+            return "${userPreferencesManager.region}/${java.util.Locale.getDefault().toLanguageTag()}/$accountId"
+        }
     private val cachedExploreSections get() = cachedExplore?.takeIf { it.first == catalogKey }?.second
     private var exploreJob: Job? = null
     private var activeKey: String? = null
@@ -125,17 +133,21 @@ class SearchViewModel @Inject constructor(
         val top: SearchResult?,
         val artists: List<SearchResult>,
         val albums: List<SearchResult>,
-        val playlists: List<SearchResult>
+        val playlists: List<SearchResult>,
+        val spellCorrection: String? = null
     )
 
     private val searchCache = android.util.LruCache<String, CachedSearch>(12)
     private var pageJob: Job? = null
 
-    private fun cacheCurrentResults(key: String) {
+    private fun searchCacheKey(filter: SearchFilter, query: String): String =
+        "$catalogKey:${filter.name}:${query.trim().lowercase(java.util.Locale.ROOT)}"
+
+    private fun cacheCurrentResults(key: String, spellCorrection: String? = (_uiState.value as? SearchUiState.Success)?.spellCorrection) {
         val rows = _searchResultsList.value
         if (rows.isEmpty()) return
         searchCache.put(key, CachedSearch(rows, continuationToken, _topMatch.value,
-            _artistResults.value, _albumResults.value, _playlistResults.value))
+            _artistResults.value, _albumResults.value, _playlistResults.value, spellCorrection))
     }
 
     private fun cancelSearchRequests() {
@@ -190,8 +202,12 @@ class SearchViewModel @Inject constructor(
     private val _typeaheadResults = MutableStateFlow<List<SearchResult>>(emptyList())
     val typeaheadResults: StateFlow<List<SearchResult>> = _typeaheadResults.asStateFlow()
 
+    private val _isSuggestionsLoading = MutableStateFlow(false)
+    val isSuggestionsLoading: StateFlow<Boolean> = _isSuggestionsLoading.asStateFlow()
+
     private var suggestionJob: Job? = null
     private var searchJob: Job? = null
+    private var lastSuggestionsQuery: String = ""
 
     init {
         viewModelScope.launch {
@@ -278,6 +294,9 @@ class SearchViewModel @Inject constructor(
                 sections.flatMap { it.items }.distinctBy { it.browseId to it.params }.forEach { item ->
                     launch {
                         val artwork = limiter.withPermit {
+                            com.varun.obsidian.core.network.AdaptiveLoadManager.awaitTurn(
+                                com.varun.obsidian.core.network.AdaptiveLoadManager.LoadPriority.BACKGROUND
+                            )
                             requests.run { musicService.getMoodGenreArtwork(item.browseId, item.params) }
                         } ?: return@launch
                         ensureActive()
@@ -302,6 +321,24 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    private fun clearSearchState(resetFilter: Boolean) {
+        suggestionJob?.cancel()
+        cancelSearchRequests()
+        currentSearchQuery = ""
+        lastSuggestionsQuery = ""
+        if (resetFilter) _selectedFilter.value = SearchFilter.ALL
+        _searchSuggestions.value = emptyList()
+        _typeaheadResults.value = emptyList()
+        _isSuggestionsLoading.value = false
+        _searchResultsList.value = emptyList()
+        _artistResults.value = emptyList()
+        _albumResults.value = emptyList()
+        _playlistResults.value = emptyList()
+        _topMatch.value = null
+        continuationToken = null
+        _uiState.value = SearchUiState.Idle
+    }
+
     /**
      * Called continuously as the user types.
      * Fetches autocomplete suggestions without triggering a full search or leaving the suggestions view.
@@ -311,33 +348,46 @@ class SearchViewModel @Inject constructor(
         suggestionJob?.cancel()
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
-            _searchSuggestions.value = emptyList()
-            _typeaheadResults.value = emptyList()
-            if (_uiState.value !is SearchUiState.Idle) {
-                _uiState.value = SearchUiState.Idle
-            }
+            clearSearchState(resetFilter = false)
             return
         }
 
         // If user was viewing previous search results and started editing query,
-        // switch back to Idle so suggestions are visible while typing.
-        if (_uiState.value !is SearchUiState.Idle) {
+        // switch back to Idle and clear stale suggestions before the new query loads.
+        val leavingResults = _uiState.value !is SearchUiState.Idle
+        if (leavingResults) {
             _uiState.value = SearchUiState.Idle
+            _searchSuggestions.value = emptyList()
+            _typeaheadResults.value = emptyList()
+            lastSuggestionsQuery = ""
+        } else if (lastSuggestionsQuery.isNotEmpty() &&
+            !trimmed.startsWith(lastSuggestionsQuery, ignoreCase = true) &&
+            !lastSuggestionsQuery.startsWith(trimmed, ignoreCase = true)
+        ) {
+            _searchSuggestions.value = emptyList()
+            _typeaheadResults.value = emptyList()
+            lastSuggestionsQuery = ""
         }
 
+        _isSuggestionsLoading.value = true
         suggestionJob = viewModelScope.launch {
             kotlinx.coroutines.delay(120L) // Responsive debounce for typing
             try {
-                val data = requests.run { musicService.getSearchSuggestions(trimmed) }
+                // Bypass SearchRequests semaphore so live typing suggestions never stall behind artwork/search calls.
+                val data = musicService.getSearchSuggestions(trimmed)
                 ensureActive()
+                lastSuggestionsQuery = trimmed
                 // Keep the query itself as the first suggestion (direct search action)
                 val completions = listOf(trimmed) + data.queries.filterNot { it.equals(trimmed, ignoreCase = true) }
                 _searchSuggestions.value = completions
                 _typeaheadResults.value = data.entities.map(::sanitizeSearchResult).take(6)
+                _isSuggestionsLoading.value = false
             } catch (e: Exception) {
                 if (e !is CancellationException) {
-                    _searchSuggestions.value = emptyList()
+                    ObsidianLog.w("SearchViewModel", "Failed to load search suggestions: ${e.javaClass.simpleName}: ${e.message}")
+                    _searchSuggestions.value = listOf(trimmed)
                     _typeaheadResults.value = emptyList()
+                    _isSuggestionsLoading.value = false
                 }
             }
         }
@@ -359,10 +409,11 @@ class SearchViewModel @Inject constructor(
         _selectedFilter.value = filter
 
         suggestionJob?.cancel()
+        lastSuggestionsQuery = ""
         _searchSuggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
-
-        val cacheKey = "$catalogKey:${filter.name}:$trimmed"
+        _isSuggestionsLoading.value = false
+        val cacheKey = searchCacheKey(filter, trimmed)
         val cached = searchCache[cacheKey]
         if (cached != null) {
             _searchResultsList.value = cached.results
@@ -371,7 +422,7 @@ class SearchViewModel @Inject constructor(
             _artistResults.value = cached.artists
             _albumResults.value = cached.albums
             _playlistResults.value = cached.playlists
-            _uiState.value = SearchUiState.Success(null)
+            _uiState.value = SearchUiState.Success(cached.spellCorrection)
             return
         }
 
@@ -380,6 +431,7 @@ class SearchViewModel @Inject constructor(
         searchJob = viewModelScope.launch {
             val intent = SearchRanking.analyzeQuery(trimmed)
             val unavailable: Boolean
+            val spellCorrection: String?
             try {
                 val suggestionsDeferred = if (filter == SearchFilter.ALL) {
                     async {
@@ -396,7 +448,7 @@ class SearchViewModel @Inject constructor(
                             .getOrElse { if (it is CancellationException) throw it else null }
                     }
                     val songsDeferred = async {
-                        runCatching { requests.run { musicService.searchYouTubeMusic(trimmed, null, SearchFilter.SONGS.params).results } }
+                        runCatching { requests.run { musicService.searchYouTubeMusic(trimmed, null, SearchFilter.SONGS.params, rank = false).results } }
                             .getOrElse { if (it is CancellationException) throw it else emptyList() }
                     }
                     val unfiltered = unfilteredDeferred.await()
@@ -457,18 +509,29 @@ class SearchViewModel @Inject constructor(
                     val enrichedExplicitTop = explicitTop?.let { top ->
                         rankedPlayable.firstOrNull { it.videoId == top.videoId } ?: top
                     }
+                    val normalizedQueryTitle = TrackNormalizer.normalizeTitle(trimmed)
+                    val normalizedQueryArtist = TrackNormalizer.normalizeArtist(trimmed)
+                    val useCoreFallback = (intent.wantsSongsExplicitly ||
+                        intent.preferLatest ||
+                        intent.wantsEditorialOrSoundtrack) && intent.coreQuery.isNotBlank()
                     val exactArtist = mergedArtists.firstOrNull {
                         it.title.equals(trimmed, ignoreCase = true) ||
-                            TrackNormalizer.normalizeArtist(it.title) == intent.coreQuery
-                    }
+                            (normalizedQueryArtist.isNotBlank() && TrackNormalizer.normalizeArtist(it.title) == normalizedQueryArtist)
+                    } ?: if (useCoreFallback) {
+                        mergedArtists.firstOrNull { TrackNormalizer.normalizeArtist(it.title) == intent.coreQuery }
+                    } else null
                     val exactAlbum = mergedAlbums.firstOrNull {
                         it.title.equals(trimmed, ignoreCase = true) ||
-                            TrackNormalizer.normalizeTitle(it.title) == intent.coreQuery
-                    }
+                            (normalizedQueryTitle.isNotBlank() && TrackNormalizer.normalizeTitle(it.title) == normalizedQueryTitle)
+                    } ?: if (useCoreFallback) {
+                        mergedAlbums.firstOrNull { TrackNormalizer.normalizeTitle(it.title) == intent.coreQuery }
+                    } else null
                     val exactSong = rankedPlayable.firstOrNull {
                         it.title.equals(trimmed, ignoreCase = true) ||
-                            TrackNormalizer.normalizeTitle(it.title) == intent.coreQuery
-                    }
+                            (normalizedQueryTitle.isNotBlank() && TrackNormalizer.normalizeTitle(it.title) == normalizedQueryTitle)
+                    } ?: if (useCoreFallback) {
+                        rankedPlayable.firstOrNull { TrackNormalizer.normalizeTitle(it.title) == intent.coreQuery }
+                    } else null
                     val topFamousSong = exactSong ?: rankedPlayable.firstOrNull()
                     val bestSongCandidate = when {
                         exactSong != null -> exactSong
@@ -510,14 +573,24 @@ class SearchViewModel @Inject constructor(
 
                     _searchResultsList.value = fullAllResults
                     continuationToken = unfiltered?.continuationToken
-                    cacheCurrentResults(cacheKey)
+                    spellCorrection = unfiltered?.spellCorrection?.takeIf { it.isNotBlank() }
+                    if (!unavailable) {
+                        cacheCurrentResults(cacheKey, spellCorrection)
+                    } else if (fullAllResults.isNotEmpty()) {
+                        ObsidianLog.w("SearchViewModel", "Partial ALL search (unfiltered unavailable); skipping cache for '$trimmed'")
+                    }
                 } else if (filter == SearchFilter.SONGS) {
                     val songs = rankedSongSearch.searchSongs(trimmed)
                     ensureActive()
                     unavailable = songs.unavailable
+                    _artistResults.value = emptyList()
+                    _albumResults.value = emptyList()
+                    _playlistResults.value = emptyList()
+                    _topMatch.value = null
                     _searchResultsList.value = songs.results
                     continuationToken = songs.continuationToken
-                    cacheCurrentResults(cacheKey)
+                    spellCorrection = songs.spellCorrection?.takeIf { it.isNotBlank() }
+                    cacheCurrentResults(cacheKey, spellCorrection)
                 } else {
                     val response = requests.run { musicService.searchYouTubeMusic(trimmed, null, filter.params) }
                     unavailable = response.unavailable
@@ -527,14 +600,19 @@ class SearchViewModel @Inject constructor(
                         else -> baseSanitized
                     }
                     ensureActive()
+                    _artistResults.value = emptyList()
+                    _albumResults.value = emptyList()
+                    _playlistResults.value = emptyList()
+                    _topMatch.value = null
                     _searchResultsList.value = finalResults
                     continuationToken = response.continuationToken
-                    cacheCurrentResults(cacheKey)
+                    spellCorrection = response.spellCorrection?.takeIf { it.isNotBlank() }
+                    cacheCurrentResults(cacheKey, spellCorrection)
                 }
 
                 _uiState.value = when {
                     _searchResultsList.value.isNotEmpty() || (filter == SearchFilter.ALL && _topMatch.value != null) ->
-                        SearchUiState.Success(null)
+                        SearchUiState.Success(spellCorrection)
                     unavailable -> SearchUiState.Error(
                         com.varun.obsidian.core.music.MusicService.catalogUnsupportedMessage()
                             ?: "Search is unavailable. Check your connection and try again."
@@ -582,32 +660,40 @@ class SearchViewModel @Inject constructor(
      * Loads the next page of results for the currently active filter when scrolling near the end.
      */
     fun loadMoreSearchResults() {
+        val currentFilter = _selectedFilter.value
+        if (currentFilter == SearchFilter.ALL) return
         val token = continuationToken ?: return
         if (_loadingMore.value || currentSearchQuery.isBlank()) return
         _loadingMore.value = true
 
-        val currentFilter = _selectedFilter.value
         val query = currentSearchQuery
-        val cacheKey = "$catalogKey:${currentFilter.name}:$query"
+        val cacheKey = searchCacheKey(currentFilter, query)
 
-        pageJob = viewModelScope.launch {
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val response = requests.run { musicService.searchYouTubeMusic(query, token, currentFilter.params) }
                 ensureActive()
-                if (response.unavailable) return@launch
+                if (response.unavailable) {
+                    continuationToken = null
+                    return@launch
+                }
                 continuationToken = response.continuationToken?.takeUnless { it == token }
                 val currentList = _searchResultsList.value
                 val seenIds = currentList.map { it.videoId }.toHashSet()
                 val newItems = response.results.map(::sanitizeSearchResult).filter { seenIds.add(it.videoId) }
-                val merged = currentList + newItems
-                _searchResultsList.value = merged
-                cacheCurrentResults(cacheKey)
+                if (newItems.isNotEmpty()) {
+                    _searchResultsList.value = currentList + newItems
+                    cacheCurrentResults(cacheKey)
+                }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 // Continuation network error ignored gracefully
             } finally {
-                if (coroutineContext[Job]?.isActive == true) _loadingMore.value = false
+                if (coroutineContext[Job] === pageJob) _loadingMore.value = false
             }
         }
+        pageJob = job
+        job.start()
     }
 
     // Load more search results handled above; sanitize delegates to shared RankedSongSearch.kt.
@@ -623,19 +709,7 @@ class SearchViewModel @Inject constructor(
      * Clears all search results, suggestions, and triggers, returning state to Idle.
      */
     fun clearSearch() {
-        suggestionJob?.cancel()
-        cancelSearchRequests()
-        currentSearchQuery = ""
-        _selectedFilter.value = SearchFilter.ALL
-        _searchSuggestions.value = emptyList()
-        _typeaheadResults.value = emptyList()
-        _searchResultsList.value = emptyList()
-        _artistResults.value = emptyList()
-        _albumResults.value = emptyList()
-        _playlistResults.value = emptyList()
-        _topMatch.value = null
-        continuationToken = null
-        _uiState.value = SearchUiState.Idle
+        clearSearchState(resetFilter = true)
         refreshRegion()
     }
 
@@ -650,10 +724,6 @@ class SearchViewModel @Inject constructor(
         }
         // Optimistic: set the playing ID immediately so the UI reflects the choice instantly
         _currentlyPlayingId.value = cleanResult.videoId
-        
-        viewModelScope.launch {
-            searchHistoryDao.insertOrUpdate(SearchHistoryEntity.fromSearchResult(cleanResult, System.currentTimeMillis()))
-        }
 
         viewModelScope.launch {
             try {
@@ -661,6 +731,11 @@ class SearchViewModel @Inject constructor(
                 if (mediaItem != null) {
                     playbackController.playTrack(mediaItem)
                     onMiniPlayerShow()
+                    viewModelScope.launch {
+                        searchHistoryDao.insertOrUpdate(
+                            SearchHistoryEntity.fromSearchResult(cleanResult, System.currentTimeMillis())
+                        )
+                    }
                 } else {
                     _currentlyPlayingId.value = null
                     onError("Playback failed")

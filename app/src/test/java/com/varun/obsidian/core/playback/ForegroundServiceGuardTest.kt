@@ -287,8 +287,8 @@ class ForegroundServiceGuardTest {
 
     @Test
     fun bufferingWatchdogTimeoutMs_rescuesStalledAltSourcesWithoutPrematureEjection() {
-        assertEquals(14_000L, bufferingWatchdogTimeoutMs(isAlternativeSource = true))
-        assertEquals(14_000L, bufferingWatchdogTimeoutMs(isAlternativeSource = false))
+        assertEquals(18_000L, bufferingWatchdogTimeoutMs(isAlternativeSource = true))
+        assertEquals(26_000L, bufferingWatchdogTimeoutMs(isAlternativeSource = false))
     }
 
     @Test

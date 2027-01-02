@@ -39,7 +39,35 @@ object BiniLyrics {
         val body = lyricsGet(url.toString()) ?: return@withContext null
         val response = runCatching { lyricsJson.decodeFromString<Response>(body) }.getOrNull()
             ?: return@withContext null
-        response.results?.firstOrNull()
+        val candidates = response.results.orEmpty()
+        if (candidates.isEmpty()) return@withContext null
+        if (!isrc.isNullOrBlank()) return@withContext candidates.firstOrNull { it.isrc.equals(isrc, ignoreCase = true) } ?: candidates.firstOrNull()
+        val normTitle = title.lowercase().filter { it.isLetterOrDigit() }
+        val normArtist = artist.lowercase().filter { it.isLetterOrDigit() }
+        val expectedSec = (durationMs / 1000L).toInt().takeIf { it > 0 }
+        candidates
+            .filter { hit ->
+                val hitDur = hit.duration?.takeIf { it > 0 }
+                expectedSec == null || hitDur == null || kotlin.math.abs(hitDur - expectedSec) <= 15
+            }
+            .maxByOrNull { hit ->
+                val hTitle = hit.trackName.orEmpty().lowercase().filter { it.isLetterOrDigit() }
+                val hArtist = hit.artistName.orEmpty().lowercase().filter { it.isLetterOrDigit() }
+                var score = 0
+                if (normTitle.isNotEmpty() && hTitle == normTitle) score += 5
+                else if (normTitle.isNotEmpty() && (hTitle.contains(normTitle) || normTitle.contains(hTitle))) score += 2
+                if (normArtist.isNotEmpty() && hArtist == normArtist) score += 5
+                else if (normArtist.isNotEmpty() && (hArtist.contains(normArtist) || normArtist.contains(hArtist))) score += 2
+                if (expectedSec != null && hit.duration != null && kotlin.math.abs(hit.duration - expectedSec) <= 4) score += 2
+                score
+            }
+            ?.takeIf { hit ->
+                val hTitle = hit.trackName.orEmpty().lowercase().filter { it.isLetterOrDigit() }
+                val hArtist = hit.artistName.orEmpty().lowercase().filter { it.isLetterOrDigit() }
+                val titleOk = normTitle.isEmpty() || hTitle == normTitle || hTitle.contains(normTitle) || normTitle.contains(hTitle)
+                val artistOk = normArtist.isEmpty() || hArtist == normArtist || hArtist.contains(normArtist) || normArtist.contains(hArtist)
+                titleOk && artistOk
+            }
     }
 
     suspend fun lyricsFor(

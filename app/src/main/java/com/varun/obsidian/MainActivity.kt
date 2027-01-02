@@ -145,6 +145,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var musicService: com.varun.obsidian.core.music.MusicService
     @Inject lateinit var userPreferencesManager: com.varun.obsidian.core.data.local.UserPreferencesManager
     @Inject lateinit var jadooDspManager: com.varun.obsidian.core.audio.dsp.JadooDspManager
+    @Inject lateinit var discordRpcManager: com.varun.obsidian.core.social.discord.DiscordRpcManager
+    @Inject lateinit var listenTogetherManager: com.varun.obsidian.core.social.listentogether.ListenTogetherManager
 
     private val appViewModel: AppViewModel by lazy {
         androidx.lifecycle.ViewModelProvider(this)[AppViewModel::class.java]
@@ -158,6 +160,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.varun.obsidian.core.social.discord.DiscordHost.attach(this)
+        discordRpcManager.onNetworkChanged()
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         enableEdgeToEdge()
@@ -166,6 +170,18 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
+
+        discordRpcManager.handleOAuthCallback(intent?.data)
+        listenTogetherManager.handleIncomingLink(intent?.data)
+        if (savedInstanceState == null) {
+            val songVideoId = com.varun.obsidian.core.social.discord.DiscordRpcPayloadBuilder
+                .extractSongVideoId(intent?.data?.toString())
+            if (songVideoId != null) {
+                playbackController.playTrackById(songVideoId)
+                appViewModel.setPlayerMaximized(true)
+                intent?.data = null
+            }
+        }
 
         if (intent?.getBooleanExtra("open_player", false) == true ||
             intent?.action == "android.intent.action.MUSIC_PLAYER" ||
@@ -193,14 +209,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.obsidian.bgCanvas
                 ) {
-                    // The UI is English-only and its dock, player morph and gestures use physical left-to-right
-                    // coordinates. Inheriting RTL from a Hebrew/Arabic system mirrors layout but not those offsets.
-                    // Hebrew/Arabic titles and lyrics still resolve their own text direction from content.
-                    androidx.compose.runtime.CompositionLocalProvider(
-                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
-                    ) {
-                        ObsidianApp(playbackController, appViewModel, userAccountManager, userPreferencesManager, updateManager, jadooDspManager)
-                    }
+                    ObsidianApp(playbackController, appViewModel, userAccountManager, userPreferencesManager, updateManager, jadooDspManager)
                 }
             }
         }
@@ -259,20 +268,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var lastBackgroundedAtElapsedMs: Long = 0L
+
     override fun onStart() {
         super.onStart()
         playbackController.playerUiVisible = true
         com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.onAppForegrounded()
+        val prevBg = lastBackgroundedAtElapsedMs
+        val idleMs = if (prevBg > 0L) android.os.SystemClock.elapsedRealtime() - prevBg else 0L
+        if (idleMs >= IDLE_REFRESH_THRESHOLD_MS && !playbackController.playbackState.value.isPlaying) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                com.varun.obsidian.core.network.AndroidNetworkKey.dispatchRouteChanged()
+            }
+        }
     }
 
     override fun onStop() {
+        lastBackgroundedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
         playbackController.playerUiVisible = false
         super.onStop()
+    }
+
+    private companion object {
+        private const val IDLE_REFRESH_THRESHOLD_MS = 2 * 60_000L
+    }
+
+    override fun onDestroy() {
+        if (com.varun.obsidian.core.social.discord.DiscordHost.detach(this)) {
+            discordRpcManager.onHostActivityDestroyed()
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (discordRpcManager.handleOAuthCallback(intent.data)) return
+        if (listenTogetherManager.handleIncomingLink(intent.data)) return
+        val songVideoId = com.varun.obsidian.core.social.discord.DiscordRpcPayloadBuilder
+            .extractSongVideoId(intent.data?.toString())
+        if (songVideoId != null) {
+            playbackController.playTrackById(songVideoId)
+            appViewModel.setPlayerMaximized(true)
+            intent.data = null
+            return
+        }
         if (intent.getBooleanExtra("open_player", false) ||
             intent.action == "android.intent.action.MUSIC_PLAYER" ||
             intent.hasCategory(Intent.CATEGORY_APP_MUSIC)) {
@@ -441,6 +481,18 @@ fun ObsidianApp(
             } catch (_: Exception) {}
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
         }
+    }
+
+    LaunchedEffect(isPlayerOpen, currentRoute) {
+        val screen = when {
+            isPlayerOpen -> com.varun.obsidian.core.network.AdaptiveLoadManager.ActiveScreen.PLAYER
+            currentRoute == "home" -> com.varun.obsidian.core.network.AdaptiveLoadManager.ActiveScreen.HOME
+            currentRoute == "search" -> com.varun.obsidian.core.network.AdaptiveLoadManager.ActiveScreen.SEARCH
+            currentRoute.startsWith("category/") -> com.varun.obsidian.core.network.AdaptiveLoadManager.ActiveScreen.CATEGORY
+            currentRoute == "library" || currentRoute.startsWith("playlist/") -> com.varun.obsidian.core.network.AdaptiveLoadManager.ActiveScreen.LIBRARY
+            else -> com.varun.obsidian.core.network.AdaptiveLoadManager.ActiveScreen.OTHER
+        }
+        com.varun.obsidian.core.network.AdaptiveLoadManager.setActiveScreen(screen)
     }
 
     // Re-assert immersive status bar hiding after player minimize animation finishes
@@ -883,18 +935,14 @@ fun ObsidianApp(
                     }
 
                     if (discoverAvailable) {
-                        androidx.compose.runtime.CompositionLocalProvider(
-                            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
-                        ) {
-                            com.varun.obsidian.features.discovery.DiscoveryEdgeHandle(
-                                modifier = Modifier.align(Alignment.BottomEnd)
-                                    .padding(bottom = (bottomChromeClearance - 16.dp).coerceAtLeast(0.dp)),
-                                onOpen = {
-                                    playbackController.setDiscoveryAudioOwned(true)
-                                    discoverOpen = true
-                                },
-                            )
-                        }
+                        com.varun.obsidian.features.discovery.DiscoveryEdgeHandle(
+                            modifier = Modifier.align(Alignment.BottomEnd)
+                                .padding(bottom = (bottomChromeClearance - 16.dp).coerceAtLeast(0.dp)),
+                            onOpen = {
+                                playbackController.setDiscoveryAudioOwned(true)
+                                discoverOpen = true
+                            },
+                        )
                     }
                     if (discoverOpen && discoverAvailable) {
                         com.varun.obsidian.features.discovery.DiscoveryReel(

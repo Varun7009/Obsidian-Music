@@ -1,5 +1,6 @@
 package com.varun.obsidian.features.discovery
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -126,6 +127,7 @@ internal fun DiscoveryPreferencesDarkOverlay(
         }
     }
 
+    BackHandler(onBack = onDismiss)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -391,15 +393,20 @@ internal fun DiscoveryTimelinePopup(
         ?: (track.durationSeconds.coerceAtLeast(0) * 1_000L)
     val clipMs = discoveryClipDurationMs(clipSeconds)
     val maxStartMs = (effectiveDurationMs - clipMs).coerceAtLeast(0L)
+    var isDragging by remember(track.videoId) { mutableStateOf(false) }
+    var dragStartFraction by remember(track.videoId) { mutableFloatStateOf(0f) }
+    var pendingStartMs by remember(track.videoId, clipSeconds) { mutableStateOf<Long?>(null) }
+
     val committedStartMs = preview.activeRange?.first
         ?: preview.bestPartRange?.first
         ?: 0L
-
-    var isDragging by remember(track.videoId) { mutableStateOf(false) }
-    var dragStartFraction by remember(track.videoId) { mutableFloatStateOf(0f) }
+    if (pendingStartMs != null && kotlin.math.abs((preview.activeRange?.first ?: Long.MIN_VALUE) - pendingStartMs!!) < 150L) {
+        pendingStartMs = null
+    }
+    val effectiveCommittedStartMs = pendingStartMs ?: committedStartMs
 
     val committedStartFraction = if (maxStartMs > 0L) {
-        (committedStartMs.toFloat() / maxStartMs.toFloat()).coerceIn(0f, 1f)
+        (effectiveCommittedStartMs.toFloat() / maxStartMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
     val animatedStartFraction by animateFloatAsState(
@@ -441,6 +448,7 @@ internal fun DiscoveryTimelinePopup(
         else -> bestPartLabel(preview.bestPartSource)
     }
 
+    BackHandler(onBack = onBack)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -475,22 +483,37 @@ internal fun DiscoveryTimelinePopup(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = onBack,
+                Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(SurfaceRaised)
-                        .border(0.75.dp, BorderHairline, CircleShape),
+                        .clickable(
+                            role = androidx.compose.ui.semantics.Role.Button,
+                            onClickLabel = "Back to preferences",
+                            onClick = {
+                                ObsidianHaptics.perform(view, HapticProfile.TAP)
+                                onBack()
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back to preferences",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(SurfaceRaised)
+                            .border(0.75.dp, BorderHairline, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to preferences",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     "Timeline",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -516,6 +539,7 @@ internal fun DiscoveryTimelinePopup(
                         ObsidianHaptics.perform(view, HapticProfile.TAP)
                         onOpenInstagramStory()
                     },
+                    enabled = canEdit,
                     modifier = Modifier
                         .size(36.dp)
                         .semantics { contentDescription = "Share to Instagram Story" }
@@ -524,7 +548,7 @@ internal fun DiscoveryTimelinePopup(
                         .border(0.75.dp, BorderHairline, CircleShape),
                 ) {
                     InstagramLogoGlyph(
-                        tint = TextPrimary,
+                        tint = if (canEdit) TextPrimary else TextMuted,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -696,6 +720,7 @@ internal fun DiscoveryTimelinePopup(
                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                         if (!change.pressed) {
                                             val chosenStart = (dragStartFraction * maxStartMs).toLong().coerceIn(0L, maxStartMs)
+                                            pendingStartMs = chosenStart
                                             isDragging = false
                                             ObsidianHaptics.perform(view, HapticProfile.CONFIRM)
                                             preview.previewWindow(chosenStart, true)

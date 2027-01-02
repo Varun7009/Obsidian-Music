@@ -106,12 +106,14 @@ class LyricsRepository @Inject constructor(
         if (activeSources.isEmpty()) return@withContext emptyList()
 
         val query = cacheQueryKey(trackName, artistName)
-        lastMatchedSource = null
-        if (onSourceResult == null && onSourceStarted == null) {
-            cacheMutex.withLock {
-                lyricsCache[query]?.let { return@withContext it }
+        cacheMutex.withLock {
+            lyricsCache[query]?.let { cached ->
+                val src = trackMatchedSource[query]
+                if (src != null) onSourceResult?.invoke(src, LyricsProviderState.FOUND, cached)
+                return@withContext cached
             }
         }
+        val localMatched = java.util.concurrent.atomic.AtomicReference<LyricsSource?>(null)
 
         try {
             val result = com.varun.obsidian.core.data.lyrics.LyricsRepository.lyrics(
@@ -130,9 +132,9 @@ class LyricsRepository @Inject constructor(
                     val state = if (lines != null && lines.isNotEmpty()) {
                         val provKey = "$query:${source.name}"
                         perProviderCache[provKey] = lines
-                        if (lastMatchedSource == null) {
-                            lastMatchedSource = source
+                        if (localMatched.compareAndSet(null, source)) {
                             trackMatchedSource[query] = source
+                            lastMatchedSource = source
                         }
                         LyricsProviderState.FOUND
                     } else {

@@ -195,13 +195,33 @@ object TrackMatcher {
             want.any { w -> have.any { h -> sameArtist(w, h) } }
     }
 
-    const val DURATION_LIMIT_SEC = 40
+    const val DURATION_LIMIT_SEC = 18
     const val VIDEO_DURATION_LIMIT_SEC = 75
     const val MIN_FULL_TRACK_SEC = 45
 
     private val PREVIEW_MARKERS = listOf(
         "preview", "sample", "snippet", "teaser", "ringtone", "30s", "30sec"
     )
+
+    private val MEME_PRANK_MARKERS = listOf(
+        "meme", "memes", "prank", "pranks", "reel", "reels",
+        "instagram", "insta", "tiktok", "funny", "viral",
+        "sound effect", "sfx", "whatsapp", "status video", "#shorts"
+    )
+
+    fun isMemeOrPrankCandidate(candidateTitle: String, targetTitle: String): Boolean {
+        val candLower = candidateTitle.lowercase(Locale.ROOT)
+        val targetLower = targetTitle.lowercase(Locale.ROOT)
+        return MEME_PRANK_MARKERS.any { marker ->
+            val pattern = if (marker.startsWith("#") || marker.contains(" ")) {
+                candLower.contains(marker) && !targetLower.contains(marker)
+            } else {
+                Regex("""\b${Regex.escape(marker)}\b""").containsMatchIn(candLower) &&
+                    !Regex("""\b${Regex.escape(marker)}\b""").containsMatchIn(targetLower)
+            }
+            pattern
+        }
+    }
 
     fun isPreviewSnippet(text: String?): Boolean {
         if (text.isNullOrBlank()) return false
@@ -251,17 +271,30 @@ object TrackMatcher {
             wanted.core == got.core || wantedClean.core == got.core ||
                 (gotClean.core.isNotBlank() && (wanted.core == gotClean.core || wantedClean.core == gotClean.core)) -> true
             wanted.core.length <= 3 || got.core.length <= 3 -> false
-            wantedClean.core.isNotBlank() && (wantedClean.core.contains(got.core) || got.core.contains(wantedClean.core) ||
-                (gotClean.core.length > 3 && (wantedClean.core.contains(gotClean.core) || gotClean.core.contains(wantedClean.core)))) -> true
-            else -> wanted.core.contains(got.core) || got.core.contains(wanted.core)
+            else -> {
+                val tTokens = (wantedClean.words.ifEmpty { wanted.words }).toSet()
+                val cTokens = (gotClean.words.ifEmpty { got.words }).toSet()
+                if (tTokens.isEmpty() || cTokens.isEmpty()) {
+                    false
+                } else {
+                    val overlap = tTokens.intersect(cTokens).size
+                    val minSize = minOf(tTokens.size, cTokens.size)
+                    val maxSize = maxOf(tTokens.size, cTokens.size)
+                    (overlap.toDouble() / minSize.toDouble()) >= 0.75 &&
+                        (overlap.toDouble() / maxSize.toDouble()) >= 0.60
+                }
+            }
         }
         if (!isTitleMatch) return null
 
         if (wanted.versions != got.versions && wantedClean.versions != got.versions &&
             wantedClean.versions != gotClean.versions) return null
 
-        // Reject preview snippets / sample clips
+        // Reject preview snippets, sample clips, and meme/reel/prank uploads
         if (isPreviewSnippet(candidate.title) || isPreviewSnippet(candidate.trackId)) {
+            return null
+        }
+        if (isMemeOrPrankCandidate(candidate.title, target.title)) {
             return null
         }
 
@@ -428,7 +461,7 @@ object TrackMatcher {
 
     fun extractAlteredVersions(title: String): Set<String> {
         val norm = normalize(title).lowercase(Locale.ROOT)
-        val tokenRegex = Regex("""[\p{L}\p{N}]+""")
+        val tokenRegex = Regex("""[\p{L}\p{M}\p{N}]+""")
         val tokens = tokenRegex.findAll(norm).map { it.value }.toSet()
         val found = mutableSetOf<String>()
         for (v in ALTERED_RECORDING_KEYWORDS) {
@@ -443,7 +476,7 @@ object TrackMatcher {
 
     fun extractVersions(title: String): Set<String> {
         val norm = normalize(title).lowercase(Locale.ROOT)
-        val tokenRegex = Regex("""[\p{L}\p{N}]+""")
+        val tokenRegex = Regex("""[\p{L}\p{M}\p{N}]+""")
         val tokens = tokenRegex.findAll(norm).map { it.value }.toSet()
         val found = mutableSetOf<String>()
         for (v in VERSION_KEYWORDS) {
@@ -500,12 +533,15 @@ object TrackMatcher {
 
     private fun sameArtist(a: String, b: String): Boolean {
         if (a == b) return true
-        val aAlpha = a.replace(Regex("""[^a-z0-9]"""), "")
-        val bAlpha = b.replace(Regex("""[^a-z0-9]"""), "")
+        val aAlpha = a.replace(Regex("""[^a-z0-9]"""), "").replace(Regex("""(vevo|official)$"""), "")
+        val bAlpha = b.replace(Regex("""[^a-z0-9]"""), "").replace(Regex("""(vevo|official)$"""), "")
         if (aAlpha.isEmpty() || bAlpha.isEmpty()) return false
         if (aAlpha == bAlpha) return true
-        if (aAlpha.length > 3 && bAlpha.length > 3 && (aAlpha.contains(bAlpha) || bAlpha.contains(aAlpha))) return true
-        return (a.length > 3 && b.length > 3 && (a.contains(b) || b.contains(a)))
+        val aTokens = a.split(Regex("""\s+""")).filter { it.isNotBlank() }.toSet()
+        val bTokens = b.split(Regex("""\s+""")).filter { it.isNotBlank() }.toSet()
+        if (aTokens.isEmpty() || bTokens.isEmpty()) return false
+        val overlap = aTokens.intersect(bTokens).size
+        return overlap > 0 && overlap == minOf(aTokens.size, bTokens.size)
     }
 
     private fun artistScore(wanted: String, got: String): Int? {
@@ -526,7 +562,7 @@ object TrackMatcher {
         if (wantedSec == null || gotSec == null) return 0
         if (isSevereMismatch(wantedSec, gotSec, allowVideoDrift)) return null
         val diff = abs(wantedSec - gotSec)
-        val maxSlack = if (allowVideoDrift) VIDEO_DURATION_LIMIT_SEC else 35
+        val maxSlack = if (allowVideoDrift) VIDEO_DURATION_LIMIT_SEC else 15
         if (diff > maxSlack) return null
         return (maxSlack - diff) * 10
     }

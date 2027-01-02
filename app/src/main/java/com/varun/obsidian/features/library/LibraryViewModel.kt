@@ -279,16 +279,35 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    fun deleteLibraryItem(item: PlaylistEntity, onError: (String) -> Unit) {
+    fun deleteLibraryItem(
+        item: PlaylistEntity,
+        onPendingMediaDeletes: (List<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>) -> Unit = {},
+        onError: (String) -> Unit,
+    ) {
         viewModelScope.launch {
             try {
-                if (item.isDownloadFolder) downloadRepository.deleteDownloadFolder(item.id)
-                else playlistRepository.deletePlaylist(item.id)
+                if (item.isDownloadFolder) {
+                    val pending = downloadRepository.deleteDownloadFolder(item.id)
+                    if (pending.isNotEmpty()) {
+                        onPendingMediaDeletes(pending)
+                    }
+                } else {
+                    playlistRepository.deletePlaylist(item.id)
+                }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 ObsidianLog.w("LibraryViewModel", "Library deletion failed for ${item.id}", e)
                 onError("Could not delete ${item.name}. Please try again.")
             }
+        }
+    }
+
+    fun finalizePendingMediaDeletes(
+        items: List<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>
+    ) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            downloadRepository.finalizePendingDeletes(items)
         }
     }
 
@@ -329,7 +348,12 @@ class LibraryViewModel @Inject constructor(
                 _uiState.update { it.copy(importMessage = "Creating playlist '$folderName'...") }
                 playlistRepository.importLocalPlaylist(folderName, songs)
                 refreshLocalFolders()
-                onSuccess("Imported ${songs.size} songs from '$folderName'")
+                val songLabel = context.resources.getQuantityString(
+                    com.varun.obsidian.R.plurals.refactor_songs_count,
+                    songs.size,
+                    songs.size,
+                )
+                onSuccess("Imported $songLabel from '$folderName'")
             } catch (e: Exception) {
                 onError(e.message ?: "Failed to import folder")
             } finally {

@@ -25,7 +25,7 @@ object TrackNormalizer {
     )
 
     private val CLEAN_PUNCTUATION_REGEX = Pattern.compile(
-        """[^\p{L}\p{N}\s]"""
+        """[^\p{L}\p{M}\p{N}\s]"""
     )
 
     private val WHITESPACE_REGEX = Pattern.compile(
@@ -70,19 +70,23 @@ object TrackNormalizer {
         return "$normTitle::$normArtist"
     }
 
-    private val TYPE_KEYWORDS = setOf("song", "video", "artist", "album", "single", "ep", "playlist", "live")
-    private val SUBTITLE_SPLIT_REGEX = Regex("""\s*[•·・|]\s*|\s+[\.\-\u2013\u2014]\s*|(?<=\w)\s*\.\s+""")
+    private val TYPE_KEYWORDS = setOf("song", "video", "artist", "album", "single", "ep", "playlist")
+    private val SUBTITLE_SPLIT_REGEX = Regex("""\s*[•·・|]\s*|\s+[\.\-\u2013\u2014]\s*""")
     private val DURATION_REGEX = Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""")
     private val YEAR_REGEX = Regex("""^(?:19|20)\d{2}$""")
+    private val METRIC_LABEL_REGEX = Regex("""^(?:views?|plays?|subscribers?|monthly\s+(?:audience|listeners?)|listeners?)$""")
+    private val METRIC_COUNT_REGEX = Regex("""^[\d,.]+\s*[kmb]?\+?\s*(?:views?|plays?|subscribers?|listeners?|monthly\s+(?:audience|listeners?))?$""")
+
+    private fun isMetricToken(lower: String): Boolean =
+        METRIC_LABEL_REGEX.matches(lower) || METRIC_COUNT_REGEX.matches(lower)
 
     fun isMetadataNoiseToken(token: String): Boolean {
         val lower = token.trim().lowercase()
         if (lower.isEmpty()) return true
         if (lower in TYPE_KEYWORDS) return true
-        if (lower.contains("view") || lower.contains("play") || lower.contains("subscriber") || lower.contains("audience") || lower.contains("listener")) return true
+        if (isMetricToken(lower)) return true
         if (lower.endsWith("ago") || lower.contains(" ago")) return true
         if (DURATION_REGEX.matches(lower) || YEAR_REGEX.matches(lower)) return true
-        if (lower.matches(Regex("""^[\d,.]+\s*[kmb]?$"""))) return true
         return false
     }
 
@@ -102,7 +106,7 @@ object TrackNormalizer {
             if (lower in TYPE_KEYWORDS) {
                 continue
             }
-            if (lower.contains("view") || lower.contains("play") || lower.contains("subscriber") || lower.matches(Regex("""(?i)^[\d,.]+\s*[kmb]?$"""))) {
+            if (isMetricToken(lower)) {
                 val digits = Regex("""(?i)([\d,.]+)\s*([kmb])?""").find(part)
                 if (digits != null && !YEAR_REGEX.matches(part.trim())) {
                     val numStr = digits.groupValues[1].replace(",", "")

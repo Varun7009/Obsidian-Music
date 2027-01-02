@@ -273,7 +273,11 @@ fun ImportTargetPlaylistPickerDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = com.varun.obsidian.core.utils.countLabel(playlist.trackCount, "song"),
+                                            text = androidx.compose.ui.res.pluralStringResource(
+                                                com.varun.obsidian.R.plurals.refactor_songs_count,
+                                                playlist.trackCount,
+                                                playlist.trackCount
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = ObsidianChrome.neutral(Color(0xFF94A3B8), LightModalStyle.supporting)
                                         )

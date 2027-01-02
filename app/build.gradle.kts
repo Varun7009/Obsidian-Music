@@ -22,6 +22,10 @@ plugins {
   alias(libs.plugins.ksp)
 }
 
+// Installed locally from the authenticated Discord developer portal. Keep the
+// vendor SDK isolated: the ordinary music app still builds when it is absent.
+val discordSdkAar = file("libs/discord_partner_sdk.aar")
+
 android {
     namespace = "com.varun.obsidian"
     compileSdk = 36
@@ -29,9 +33,15 @@ android {
         applicationId = "com.varun.obsidian"
         minSdk = 24
         targetSdk = 35
-        versionCode = 18
-        versionName = "3.5.4"
+        versionCode = 19
+        versionName = "3.5.5"
         manifestPlaceholders["appAuthRedirectScheme"] = "obsidian"
+        buildConfigField("boolean", "DISCORD_SDK_INCLUDED", discordSdkAar.isFile.toString())
+        externalNativeBuild {
+            cmake {
+                arguments.add("-DOBSIDIAN_DISCORD_SDK_INCLUDED=${if (discordSdkAar.isFile) "ON" else "OFF"}")
+            }
+        }
 
         // Native FLAC codec (app/src/main/cpp) — Lossless quality tier.
         ndkVersion = "27.0.12077973"
@@ -100,6 +110,7 @@ android {
       aidl = false
       buildConfig = true
       shaders = false
+      prefab = discordSdkAar.isFile
     }
 
     // Native FLAC codec (Lossless quality tier) — sources under src/main/cpp.
@@ -108,6 +119,11 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
         }
+    }
+
+    // Bundle the official SDK's third-party license notices without exposing the vendor archive.
+    if (discordSdkAar.isFile) {
+        sourceSets.getByName("main").assets.srcDir("libs/discord-notices")
     }
 
     packaging {
@@ -138,9 +154,10 @@ configurations.all {
 }
 
 dependencies {
-
-
-
+  if (discordSdkAar.isFile) {
+      implementation(files(discordSdkAar))
+      implementation("androidx.browser:browser:1.8.0")
+  }
 
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
@@ -205,13 +222,15 @@ dependencies {
   // Coil
   implementation(libs.coil.compose)
 
-  // YouTube Music Streaming Engine
-  implementation("com.github.maxrave-dev:PipePipeExtractor:c3139c584d")
-  implementation("com.github.maxrave-dev:BravePipeExtractor:v0.26.3")
+  // YouTube Music Streaming Engine (official BravePipeExtractor; pure Java 11, compatible with Kotlin 2.0.20)
+  // PipePipeExtractor upstream (InfinityLoop1308) targets Java 25 bytecode and shares the org.schabi.newpipe.extractor
+  // package with BravePipeExtractor, while app/src uses BravePipeExtractor's PoTokenProvider/PoTokenResult API only.
+  implementation("com.github.bravepipeproject:extractor:v0.26.5-2.3.7")
 
   // Networking
   implementation("com.squareup.okhttp3:okhttp:4.12.0")
   implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+  implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.7.3")
   implementation("com.squareup.retrofit2:retrofit:2.9.0")
   implementation("com.squareup.retrofit2:converter-gson:2.9.0")
   implementation("androidx.work:work-runtime-ktx:2.9.0")

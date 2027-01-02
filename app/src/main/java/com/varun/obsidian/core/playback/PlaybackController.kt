@@ -324,8 +324,12 @@ class PlaybackController @Inject constructor(
                 currentCanvasJob?.cancel()
                 nextCanvasJob?.cancel()
                 nextTrackIdForCanvas = null
-                val isBlockedByCellular = !config.cellular && config.metered == true
-                if (!config.show || isBlockedByCellular) {
+                val isAllowed = SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(
+                    showCanvas = config.show,
+                    canvasOverCellular = config.cellular,
+                    meteredConnection = config.metered
+                )
+                if (!isAllowed) {
                     _playbackState.update {
                         it.copy(
                             currentCanvasUrl = null,
@@ -355,7 +359,7 @@ class PlaybackController @Inject constructor(
                                 val effectiveUrl = fetchEffectiveCanvasUrl(title, artist, album)
                                 withContext(Dispatchers.Main) {
                                     val activeId = resolveActiveTrackIdOnMain()
-                                    if (shouldApplyCanvasResult(userPreferencesManager.showCanvas, mediaId, activeId)) {
+                                    if (shouldApplyCanvasResult(isCanvasAllowedNow(), mediaId, activeId)) {
                                         _playbackState.update { state ->
                                             if (state.currentMediaItem?.mediaId == mediaId || state.nowPlaying.mediaId == mediaId) {
                                                 state.copy(currentCanvasUrl = effectiveUrl)
@@ -676,18 +680,21 @@ class PlaybackController @Inject constructor(
 
             currentCanvasJob?.cancel()
             nextCanvasJob?.cancel()
-            val preloadedCanvas = SpotifyRepository.filterEffectiveCanvasUrl(
-                if (newTrackId == nextTrackIdForCanvas) _playbackState.value.nextCanvasUrl else null,
-                userPreferencesManager.showCanvas,
-                userPreferencesManager.prioritizeSpotifyCanvas
-            )
+            val canvasAllowed = isCanvasAllowedNow()
+            val preloadedCanvas = if (canvasAllowed) {
+                SpotifyRepository.filterEffectiveCanvasUrl(
+                    if (newTrackId == nextTrackIdForCanvas) _playbackState.value.nextCanvasUrl else null,
+                    userPreferencesManager.showCanvas,
+                    userPreferencesManager.prioritizeSpotifyCanvas
+                )
+            } else null
             _playbackState.value = _playbackState.value.copy(
                 currentCanvasUrl = preloadedCanvas,
                 nextCanvasUrl = null
             )
             nextTrackIdForCanvas = null
 
-            if (userPreferencesManager.showCanvas && mediaItem != null) {
+            if (canvasAllowed && mediaItem != null) {
                 val title = mediaItem.mediaMetadata.title?.toString() ?: ""
                 val artist = mediaItem.mediaMetadata.artist?.toString() ?: ""
                 val album = mediaItem.mediaMetadata.albumTitle?.toString() ?: ""
@@ -696,7 +703,7 @@ class PlaybackController @Inject constructor(
                         val effectiveUrl = fetchEffectiveCanvasUrl(title, artist, album)
                         if (effectiveUrl != null) {
                             withContext(Dispatchers.Main) {
-                                if (shouldApplyCanvasResult(userPreferencesManager.showCanvas, newTrackId, currentTrackIdForHistory)) {
+                                if (shouldApplyCanvasResult(isCanvasAllowedNow(), newTrackId, currentTrackIdForHistory)) {
                                     _playbackState.update { it.copy(currentCanvasUrl = effectiveUrl) }
                                 }
                             }
@@ -776,7 +783,7 @@ class PlaybackController @Inject constructor(
 
     private fun prefetchNextCanvas(controller: MediaController?) {
         val ctrl = controller ?: return
-        if (!userPreferencesManager.showCanvas) {
+        if (!isCanvasAllowedNow()) {
             nextCanvasJob?.cancel()
             nextTrackIdForCanvas = null
             _playbackState.value = _playbackState.value.copy(nextCanvasUrl = null)
@@ -810,7 +817,7 @@ class PlaybackController @Inject constructor(
                 nextCanvasJob = scope.launch(Dispatchers.IO) {
                     val effectiveUrl = fetchEffectiveCanvasUrl(title, artist, album)
                     withContext(Dispatchers.Main) {
-                        if (shouldApplyCanvasResult(userPreferencesManager.showCanvas, nextId, nextTrackIdForCanvas)) {
+                        if (shouldApplyCanvasResult(isCanvasAllowedNow(), nextId, nextTrackIdForCanvas)) {
                             _playbackState.update { it.copy(nextCanvasUrl = effectiveUrl) }
                         }
                     }
@@ -942,16 +949,20 @@ class PlaybackController @Inject constructor(
                 }
 
                 val searchResponse = musicService.searchYouTubeMusic(query)
-                val match = if (!mediaId.isNullOrBlank()) {
-                    searchResponse.results.firstOrNull { it.videoId == mediaId }
-                } else null ?: run {
+                val playableResults = searchResponse.results.filter {
+                    (it.type == "song" || it.type == "video") &&
+                        AudioStreamRepository.isValidYouTubeVideoId(it.videoId)
+                }
+                val match = (if (!mediaId.isNullOrBlank()) {
+                    playableResults.firstOrNull { it.videoId == mediaId }
+                } else null) ?: run {
                     val queryVersions = com.varun.obsidian.core.sources.TrackMatcher.extractAlteredVersions(query)
-                    val matchingVersions = searchResponse.results.filter { res ->
+                    val matchingVersions = playableResults.filter { res ->
                         val resVersions = com.varun.obsidian.core.sources.TrackMatcher.extractAlteredVersions(res.title)
                         (resVersions - queryVersions).isEmpty()
                     }
-                    val candidates = if (matchingVersions.isNotEmpty()) matchingVersions else searchResponse.results
-                    candidates.maxByOrNull { it.qualityScore } ?: searchResponse.results.firstOrNull()
+                    val candidates = if (matchingVersions.isNotEmpty()) matchingVersions else playableResults
+                    candidates.maxByOrNull { it.qualityScore } ?: playableResults.firstOrNull()
                 }
 
                 if (match != null) {
@@ -995,6 +1006,7 @@ class PlaybackController @Inject constructor(
         return itemType in setOf("album", "playlist", "artist")
     }
 
+    @Volatile
     private var discoveryAudioOwned = false
 
     /** Pause only Obsidian's normal player. Queue, position and quality settings stay as-is. */
@@ -1007,9 +1019,51 @@ class PlaybackController @Inject constructor(
         else whenConnected { if (discoveryAudioOwned) it.pause() }
     }
 
+    /**
+     * Synchronous hook fired whenever the user manually switches tracks or restarts via transport
+     * controls so Listen Together joiners enter personal listening mode immediately with zero race.
+     */
+    @Volatile
+    var onManualUserTrackChange: (() -> Unit)? = null
+
+    fun playTrackById(videoId: String) {
+        val cleanId = videoId.trim()
+        if (!AudioStreamRepository.isValidYouTubeVideoId(cleanId)) return
+        val currentId = _playbackState.value.currentMediaItem?.mediaId
+        if (currentId == cleanId) {
+            resumePlayback()
+            return
+        }
+        ensureServiceStarted()
+        resumeAfterRestore = false
+        restoreQueueJob?.cancel()
+        scope.launch {
+            val mediaItem = withContext(Dispatchers.IO) {
+                val match = runCatching {
+                    musicService.getRadioTracks(cleanId).results.firstOrNull { it.videoId == cleanId }
+                }.getOrNull()
+                if (match != null) {
+                    musicService.buildMediaItem(match)
+                } else {
+                    MediaItem.Builder()
+                        .setMediaId(cleanId)
+                        .setUri(Uri.parse("youtube://$cleanId"))
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setTitle("Loading…")
+                                .build()
+                        )
+                        .build()
+                }
+            }
+            playTrack(mediaItem)
+        }
+    }
+
     fun playTrack(mediaItem: MediaItem) {
         if (discoveryAudioOwned) return
         if (isCollectionContainerItem(mediaItem)) return
+        onManualUserTrackChange?.invoke()
         ensureServiceStarted()
         resumeAfterRestore = false
         restoreQueueJob?.cancel()
@@ -1061,11 +1115,9 @@ class PlaybackController @Inject constructor(
             targetItem.localConfiguration?.uri?.scheme == "youtube" &&
             !com.varun.obsidian.core.data.repository.AudioStreamRepository.isCollectionBrowseId(targetItem.mediaId)
         ) {
-            val target = buildTrackTarget(targetItem)
-            audioStreamRepository.prewarm(targetItem.mediaId, target)
-            if (!audioStreamRepository.isBackgroundResolvePaused()) {
-                com.varun.obsidian.core.sources.QualityUpgrade.prewarmNext(targetItem.mediaId, target)
-            }
+            // Seed metadata only; avoid firing redundant prewarm/prewarmNext on the exact track
+            // about to be prepared and played immediately below.
+            audioStreamRepository.cacheTarget(targetItem.mediaId, buildTrackTarget(targetItem))
         }
         if (currentArt.isNotBlank() && title.isNotBlank()) {
             triggerStudio4kLookup(targetItem.mediaId, title, artist, currentArt)
@@ -1095,6 +1147,7 @@ class PlaybackController @Inject constructor(
         selectedRow: Boolean = false
     ) {
         if (discoveryAudioOwned || mediaItems.isEmpty()) return
+        onManualUserTrackChange?.invoke()
         val requestedStart = mediaItems.getOrNull(startIndex)
         val playableItems = mediaItems.filterNot(::isCollectionContainerItem)
         if (playableItems.isEmpty()) return
@@ -1164,11 +1217,8 @@ class PlaybackController @Inject constructor(
         val artist = startItem.mediaMetadata.artist?.toString() ?: ""
         val currentArt = startItem.mediaMetadata.artworkUri?.toString() ?: ""
         if (startItem.mediaId.isNotBlank() && startItem.localConfiguration?.uri?.scheme == "youtube") {
-            val target = buildTrackTarget(startItem)
-            audioStreamRepository.prewarm(startItem.mediaId, target)
-            if (!audioStreamRepository.isBackgroundResolvePaused()) {
-                com.varun.obsidian.core.sources.QualityUpgrade.prewarmNext(startItem.mediaId, target)
-            }
+            // Seed metadata only; avoid firing redundant prewarm/prewarmNext on track #1 right before play.
+            audioStreamRepository.cacheTarget(startItem.mediaId, buildTrackTarget(startItem))
         }
         if (currentArt.isNotBlank() && title.isNotBlank()) {
             triggerStudio4kLookup(startItem.mediaId, title, artist, currentArt)
@@ -1198,6 +1248,7 @@ class PlaybackController @Inject constructor(
         if (controller == null) {
             whenConnected { resumePlayback() }
         } else if (controller.currentMediaItem != null) {
+            if (controller.volume < 0.05f) controller.volume = 1.0f
             if (!controller.isPlaying) controller.play()
         } else if (restoreQueueJob?.isActive == true) {
             resumeAfterRestore = true
@@ -1213,6 +1264,187 @@ class PlaybackController @Inject constructor(
             controller?.isPlaying == true -> controller.pause()
             else -> resumePlayback()
         }
+    }
+
+    private fun mainThreadController(): MediaController? =
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) mediaController else null
+
+    val currentPlayWhenReady: Boolean
+        get() = mainThreadController()?.playWhenReady ?: _playbackState.value.isPlaying
+
+    val currentIsPlaying: Boolean
+        get() = mainThreadController()?.isPlaying ?: _playbackState.value.isPlaying
+
+    val currentIsBuffering: Boolean
+        get() = mainThreadController()?.let { it.playbackState == Player.STATE_BUFFERING }
+            ?: _playbackState.value.isBuffering
+
+    val currentRawPositionMs: Long
+        get() = (mainThreadController()?.currentPosition ?: _currentPosition.value).coerceAtLeast(0L)
+
+    val currentBufferedPercentage: Int
+        get() = mainThreadController()?.bufferedPercentage ?: 0
+
+    fun pausePlayback() {
+        resumeAfterRestore = false
+        mediaController?.pause()
+    }
+
+    fun setRemoteVolume(volume: Float) {
+        mediaController?.volume = volume.coerceIn(0f, 1f)
+    }
+
+    fun setRemotePlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.90f, 1.10f)
+        val controller = mediaController ?: return
+        if (kotlin.math.abs(controller.playbackParameters.speed - clamped) >= 0.005f) {
+            controller.setPlaybackSpeed(clamped)
+        }
+    }
+
+    fun seekToRemote(position: Long) {
+        val safePos = position.coerceAtLeast(0L)
+        _currentPosition.value = safePos
+        mediaController?.let { controller ->
+            controller.seekTo(safePos)
+            if (controller.isPlaying || controller.playWhenReady) {
+                startProgressTracker()
+            }
+        }
+    }
+
+    /**
+     * Updates only upcoming items after the currently playing index so queue updates from the
+     * host never tear down or re-buffer the guest's active track.
+     */
+    fun updateRemoteUpcomingQueue(upcomingItems: List<MediaItem>) {
+        val controller = mediaController ?: return
+        val curIdx = controller.currentMediaItemIndex
+        if (curIdx < 0 || curIdx >= controller.mediaItemCount) return
+        val currentItem = controller.getMediaItemAt(curIdx)
+        val taggedUpcoming = upcomingItems
+            .filter { it.mediaId.isNotBlank() && it.mediaId != currentItem.mediaId }
+            .distinctBy { it.mediaId }
+            .map { it.withQueueEntryId() }
+        val existingAfter = curIdx + 1
+        if (existingAfter < controller.mediaItemCount || taggedUpcoming.isNotEmpty()) {
+            controller.replaceMediaItems(existingAfter, controller.mediaItemCount, taggedUpcoming)
+        }
+        val combined = listOf(currentItem) + taggedUpcoming
+        _playbackState.value = _playbackState.value.copy(
+            originalQueue = combined,
+            queueItems = combined,
+            currentIndex = 0,
+        )
+    }
+
+    /**
+     * Smoothly switches a Listen Together guest to [targetMediaId]. If the track already exists
+     * inside the guest's active queue, jumps directly to it without clearing or rebuilding the
+     * queue; otherwise replaces the queue cleanly at index 0.
+     */
+    fun playOrSeekRemoteTrack(
+        orderedQueue: List<MediaItem>,
+        targetMediaId: String,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+    ) {
+        if (discoveryAudioOwned || orderedQueue.isEmpty()) return
+        val controller = mediaController
+        val existingIdx = if (controller != null) {
+            (0 until controller.mediaItemCount).firstOrNull { i ->
+                controller.getMediaItemAt(i).mediaId == targetMediaId
+            } ?: -1
+        } else -1
+        if (controller != null && existingIdx >= 0) {
+            val safeStart = startPositionMs.coerceAtLeast(0L)
+            _currentPosition.value = safeStart
+            controller.volume = 1.0f
+            controller.seekTo(existingIdx, safeStart)
+            controller.playWhenReady = playWhenReady
+            if (playWhenReady) controller.play() else controller.pause()
+            val targetItem = controller.getMediaItemAt(existingIdx)
+            val prevMediaId = _playbackState.value.nowPlaying.mediaId
+            val isTrackSwitch = !prevMediaId.isNullOrBlank() && prevMediaId != targetItem.mediaId
+            _playbackState.value = _playbackState.value.copy(
+                currentMediaItem = targetItem,
+                nowPlaying = NowPlayingState(targetItem),
+                currentIndex = existingIdx,
+                isPlaying = playWhenReady,
+                transitionDirection = if (isTrackSwitch) TrackTransitionDirection.NEXT_RIGHT_TO_LEFT else _playbackState.value.transitionDirection,
+                transitionNonce = if (isTrackSwitch) ++transitionNonceCounter else _playbackState.value.transitionNonce,
+            )
+            // Keep upcoming items aligned without interrupting the newly active item
+            val upcoming = orderedQueue.dropWhile { it.mediaId != targetMediaId }.drop(1)
+            if (upcoming.isNotEmpty()) {
+                val taggedUpcoming = upcoming
+                    .filter { it.mediaId.isNotBlank() && it.mediaId != targetMediaId }
+                    .distinctBy { it.mediaId }
+                    .map { it.withQueueEntryId() }
+                controller.replaceMediaItems(existingIdx + 1, controller.mediaItemCount, taggedUpcoming)
+            }
+            return
+        }
+        applyRemoteQueue(orderedQueue, startPositionMs, playWhenReady)
+    }
+
+    /**
+     * Replaces the active playback queue for a Listen Together guest session without
+     * overwriting the user's saved shuffle preference or dropping the requested start offset.
+     */
+    fun applyRemoteQueue(
+        items: List<MediaItem>,
+        startPositionMs: Long,
+        playWhenReady: Boolean,
+    ) {
+        if (discoveryAudioOwned || items.isEmpty()) return
+        ensureServiceStarted()
+        resumeAfterRestore = false
+        restoreQueueJob?.cancel()
+
+        val taggedItems = items.map { it.withQueueEntryId() }
+        val startItem = taggedItems.first()
+        queueManager.setContext(
+            QueueContext(
+                sourceType = QueueSourceType.FOLDER,
+                sourceId = "listen_together",
+                orderedMediaIds = taggedItems.map { it.mediaId },
+                startIndex = 0,
+                isVideo = startItem.isVideo,
+            ),
+            shuffle = false,
+            source = taggedItems,
+        )
+        mediaController?.shuffleModeEnabled = false
+        val safeStart = startPositionMs.coerceAtLeast(0L)
+        _currentPosition.value = safeStart
+        val prevMediaId = _playbackState.value.nowPlaying.mediaId
+        val isTrackSwitch = !prevMediaId.isNullOrBlank() && prevMediaId != startItem.mediaId
+        clearPendingSkipDirections()
+        _playbackState.value = _playbackState.value.copy(
+            isLoadingRadio = false,
+            originalQueue = taggedItems,
+            queueItems = taggedItems,
+            currentMediaItem = startItem,
+            nowPlaying = NowPlayingState(startItem),
+            currentIndex = 0,
+            isPlaying = playWhenReady,
+            shuffleEnabled = false,
+            shuffleModeEnabled = false,
+            transitionDirection = TrackTransitionDirection.forDirectSelection(isTrackSwitch),
+            transitionNonce = if (isTrackSwitch) ++transitionNonceCounter else _playbackState.value.transitionNonce,
+        )
+        seenCanonicalIds.clear()
+        startItem.mediaMetadata.artworkUri?.toString()?.let(::prewarmArtwork)
+
+        val applyAction = { controller: MediaController ->
+            controller.volume = 1.0f
+            controller.setMediaItems(taggedItems, 0, safeStart)
+            controller.playWhenReady = playWhenReady
+            controller.prepare()
+            if (playWhenReady) controller.play() else controller.pause()
+        }
+        mediaController?.let(applyAction) ?: whenConnected(applyAction)
     }
 
     fun seekTo(position: Long) {
@@ -1328,6 +1560,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun skipToQueueItem(index: Int) {
+        onManualUserTrackChange?.invoke()
         ensureServiceStarted()
         sendCancelCrossfade()
         _currentPosition.value = 0L
@@ -1356,7 +1589,7 @@ class PlaybackController @Inject constructor(
                 val currentArt = target.mediaMetadata.artworkUri?.toString() ?: ""
                 if (target.mediaId.isNotBlank() && target.localConfiguration?.uri?.scheme == "youtube") {
                     val trackTarget = buildTrackTarget(target)
-                    audioStreamRepository.prewarm(target.mediaId, trackTarget)
+                    audioStreamRepository.cacheTarget(target.mediaId, trackTarget)
                     if (!audioStreamRepository.isBackgroundResolvePaused()) {
                         com.varun.obsidian.core.sources.QualityUpgrade.prewarmNext(target.mediaId, trackTarget)
                     }
@@ -1386,6 +1619,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun skipToNext() {
+        onManualUserTrackChange?.invoke()
         ensureServiceStarted()
         _currentPosition.value = 0L
         val controller = mediaController
@@ -1421,6 +1655,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun skipToPrevious() {
+        onManualUserTrackChange?.invoke()
         ensureServiceStarted()
         val now = System.currentTimeMillis()
         val isRapidPrevious = (now - lastPreviousClickTime) < 1200L
@@ -1646,13 +1881,22 @@ class PlaybackController @Inject constructor(
         mediaController?.currentMediaItem?.mediaId
             ?: _playbackState.value.currentMediaItem?.mediaId
 
+    private fun isCanvasAllowedNow(): Boolean =
+        SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(
+            showCanvas = userPreferencesManager.showCanvas,
+            canvasOverCellular = userPreferencesManager.canvasOverCellular,
+            meteredConnection = userPreferencesManager.meteredConnection,
+        )
+
     private suspend fun fetchEffectiveCanvasUrl(
         title: String,
         artist: String,
         album: String,
     ): String? {
+        if (!isCanvasAllowedNow()) return null
         return try {
             val fetched = spotifyRepository.getCanvasUrl(title, artist, album)
+            if (!isCanvasAllowedNow()) return null
             SpotifyRepository.filterEffectiveCanvasUrl(
                 fetched,
                 userPreferencesManager.showCanvas,

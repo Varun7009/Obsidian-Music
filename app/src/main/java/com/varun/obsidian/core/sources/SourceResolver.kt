@@ -1,6 +1,7 @@
 ﻿package com.varun.obsidian.core.sources
 
 import android.net.Uri
+import com.varun.obsidian.core.audio.DeviceCodecs
 import com.varun.obsidian.core.audio.MusicQuality
 import com.varun.obsidian.core.data.local.UserPreferencesManager
 import com.varun.obsidian.core.utils.ObsidianLog
@@ -19,6 +20,7 @@ object SourceResolver {
     private const val TAG = "SourceResolver"
     internal const val HOST_TRANSIENT_COOLDOWN_MS = 90_000L
     internal const val URL_FAILURE_COOLDOWN_MS = 5 * 60 * 1000L
+    internal const val REJECTED_CANDIDATE_TTL_MS = 30 * 60 * 1000L
     internal const val LOSSLESS_SIBLING_GRACE_MS = 2_000L
     internal const val PARTIAL_BEST_SIBLING_GRACE_MS = 3_500L
     internal const val HIGHER_RANK_GRACE_MS = 1_500L
@@ -26,6 +28,9 @@ object SourceResolver {
     private var prefsManager: UserPreferencesManager? = null
     private val cooledDownHosts = com.varun.obsidian.core.playback.boundedLruMap<String, Long>(64)
     private val failedAlternativeUrls = com.varun.obsidian.core.playback.boundedLruMap<String, Long>(64)
+    private val rejectedCandidateUrls = com.varun.obsidian.core.playback.boundedLruMap<String, Long>(256)
+    private val rejectedCandidateKeys = com.varun.obsidian.core.playback.boundedLruMap<String, Long>(256)
+    private val resolvedCandidateKeyByUrl = com.varun.obsidian.core.playback.boundedLruMap<String, String>(256)
 
     internal val preferencesManager: UserPreferencesManager?
         get() = prefsManager
@@ -50,7 +55,7 @@ object SourceResolver {
         httpStatus: Int?,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        if (url.isNullOrBlank()) return
+        if (url.isNullOrBlank() || httpStatus == null) return
         val host = extractHost(url) ?: return
         if (isFirstPartyYouTubeHost(host)) return
         failedAlternativeUrls[url] = nowMs + URL_FAILURE_COOLDOWN_MS
@@ -77,9 +82,117 @@ object SourceResolver {
         return false
     }
 
+    private fun candidateKeyOf(sourceConfigId: String, trackId: String): String =
+        "$sourceConfigId|$trackId"
+
+    private fun scopedUrlKey(mediaId: String?, url: String): String =
+        if (!mediaId.isNullOrBlank()) "$mediaId|$url" else url
+
+    /**
+     * Remembers which `(sourceConfigId, trackId)` produced [streamUrl] so a later format/codec
+     * rejection can skip both the URL and the candidate even if the provider re-signs the URL.
+     */
+    internal fun recordResolvedCandidate(
+        streamUrl: String,
+        sourceConfigId: String,
+        trackId: String,
+    ) {
+        if (streamUrl.isBlank() || sourceConfigId.isBlank() || trackId.isBlank()) return
+        synchronized(resolvedCandidateKeyByUrl) {
+            resolvedCandidateKeyByUrl[streamUrl] = candidateKeyOf(sourceConfigId, trackId)
+        }
+    }
+
+    /**
+     * Rejects a specific mislabeled or undecodable candidate URL/key for the session without
+     * blacklisting the entire track or provider host.
+     */
+    fun rejectCandidateStream(
+        mediaId: String? = null,
+        streamUrl: String? = null,
+        candidateKey: String? = null,
+        reason: String = "unsupported_audio",
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val until = nowMs + REJECTED_CANDIDATE_TTL_MS
+        val cleanUrl = streamUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanUrl != null) {
+            synchronized(rejectedCandidateUrls) {
+                rejectedCandidateUrls[scopedUrlKey(mediaId, cleanUrl)] = until
+                rejectedCandidateUrls[cleanUrl] = until
+            }
+            val mappedKey = synchronized(resolvedCandidateKeyByUrl) { resolvedCandidateKeyByUrl[cleanUrl] }
+            if (mappedKey != null) {
+                synchronized(rejectedCandidateKeys) {
+                    if (!mediaId.isNullOrBlank()) {
+                        rejectedCandidateKeys["$mediaId|$mappedKey"] = until
+                    }
+                    rejectedCandidateKeys[mappedKey] = until
+                }
+            }
+        }
+        val cleanKey = candidateKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanKey != null) {
+            synchronized(rejectedCandidateKeys) {
+                if (!mediaId.isNullOrBlank()) {
+                    rejectedCandidateKeys["$mediaId|$cleanKey"] = until
+                }
+                rejectedCandidateKeys[cleanKey] = until
+            }
+        }
+        if (cleanUrl != null || cleanKey != null) {
+            ObsidianLog.w(TAG, "Rejected candidate for mediaId=$mediaId reason=$reason key=${cleanKey ?: "url"}")
+        }
+    }
+
+    fun isCandidateRejected(
+        mediaId: String? = null,
+        sourceConfigId: String? = null,
+        candidateTrackId: String? = null,
+        streamUrl: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (!sourceConfigId.isNullOrBlank() && !candidateTrackId.isNullOrBlank()) {
+            val baseKey = candidateKeyOf(sourceConfigId, candidateTrackId)
+            val scopedKey = if (!mediaId.isNullOrBlank()) "$mediaId|$baseKey" else null
+            synchronized(rejectedCandidateKeys) {
+                if (scopedKey != null) {
+                    val until = rejectedCandidateKeys[scopedKey]
+                    if (until != null) {
+                        if (nowMs < until) return true
+                        rejectedCandidateKeys.remove(scopedKey)
+                    }
+                }
+                val until = rejectedCandidateKeys[baseKey]
+                if (until != null) {
+                    if (nowMs < until) return true
+                    rejectedCandidateKeys.remove(baseKey)
+                }
+            }
+        }
+        val cleanUrl = streamUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val scoped = scopedUrlKey(mediaId, cleanUrl)
+        synchronized(rejectedCandidateUrls) {
+            val scopedUntil = rejectedCandidateUrls[scoped]
+            if (scopedUntil != null) {
+                if (nowMs < scopedUntil) return true
+                rejectedCandidateUrls.remove(scoped)
+            }
+            val urlUntil = rejectedCandidateUrls[cleanUrl]
+            if (urlUntil != null) {
+                if (nowMs < urlUntil) return true
+                rejectedCandidateUrls.remove(cleanUrl)
+            }
+        }
+        return false
+    }
+
     internal fun clearCooldownsForTest() {
         cooledDownHosts.clear()
         failedAlternativeUrls.clear()
+        rejectedCandidateUrls.clear()
+        rejectedCandidateKeys.clear()
+        resolvedCandidateKeyByUrl.clear()
     }
 
     fun clearHostCooldown(host: String) {
@@ -282,12 +395,36 @@ object SourceResolver {
             MusicQuality.isLossless(manager.musicQuality)
     }
 
+    internal fun losslessCodecPreferenceRank(format: StreamFormat): Int {
+        val c = format.codec?.lowercase(java.util.Locale.ROOT).orEmpty()
+        return when {
+            c.contains("flac") -> 3
+            c.contains("wav") || c.contains("pcm") || c.contains("aiff") -> 2
+            c.contains("alac") -> 1
+            c.contains("ape") -> 0
+            else -> 1
+        }
+    }
+
+    internal fun isPreferredSameTierCandidate(
+        candidate: StreamFormat,
+        current: StreamFormat,
+    ): Boolean {
+        val candTier = qualityTierOf(candidate)
+        if (candTier != qualityTierOf(current)) return false
+        if (candTier != AudioQualityTier.LOSSLESS && candTier != AudioQualityTier.HI_RES_LOSSLESS) {
+            return false
+        }
+        return losslessCodecPreferenceRank(candidate) > losslessCodecPreferenceRank(current)
+    }
+
     fun isBetterQuality(
         candidate: StreamFormat,
         current: StreamFormat?,
         wantsDolby: Boolean = prefsManager?.dolbyAtmos == true,
         wantsLossless: Boolean = wantsLosslessForPlayback(),
     ): Boolean {
+        if (!DeviceCodecs.canDecodeFormat(candidate)) return false
         if (current == null) return wantsLossless || (wantsDolby && candidate.isDolbyAtmos)
 
         if (!wantsDolby && candidate.isDolbyAtmos && !current.isDolbyAtmos) {
@@ -458,11 +595,31 @@ object SourceResolver {
         try {
             repeat(candidateSources.size) {
                 val stream = results.receive() ?: return@repeat
-                if (isBetterQuality(stream.format, bestFormat, wantsDolby = wantsDolby, wantsLossless = wantsLossless)) {
+                if (!DeviceCodecs.canDecodeFormat(stream.format)) return@repeat
+                val currentBest = bestFormat
+                val strictlyBetter = isBetterQuality(
+                    candidate = stream.format,
+                    current = currentBest,
+                    wantsDolby = wantsDolby,
+                    wantsLossless = wantsLossless,
+                )
+                val sameTierCodecBetter = bestStream != null &&
+                    currentBest != null &&
+                    !strictlyBetter &&
+                    !isBetterQuality(
+                        candidate = currentBest,
+                        current = stream.format,
+                        wantsDolby = wantsDolby,
+                        wantsLossless = wantsLossless,
+                    ) &&
+                    isPreferredSameTierCandidate(stream.format, currentBest)
+                if (strictlyBetter || sameTierCodecBetter) {
                     bestStream = stream
                     bestFormat = stream.format
                     val reachedTopTier = (wantsDolby && bestFormat?.isDolbyAtmos == true) ||
-                        (!wantsDolby && qualityTierOf(bestFormat) == AudioQualityTier.HI_RES_LOSSLESS)
+                        (!wantsDolby &&
+                            qualityTierOf(bestFormat) == AudioQualityTier.HI_RES_LOSSLESS &&
+                            bestFormat?.let { losslessCodecPreferenceRank(it) >= 3 } == true)
                     if (reachedTopTier) {
                         jobs.forEach { it.cancel() }
                         return@coroutineScope bestStream
@@ -527,7 +684,20 @@ object SourceResolver {
         rejectManifests: Boolean,
         minBaseline: StreamFormat?,
     ): SourceStream? {
+        if (isCandidateRejected(sourceConfigId = source.configId, candidateTrackId = candidate.trackId)) {
+            ObsidianLog.w(TAG, "${source.displayName} candidate ${candidate.trackId} was previously rejected for '${target.title}'; skipping")
+            return null
+        }
         val stream = source.stream(candidate.trackId, request) ?: return null
+        recordResolvedCandidate(stream.url, source.configId, candidate.trackId)
+        if (isCandidateRejected(sourceConfigId = source.configId, candidateTrackId = candidate.trackId, streamUrl = stream.url)) {
+            ObsidianLog.w(TAG, "${source.displayName} returned previously rejected URL for '${target.title}'; skipping")
+            return null
+        }
+        if (!DeviceCodecs.canDecodeFormat(stream.format)) {
+            ObsidianLog.w(TAG, "${source.displayName} returned undecodable format (${stream.format.summary}) for '${target.title}'; skipping")
+            return null
+        }
         if (isStreamUrlOrHostCooledDown(stream.url)) {
             ObsidianLog.w(TAG, "${source.displayName} returned cooled-down stream host/url for '${target.title}'; skipping")
             return null
@@ -612,23 +782,29 @@ object SourceResolver {
                     wantsDolby = wantsDolby,
                     wantsLossless = wantsLossless,
                 )
-                val isSameTierHigherRank = currentBest != null &&
+                val isSameTierEqual = currentBest != null &&
                     !isStrictlyBetter &&
                     !isBetterQuality(
                         candidate = currentBest.format,
                         current = stream.format,
                         wantsDolby = wantsDolby,
                         wantsLossless = wantsLossless,
-                    ) &&
+                    )
+                val isSameTierCodecPreferred = isSameTierEqual &&
+                    isPreferredSameTierCandidate(stream.format, currentBest!!.format)
+                val isSameTierHigherRank = isSameTierEqual &&
+                    !isPreferredSameTierCandidate(currentBest!!.format, stream.format) &&
                     idx < bestIdx
-                if (isStrictlyBetter || isSameTierHigherRank) {
+                if (isStrictlyBetter || isSameTierCodecPreferred || isSameTierHigherRank) {
                     bestIdx = idx
                     bestStream = stream
                 }
                 val topFormat = bestStream?.format ?: return@repeat
                 val reachedTopTier = (!wantsLossless && !wantsDolby) ||
                     (wantsDolby && topFormat.isDolbyAtmos) ||
-                    (!wantsDolby && qualityTierOf(topFormat) == AudioQualityTier.HI_RES_LOSSLESS)
+                    (!wantsDolby &&
+                        qualityTierOf(topFormat) == AudioQualityTier.HI_RES_LOSSLESS &&
+                        losslessCodecPreferenceRank(topFormat) >= 3)
                 if (reachedTopTier) {
                     jobs.forEach { it.cancel() }
                     return@coroutineScope bestStream

@@ -34,3 +34,7 @@ Thumbs.db
 *.apk
 *.aab
 *.exe
+
+# Local, developer-portal SDK and inspection artifacts (do not redistribute)
+/app/libs/discord_partner_sdk.aar
+/app/libs/discord-sdk-inspection/

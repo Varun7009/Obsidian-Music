@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.varun.obsidian.core.music.HomeSection
 import com.varun.obsidian.core.music.MusicService
+import com.varun.obsidian.core.music.SearchFilter
 import com.varun.obsidian.core.music.SearchResult
 import com.varun.obsidian.core.playback.PlaybackController
 import com.varun.obsidian.core.playback.QueueSourceType
@@ -105,6 +106,9 @@ class CategoryViewModel @Inject constructor(
     fun loadCategory(name: String, browseId: String? = null, params: String? = null) {
         viewModelScope.launch {
             _uiState.value = CategoryUiState.Loading
+            com.varun.obsidian.core.network.AdaptiveLoadManager.awaitTurn(
+                com.varun.obsidian.core.network.AdaptiveLoadManager.LoadPriority.ARTWORK_ACTIVE
+            )
             try {
                 val cleanName = name.trim()
                 if (!browseId.isNullOrBlank()) {
@@ -161,7 +165,7 @@ class CategoryViewModel @Inject constructor(
                 val deferredResults = searchQueries.map { q ->
                     async {
                         try {
-                            musicService.searchYouTubeMusic(q, null, "EgWKAQIIAWoKEAkQBRAKEAMQBA==").results
+                            musicService.searchYouTubeMusic(q, null, SearchFilter.SONGS.params).results
                         } catch (e: Exception) {
                             if (e is kotlinx.coroutines.CancellationException) throw e
                             try {

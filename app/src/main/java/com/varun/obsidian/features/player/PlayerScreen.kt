@@ -240,6 +240,7 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Sync
 
 import androidx.compose.material.icons.rounded.Tune
 
@@ -584,13 +585,13 @@ fun Modifier.whiteGlassEffect(
 
             blurRadius = blurRadius,
 
-            backgroundColor = Color.White.copy(alpha = 0.14f),
+            backgroundColor = Color.Black.copy(alpha = 0.30f),
 
-            tint = HazeTint(Color.White.copy(alpha = 0.10f)),
+            tint = HazeTint(Color.Black.copy(alpha = 0.26f)),
 
             noiseFactor = 0f,
 
-            fallbackTint = HazeTint(Color.White.copy(alpha = 0.14f))
+            fallbackTint = HazeTint(Color.Black.copy(alpha = 0.38f))
 
         )
 
@@ -615,7 +616,7 @@ fun Modifier.whiteGlassEffect(
 
     } else {
 
-        this.clip(shape).background(Color.White.copy(alpha = 0.14f), shape)
+        this.clip(shape).background(Color.Black.copy(alpha = 0.38f), shape)
 
     }
 
@@ -686,7 +687,7 @@ private class PlayerHeaderRenderState(
 
 private fun Modifier.playerActionFrost(hazeState: dev.chrisbanes.haze.HazeState): Modifier =
     this.clip(CircleShape)
-        .detailBackdropPreview(hazeState, fallback = Color.White.copy(alpha = 0.11f))
+        .detailBackdropPreview(hazeState, fallback = Color.Black.copy(alpha = 0.34f))
 
 internal enum class PlayerCollapseAction { Hidden, CloseLyrics, Collapse }
 
@@ -1194,7 +1195,14 @@ fun PlayerScreen(
 
     val isLiveBackgroundEnabled by actionViewModel.userPreferencesManager.liveBackgroundEnabledFlow.collectAsStateWithLifecycle()
 
-    val showCanvas by actionViewModel.userPreferencesManager.showCanvasFlow.collectAsStateWithLifecycle()
+    val rawShowCanvas by actionViewModel.userPreferencesManager.showCanvasFlow.collectAsStateWithLifecycle()
+    val canvasOverCellular by actionViewModel.userPreferencesManager.canvasOverCellularFlow.collectAsStateWithLifecycle()
+    val meteredConnection by actionViewModel.userPreferencesManager.meteredConnectionFlow.collectAsStateWithLifecycle()
+    val showCanvas = com.varun.obsidian.core.data.repository.SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(
+        showCanvas = rawShowCanvas,
+        canvasOverCellular = canvasOverCellular,
+        meteredConnection = meteredConnection,
+    )
     val thermalStatus = com.varun.obsidian.core.components.rememberPlayerThermalStatus()
     val canvasSampleMs = when {
         thermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE -> 200L
@@ -3065,14 +3073,11 @@ fun PlayerScreen(
                 }
             }
         }
-        var playlistOverlayMounted by remember { mutableStateOf(false) }
-        var menuOverlayMounted by remember { mutableStateOf(false) }
-        var queueOverlayMounted by remember { mutableStateOf(false) }
-        val activeHeaderOverlay = when {
-            menuOverlayMounted -> "menu"
-            playlistOverlayMounted -> "playlist"
-            queueOverlayMounted -> "queue"
-            else -> null
+        var playlistScrimAlpha by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+        var menuScrimAlpha by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+        var queueScrimAlpha by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+        val popupScrimAlpha by remember {
+            derivedStateOf { maxOf(playlistScrimAlpha, menuScrimAlpha, queueScrimAlpha) }
         }
 
         with(sharedTransitionScope) {
@@ -3198,11 +3203,10 @@ fun PlayerScreen(
                 )
 
                 .graphicsLayer {
-                    // Light mode holds the pill color until the fullscreen background takes over (0.40..0.87).
-                    // Dark mode reveals the live gradient right away so tapping the mini-player never flashes black.
-                    val startP = if (ObsidianChrome.lightMode) 0.40f else 0.0f
-                    val endP = if (ObsidianChrome.lightMode) 0.87f else 0.35f
-                    alpha = if (useUnifiedMorphSlots) FluidMorphCurve.transform(phaseProgress(expansionProgressProvider(), startP, endP)) else 1f
+                    // Cross-fade smoothly from the resting pill (light mode) or optimized live Haze blur
+                    // (dark mode) into the fullscreen player background with no black flash or raw wash.
+                    val startP = if (ObsidianChrome.lightMode) 0.40f else 0.35f
+                    alpha = if (useUnifiedMorphSlots) FluidMorphCurve.transform(phaseProgress(expansionProgressProvider(), startP, 0.87f)) else 1f
                 }
 
                 .drawWithContent {
@@ -3334,22 +3338,104 @@ fun PlayerScreen(
                     )
                 }
 
+                // Subtle protective top/bottom vignette so white icons, title, progress bar, and buttons never wash out.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Black.copy(alpha = 0.28f),
+                                    0.22f to Color.Transparent,
+                                    0.58f to Color.Transparent,
+                                    1.0f to Color.Black.copy(alpha = 0.38f),
+                                )
+                            )
+                        )
+                )
+
             } else if (!meshArtworkUri.isNullOrEmpty()) {
 
-                AsyncImage(
+                var displayedBgUri by remember { mutableStateOf(meshArtworkUri) }
+                var incomingBgUri by remember { mutableStateOf<String?>(null) }
+                var incomingBgReady by remember { mutableStateOf(false) }
+                val dissolveAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
 
-                    model = remember(meshArtworkUri) { buildBlurredBackgroundModel(context, meshArtworkUri) },
+                LaunchedEffect(meshArtworkUri) {
+                    if (meshArtworkUri != displayedBgUri) {
+                        incomingBgReady = false
+                        dissolveAlpha.snapTo(0f)
+                        incomingBgUri = meshArtworkUri
+                    } else if (incomingBgUri != null) {
+                        incomingBgUri = null
+                        incomingBgReady = false
+                        dissolveAlpha.snapTo(0f)
+                    }
+                }
 
-                    contentDescription = null,
+                LaunchedEffect(incomingBgUri, incomingBgReady) {
+                    val target = incomingBgUri ?: return@LaunchedEffect
+                    if (!incomingBgReady) return@LaunchedEffect
+                    dissolveAlpha.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 900,
+                            easing = androidx.compose.animation.core.CubicBezierEasing(0.33f, 0.0f, 0.25f, 1.0f),
+                        ),
+                    )
+                    if (incomingBgUri == target) {
+                        displayedBgUri = target
+                        incomingBgUri = null
+                        incomingBgReady = false
+                        dissolveAlpha.snapTo(0f)
+                    }
+                }
 
-                    contentScale = ContentScale.Crop,
-
+                Box(
                     modifier = Modifier
-
                         .fillMaxSize()
+                        .blur(28.dp, BlurredEdgeTreatment.Unbounded),
+                ) {
+                    // Base layer: stays solid underneath during dissolve so there is never a black flash.
+                    AsyncImage(
+                        model = remember(displayedBgUri) { buildBlurredBackgroundModel(context, displayedBgUri) },
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
 
-                        .blur(28.dp, BlurredEdgeTreatment.Unbounded)
+                    val activeIncoming = incomingBgUri
+                    if (!activeIncoming.isNullOrEmpty()) {
+                        AsyncImage(
+                            model = remember(activeIncoming) { buildBlurredBackgroundModel(context, activeIncoming) },
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            onSuccess = {
+                                if (incomingBgUri == activeIncoming) {
+                                    incomingBgReady = true
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = dissolveAlpha.value },
+                        )
+                    }
+                }
 
+                // Mood/contrast scrim drawn once on top so darkness stays steady through the entire dissolve.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Black.copy(alpha = 0.56f),
+                                    0.35f to Color.Black.copy(alpha = 0.42f),
+                                    0.65f to Color.Black.copy(alpha = 0.54f),
+                                    1.0f to Color.Black.copy(alpha = 0.72f),
+                                )
+                            )
+                        )
                 )
 
             }
@@ -3766,8 +3852,10 @@ fun PlayerScreen(
         NonInlineBlock {
             val visibleNow = isMorphVisibleState.value
             val allowPlayerLoop = visibleNow && allowMotionArt && !isCurrentVideo
-            // Vinyl look is portrait-only and steps aside for Canvas video and the lyrics hero morphs.
-            val showVinyl = vinylModeEnabled && !isLandscape && !isCanvasActive && !isCanvasMode && !isCurrentVideo
+            // Vinyl adapts cleanly to portrait, landscape, and landscape-lyrics split view;
+            // steps aside only for Canvas video and full-screen video tracks.
+            val showVinyl = vinylModeEnabled && !isCanvasActive && !isCanvasMode && !isCurrentVideo
+            val allowVinylSpin = visibleNow && !reducedEffects
             PlayerArtworkCard(
                 st = mainContentState,
                 hazeState = localHazeState,
@@ -3799,6 +3887,7 @@ fun PlayerScreen(
                     useSketchTransition = useSketchTransition,
                     trackTransitionStyle = trackTransitionStyle,
                     vinylMode = showVinyl,
+                    vinylSpinEnabled = allowVinylSpin,
                     motionLoopVideoUrl = currentMotionLoopUrl.takeIf { allowPlayerLoop && !isCanvasActive },
                     onMotionLoopFrameCaptured = if (allowMotionArt && isLandscape && (isExpandedShow || landscapeImmersiveBlurAlpha > 0.01f) && !isCanvasActive && !currentMotionLoopUrl.isNullOrEmpty() && visibleNow) {
                         { capturedBitmap ->
@@ -4372,16 +4461,26 @@ fun PlayerScreen(
 
     } // closes the draggable player content
 
-        if (activeHeaderOverlay == null && headerVisible) {
-            Box(Modifier.fillMaxSize().zIndex(31f)) {
-                headerContent()
-            }
-        }
     } // closes the player and separate collapse hit layer
 
     } // closes with(sharedTransitionScope)
 
-
+    // Single permanent scrim below the header (zIndex 24) + permanently mounted header (zIndex 25)
+    // so arrow-down and heart never reparent or unmount when popups (zIndex 26) open/close.
+    if (popupScrimAlpha > 0.001f) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .zIndex(24f)
+                .graphicsLayer { alpha = popupScrimAlpha }
+                .background(Color.Black.copy(alpha = 0.45f))
+        )
+    }
+    if (headerVisible) {
+        Box(Modifier.fillMaxSize().zIndex(25f)) {
+            headerContent()
+        }
+    }
 
     KeepAliveWhileDialogActive(visible = mainContentState.showPlaylistSheet) {
         PlayerAddToPlaylistDialog(
@@ -4393,8 +4492,9 @@ fun PlayerScreen(
             onAlert = mainContentState::showAlert,
             liquidSourceBounds = mainContentState.playlistTriggerBounds,
             onLiquidTriggerAlpha = { mainContentState.playlistTriggerAlpha = it },
-            betweenScrimAndCard = if (activeHeaderOverlay == "playlist") headerContent else null,
-            onOverlayMountedChanged = { playlistOverlayMounted = it },
+            drawScrim = false,
+            onScrimAlphaChanged = { playlistScrimAlpha = it },
+            overlayZIndex = 26f,
         )
     }
 
@@ -4412,8 +4512,9 @@ fun PlayerScreen(
             onAlert = mainContentState::showAlert,
             liquidSourceBounds = mainContentState.menuTriggerBounds,
             onLiquidTriggerAlpha = { mainContentState.menuTriggerAlpha = it },
-            betweenScrimAndCard = if (activeHeaderOverlay == "menu") headerContent else null,
-            onOverlayMountedChanged = { menuOverlayMounted = it },
+            drawScrim = false,
+            onScrimAlphaChanged = { menuScrimAlpha = it },
+            overlayZIndex = 26f,
         )
     }
 
@@ -4428,8 +4529,9 @@ fun PlayerScreen(
             onRemoveQueueItem = onRemoveQueueItem,
             liquidSourceBounds = mainContentState.queueTriggerBounds,
             onLiquidTriggerAlpha = { mainContentState.queueTriggerAlpha = it },
-            betweenScrimAndCard = if (activeHeaderOverlay == "queue") headerContent else null,
-            onOverlayMountedChanged = { queueOverlayMounted = it },
+            drawScrim = false,
+            onScrimAlphaChanged = { queueScrimAlpha = it },
+            overlayZIndex = 26f,
         )
     }
 
@@ -4956,6 +5058,9 @@ fun QueueTrackItem(
                 )
             }
         }
+
+
+
         Spacer(modifier = Modifier.width(16.dp))
 
 
@@ -7156,7 +7261,13 @@ private fun PlayerQueueSheetDialog(
 
     betweenScrimAndCard: (@Composable () -> Unit)? = null,
 
-    onOverlayMountedChanged: ((Boolean) -> Unit)? = null
+    onOverlayMountedChanged: ((Boolean) -> Unit)? = null,
+
+    drawScrim: Boolean = true,
+
+    onScrimAlphaChanged: ((Float) -> Unit)? = null,
+
+    overlayZIndex: Float = 24f
 
 ) {
 
@@ -7181,6 +7292,12 @@ private fun PlayerQueueSheetDialog(
         betweenScrimAndCard = betweenScrimAndCard,
 
         onOverlayMountedChanged = onOverlayMountedChanged,
+
+        drawScrim = drawScrim,
+
+        onScrimAlphaChanged = onScrimAlphaChanged,
+
+        overlayZIndex = overlayZIndex,
 
         liquidTriggerContent = {
             val compactDeck = LocalConfiguration.current.let {
@@ -7230,7 +7347,7 @@ private fun PlayerQueueSheetDialog(
 
                     Text(
 
-                        text = "${com.varun.obsidian.core.utils.countLabel(playbackState.queueItems.size, "track")} in queue",
+                        text = "${androidx.compose.ui.res.pluralStringResource(com.varun.obsidian.R.plurals.refactor_tracks_count, playbackState.queueItems.size, playbackState.queueItems.size)} in queue",
 
                         style = MaterialTheme.typography.labelMedium,
 
@@ -8142,7 +8259,13 @@ private fun PlayerAddToPlaylistDialog(
 
     betweenScrimAndCard: (@Composable () -> Unit)? = null,
 
-    onOverlayMountedChanged: ((Boolean) -> Unit)? = null
+    onOverlayMountedChanged: ((Boolean) -> Unit)? = null,
+
+    drawScrim: Boolean = true,
+
+    onScrimAlphaChanged: ((Float) -> Unit)? = null,
+
+    overlayZIndex: Float = 24f
 
 ) {
 
@@ -8193,6 +8316,12 @@ private fun PlayerAddToPlaylistDialog(
         betweenScrimAndCard = betweenScrimAndCard,
 
         onOverlayMountedChanged = onOverlayMountedChanged,
+
+        drawScrim = drawScrim,
+
+        onScrimAlphaChanged = onScrimAlphaChanged,
+
+        overlayZIndex = overlayZIndex,
 
         liquidTriggerContent = {
             val compactDeck = LocalConfiguration.current.let {
@@ -8438,7 +8567,7 @@ private fun PlayerAddToPlaylistDialog(
 
                                         Text(
 
-                                            text = com.varun.obsidian.core.utils.countLabel(playlist.trackCount, "song"),
+                                            text = androidx.compose.ui.res.pluralStringResource(com.varun.obsidian.R.plurals.refactor_songs_count, playlist.trackCount, playlist.trackCount),
 
                                             style = MaterialTheme.typography.bodyMedium,
 
@@ -8532,7 +8661,13 @@ private fun PlayerMenuSheetDialog(
 
     betweenScrimAndCard: (@Composable () -> Unit)? = null,
 
-    onOverlayMountedChanged: ((Boolean) -> Unit)? = null
+    onOverlayMountedChanged: ((Boolean) -> Unit)? = null,
+
+    drawScrim: Boolean = true,
+
+    onScrimAlphaChanged: ((Float) -> Unit)? = null,
+
+    overlayZIndex: Float = 24f
 
 ) {
 
@@ -8578,6 +8713,12 @@ private fun PlayerMenuSheetDialog(
         betweenScrimAndCard = betweenScrimAndCard,
 
         onOverlayMountedChanged = onOverlayMountedChanged,
+
+        drawScrim = drawScrim,
+
+        onScrimAlphaChanged = onScrimAlphaChanged,
+
+        overlayZIndex = overlayZIndex,
 
         liquidTriggerContent = {
             Icon(
@@ -10181,6 +10322,93 @@ private fun PlayerMainContent(
 
 
 
+                                    // Minimal white pill centered directly above the song title (pure graphicsLayer overlay):
+                                    // - Shows "Waiting for host…" while the host is loading/buffering a track.
+                                    // - Shows "Sync" (black icon + label) when the joiner switched to a different song.
+                                    val ltRoomHeader by actionViewModel.listenTogetherManager.room.collectAsStateWithLifecycle()
+                                    val ltDesyncedHeader by actionViewModel.listenTogetherManager.isDesyncedFromHost.collectAsStateWithLifecycle()
+                                    val ltWaitForHost by actionViewModel.listenTogetherManager.prefs.waitForHostToLoad.collectAsStateWithLifecycle()
+                                    val showWaitingPill = ltRoomHeader.inRoom && !ltRoomHeader.isHost &&
+                                        !ltDesyncedHeader && ltWaitForHost && ltRoomHeader.waitingForHostToLoad && canvasMinimizeProgress < 0.25f
+                                    val showSyncPill = ltRoomHeader.inRoom && !ltRoomHeader.isHost &&
+                                        ltDesyncedHeader && canvasMinimizeProgress < 0.25f
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .align(Alignment.TopCenter)
+                                            .zIndex(2f)
+                                            .graphicsLayer {
+                                                translationY = (-36).dp.toPx()
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = showWaitingPill || showSyncPill,
+                                            enter = fadeIn(animationSpec = tween(220, easing = FastOutSlowInEasing)) +
+                                                scaleIn(initialScale = 0.80f, animationSpec = tween(240, easing = FastOutSlowInEasing)),
+                                            exit = fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing)) +
+                                                scaleOut(targetScale = 0.80f, animationSpec = tween(180, easing = FastOutSlowInEasing)),
+                                        ) {
+                                            if (showWaitingPill) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .height(30.dp)
+                                                        .background(Color.White.copy(alpha = 0.94f), CircleShape)
+                                                        .clip(CircleShape)
+                                                        .padding(horizontal = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                                ) {
+                                                    androidx.compose.material3.CircularProgressIndicator(
+                                                        color = Color.Black,
+                                                        strokeWidth = 1.8.dp,
+                                                        modifier = Modifier.size(12.dp),
+                                                    )
+                                                    Text(
+                                                        text = "Waiting for host to load…",
+                                                        color = Color.Black,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            } else {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .height(30.dp)
+                                                        .background(Color.White.copy(alpha = 0.94f), CircleShape)
+                                                        .clip(CircleShape)
+                                                        .pressableScale()
+                                                        .clickable(
+                                                            interactionSource = remember { MutableInteractionSource() },
+                                                            indication = ripple(bounded = true, color = Color.Black.copy(alpha = 0.14f)),
+                                                            onClick = {
+                                                                st.interactionCounter++
+                                                                actionViewModel.listenTogetherManager.syncWithHostNow()
+                                                            },
+                                                        )
+                                                        .padding(horizontal = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Sync,
+                                                        contentDescription = "Sync",
+                                                        tint = Color.Black,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Text(
+                                                        text = "Sync",
+                                                        color = Color.Black,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     Row(
 
                                         modifier = Modifier
@@ -10535,7 +10763,7 @@ private fun PlayerMainContent(
 
                                                     interactionSource = remember { MutableInteractionSource() },
 
-                                                    indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                                                    indication = null,
 
                                                     enabled = moreAlpha > 0.1f,
 
@@ -10792,8 +11020,10 @@ private fun PlayerMainContent(
 
 
 
-                                            // 3. Playback Controls Row
-
+                                            // 3. Playback Controls Row (physical LTR order matches mini player & progress timeline)
+                                            androidx.compose.runtime.CompositionLocalProvider(
+                                                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                                            ) {
                                             Row(
 
                                                 modifier = Modifier
@@ -10936,12 +11166,11 @@ private fun PlayerMainContent(
                                     )
 
                                 } // closes Row 3
+                                            } // closes LTR CompositionLocalProvider
 
 
 
                                 Spacer(modifier = Modifier.height((if (landscapeCompactDeck) 12.dp else if (isLandscape) 12.dp else 20.dp) * (1f - canvasMinimizeProgress)))
-
-
 
                                 // 4. Bottom Action Row
 
@@ -10985,7 +11214,7 @@ private fun PlayerMainContent(
 
                                             interactionSource = remember { MutableInteractionSource() },
 
-                                            indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                                            indication = null,
 
                                             onClick = { 
 
@@ -11053,7 +11282,7 @@ private fun PlayerMainContent(
 
                                             interactionSource = remember { MutableInteractionSource() },
 
-                                            indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                                            indication = null,
 
                                             onClick = { 
 
@@ -11121,7 +11350,7 @@ private fun PlayerMainContent(
 
                                             interactionSource = remember { MutableInteractionSource() },
 
-                                            indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                                            indication = null,
 
                                             onClick = { 
 
@@ -11297,7 +11526,7 @@ private fun PlayerMainContent(
 
                                                             interactionSource = remember { MutableInteractionSource() },
 
-                                                            indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                                                            indication = null,
 
                                                             onClick = {
 
@@ -11394,7 +11623,7 @@ private fun PlayerMainContent(
 
                                                             interactionSource = remember { MutableInteractionSource() },
 
-                                                            indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                                                            indication = null,
 
                                                             onClick = {
 
@@ -11510,7 +11739,7 @@ private fun PlayerMainContent(
 
                                                     interactionSource = remember { MutableInteractionSource() },
 
-                                                    indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.24f)),
+                                                    indication = null,
 
                                                     onClick = {
 
@@ -11691,6 +11920,7 @@ private data class PlayerArtworkMediaConfig(
     val trackTransitionStyle: com.varun.obsidian.core.data.local.TrackTransitionStyle =
         if (useSketchTransition) com.varun.obsidian.core.data.local.TrackTransitionStyle.SKETCH else com.varun.obsidian.core.data.local.TrackTransitionStyle.CLASSIC,
     val vinylMode: Boolean = false,
+    val vinylSpinEnabled: Boolean = true,
     val motionLoopVideoUrl: String? = null,
     val onMotionLoopFrameCaptured: ((androidx.compose.ui.graphics.ImageBitmap) -> Unit)? = null,
     val onMotionLoopAmbientColorsCaptured: ((List<Color>) -> Unit)? = null,
@@ -11800,14 +12030,17 @@ private fun PlayerArtworkCardContent(
     mediaConfig: PlayerArtworkMediaConfig,
     morphConfig: PlayerArtworkMorphConfig,
 ) {
-    // The record morphs back into the plain card while lyrics (or a lyrics hero morph) take over.
+    // In portrait lyrics the artwork shrinks to a compact header thumbnail, so morph back to the square card.
+    // In landscape lyrics the record stays cleanly framed alongside the scrolling lyrics panel.
+    // Kinetic/timeline hero morphs always take over cleanly.
     val vinylVisible = mediaConfig.vinylMode &&
-        !geometry.isLyricsOpen &&
+        (!geometry.isLyricsOpen || geometry.isLandscape) &&
         morphConfig.kineticHeroMorphProvider == null &&
         morphConfig.timelineBackdropMorphProvider == null
     VinylRecord(
         isPlaying = playbackState.isPlaying,
         enabled = vinylVisible,
+        spinEnabled = mediaConfig.vinylSpinEnabled,
     ) {
         PlayerArtworkCardArt(
             st = st,
@@ -11973,6 +12206,7 @@ private fun Modifier.playerArtworkMorphModifiers(
                 timelineBackdropMorphProvider != null
         }
     }
+    val isRtlMorph = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val classicDockGeometry = com.varun.obsidian.theme.LocalClassicMiniPlayerDock.current
     val settleThreshold = com.varun.obsidian.core.components.ShatterWaveMath.SETTLE_PHASE_FRACTION
     return this
@@ -11983,12 +12217,18 @@ private fun Modifier.playerArtworkMorphModifiers(
                 val isCircle = isCircleEntryProvider()
                 val targetW = size.width.coerceAtLeast(1f)
                 val targetH = size.height.coerceAtLeast(1f)
-                val targetLeft = (screenWidthDp.toPx() - artworkPaddingEnd.toPx() - targetW)
+                val targetLeft = if (isRtlMorph) {
+                    artworkPaddingEnd.toPx()
+                } else {
+                    screenWidthDp.toPx() - artworkPaddingEnd.toPx() - targetW
+                }
                 val targetTop = topPadding.toPx()
+                val startSizePx = (if (classicDockGeometry) 44.dp else 40.dp).toPx()
                 val startMarginX = (when { classicDockGeometry && isCircle -> 7.dp; classicDockGeometry -> 6.dp; isCircle -> 9.dp; else -> 8.dp }).toPx()
-                val startMarginY = (sr.height - (if (classicDockGeometry) 44.dp else 40.dp).toPx()) / 2f
+                val startMarginY = (sr.height - startSizePx) / 2f
+                val startX = if (isRtlMorph && !isCircle) sr.right - startMarginX - startSizePx else sr.left + startMarginX
                 val curvedPos = computeMorphArtworkOffset(
-                    startX = sr.left + startMarginX,
+                    startX = startX,
                     startY = sr.top + startMarginY,
                     targetX = targetLeft,
                     targetY = targetTop,

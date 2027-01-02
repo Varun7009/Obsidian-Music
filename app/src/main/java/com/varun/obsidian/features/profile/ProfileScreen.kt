@@ -12,6 +12,7 @@ import com.varun.obsidian.theme.ObsidianLayout
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MusicNote
 
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import com.varun.obsidian.theme.ObsidianChrome
 
 import com.varun.obsidian.core.ui.backdropSource
@@ -79,6 +80,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material3.*
@@ -252,6 +254,7 @@ fun ProfileScreen(
     }
     var showAutomixPerformanceDialog by remember { mutableStateOf(false) }
     var showOutputPrecisionDialog by remember { mutableStateOf(false) }
+    var showSpatialBitPerfectInfoDialog by remember { mutableStateOf(false) }
     var showSpotifyAuthDialog by remember { mutableStateOf(false) }
     var showLyricsSourcesDialog by remember { mutableStateOf(false) }
     var showTranslationDialog by remember { mutableStateOf(false) }
@@ -308,7 +311,11 @@ fun ProfileScreen(
     var activeSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
 
     BackHandler(enabled = activeSubPage != null) {
-        activeSubPage = null
+        activeSubPage = if (activeSubPage == SettingsSubPage.SPATIAL_8D_REVERB) {
+            SettingsSubPage.PLAYBACK
+        } else {
+            null
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -330,7 +337,13 @@ fun ProfileScreen(
                 val currentSubPage = activeSubPage
                 if (currentSubPage != null) {
                     IconButton(
-                        onClick = { activeSubPage = null },
+                        onClick = {
+                            activeSubPage = if (activeSubPage == SettingsSubPage.SPATIAL_8D_REVERB) {
+                                SettingsSubPage.PLAYBACK
+                            } else {
+                                null
+                            }
+                        },
                         modifier = Modifier.padding(end = 6.dp)
                     ) {
                         Icon(
@@ -707,6 +720,20 @@ fun ProfileScreen(
                             title = "Appearance",
                             onClick = { activeSubPage = SettingsSubPage.APPEARANCE }
                         )
+                        HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                        val discordConnState by spotifyViewModel.discordRpcManager.connectionState.collectAsStateWithLifecycle()
+                        val discordAccount by spotifyViewModel.discordRpcManager.account.collectAsStateWithLifecycle()
+                        val socialStatusText = when (discordConnState) {
+                            is com.varun.obsidian.core.social.discord.DiscordConnectionState.Error -> "Action needed"
+                            else -> null
+                        }
+                        val socialStatusColor = Color(0xFFEF4444)
+                        SettingsCategoryRow(
+                            title = "Social",
+                            statusText = socialStatusText,
+                            statusColor = socialStatusColor,
+                            onClick = { activeSubPage = SettingsSubPage.SOCIAL }
+                        )
                     }
                 }
                 } // end root-only top/categories
@@ -869,236 +896,122 @@ fun ProfileScreen(
                             HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // ── 5. SPATIAL AUDIO ──
-                            SettingsRow(
-                                icon = Icons.Rounded.SurroundSound,
-                                title = "Spatial Audio",
-                                onClick = {
-                                    spotifyViewModel.userPreferencesManager.spatialAudioEnabled = !spatialAudioEnabled
-                                },
-                                trailingContent = {
-                                    ObsidianSwitch(
-                                        checked = spatialAudioEnabled,
-                                        onCheckedChange = { isChecked ->
-                                            spotifyViewModel.userPreferencesManager.spatialAudioEnabled = isChecked
-                                        },
-                                        activeColor = ObsidianChrome.ink
-                                    )
-                                }
-                            )
-
-                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
-
-                            // ── 5B. 8D AUDIO ──
-                            SettingsRow(
-                                icon = Icons.Rounded.Headphones,
-                                title = "8D Audio",
-                                onClick = {
-                                    spotifyViewModel.userPreferencesManager.audio8dEnabled = !spatial8dReverb.enabled8d
-                                },
-                                trailingContent = {
-                                    ObsidianSwitch(
-                                        checked = spatial8dReverb.enabled8d,
-                                        onCheckedChange = { isChecked ->
-                                            spotifyViewModel.userPreferencesManager.audio8dEnabled = isChecked
-                                        },
-                                        activeColor = ObsidianChrome.ink
-                                    )
-                                }
-                            )
-
-                            AnimatedVisibility(
-                                visible = spatial8dReverb.enabled8d,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut()
-                            ) {
-                                val minSpd = com.varun.obsidian.core.audio.Spatial8dReverbConfig.MIN_8D_SPEED_HZ
-                                val maxSpd = com.varun.obsidian.core.audio.Spatial8dReverbConfig.MAX_8D_SPEED_HZ
-                                val orbitSec = com.varun.obsidian.core.audio.Spatial8dReverbConfig.rotationSeconds(spatial8dReverb.speedHz)
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp)
-                                        .padding(bottom = 14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Rotation Speed",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = ObsidianChrome.ink
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            AnimatedVisibility(
-                                                visible = spatial8dReverb.is8dModified,
-                                                enter = fadeIn(),
-                                                exit = fadeOut()
-                                            ) {
-                                                MiniResetButton(
-                                                    contentDescription = "Reset 8D Audio",
-                                                    onClick = {
-                                                        spotifyViewModel.userPreferencesManager.resetAudio8d()
-                                                    }
-                                                )
-                                            }
-                                            Text(
-                                                text = String.format(Locale.US, "%.1fs orbit", orbitSec),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
-                                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (!bitPerfectMode) {
+                                            Modifier
+                                                .pressableScale(0.985f, hapticsEnabled = false)
+                                                .tapHapticClickable {
+                                                    spotifyViewModel.userPreferencesManager.spatialAudioEnabled = !spatialAudioEnabled
+                                                }
+                                        } else {
+                                            Modifier
                                         }
-                                    }
-                                    Slider(
-                                        value = spatial8dReverb.speedHz,
-                                        onValueChange = { hz ->
-                                            spotifyViewModel.userPreferencesManager.audio8dSpeedHz = hz
-                                        },
-                                        valueRange = minSpd..maxSpd,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = ObsidianChrome.ink,
-                                            activeTrackColor = ObsidianChrome.ink,
-                                            inactiveTrackColor = ObsidianChrome.ink.copy(alpha = 0.16f),
+                                    )
+                                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .then(if (bitPerfectMode) Modifier.alpha(0.38f) else Modifier)
+                                        .clip(CircleShape)
+                                        .background(ObsidianChrome.neutral(Color(0xFF262833), Color(0xFFEDE8DF))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SurroundSound,
+                                        contentDescription = null,
+                                        tint = ObsidianChrome.ink,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(14.dp))
+
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Spatial Audio",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp
                                         ),
-                                        modifier = Modifier.fillMaxWidth()
+                                        color = ObsidianChrome.ink,
+                                        modifier = if (bitPerfectMode) Modifier.alpha(0.38f) else Modifier
                                     )
                                     if (bitPerfectMode) {
-                                        Text(
-                                            text = "Bypasses bit-exact passthrough while active.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                    onClick = { showSpatialBitPerfectInfoDialog = true }
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Info,
+                                                contentDescription = "Why Spatial Audio is unavailable",
+                                                tint = ObsidianChrome.ink,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
+
+                                Spacer(modifier = Modifier.width(10.dp))
+
+                                ObsidianSwitch(
+                                    checked = spatialAudioEnabled,
+                                    enabled = !bitPerfectMode,
+                                    onCheckedChange = { isChecked ->
+                                        if (!bitPerfectMode) {
+                                            spotifyViewModel.userPreferencesManager.spatialAudioEnabled = isChecked
+                                        }
+                                    },
+                                    activeColor = ObsidianChrome.ink,
+                                    modifier = if (bitPerfectMode) Modifier.alpha(0.38f) else Modifier
+                                )
                             }
 
                             HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
-                            // ── 5C. REVERB ──
+                            // ── 5B. 8D & REVERB (opens dedicated page) ──
+                            val spatial8dStatus = when {
+                                spatial8dReverb.enabled8d && spatial8dReverb.reverbEnabled -> "8D · Reverb"
+                                spatial8dReverb.enabled8d -> "8D On"
+                                spatial8dReverb.reverbEnabled -> spatial8dReverb.reverbPreset.label
+                                else -> "Off"
+                            }
                             SettingsRow(
-                                icon = Icons.Rounded.Waves,
-                                title = "Reverb",
-                                onClick = {
-                                    spotifyViewModel.userPreferencesManager.reverbEnabled = !spatial8dReverb.reverbEnabled
-                                },
+                                icon = Icons.Rounded.Headphones,
+                                title = "8D & Reverb",
+                                onClick = { activeSubPage = SettingsSubPage.SPATIAL_8D_REVERB },
                                 trailingContent = {
-                                    ObsidianSwitch(
-                                        checked = spatial8dReverb.reverbEnabled,
-                                        onCheckedChange = { isChecked ->
-                                            spotifyViewModel.userPreferencesManager.reverbEnabled = isChecked
-                                        },
-                                        activeColor = ObsidianChrome.ink
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = spatial8dStatus,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            tint = ObsidianChrome.neutral(Color(0xFF6B7280), Color(0xFF7D786F)),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             )
-
-                            AnimatedVisibility(
-                                visible = spatial8dReverb.reverbEnabled,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut()
-                            ) {
-                                val mutedInk = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp)
-                                        .padding(bottom = 16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Preset",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = mutedInk
-                                        )
-                                        AnimatedVisibility(
-                                            visible = spatial8dReverb.isReverbModified,
-                                            enter = fadeIn(),
-                                            exit = fadeOut()
-                                        ) {
-                                            MiniResetButton(
-                                                contentDescription = "Reset Reverb",
-                                                onClick = {
-                                                    spotifyViewModel.userPreferencesManager.resetReverb()
-                                                }
-                                            )
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        com.varun.obsidian.core.audio.ReverbPreset.entries.forEach { preset ->
-                                            val selected = spatial8dReverb.reverbPreset == preset
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (selected) ObsidianChrome.ink
-                                                        else ObsidianChrome.ink.copy(alpha = 0.08f)
-                                                    )
-                                                    .clickable(role = Role.RadioButton) {
-                                                        spotifyViewModel.userPreferencesManager.reverbPreset = preset
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = preset.label,
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                                    ),
-                                                    color = if (selected) ObsidianChrome.background else ObsidianChrome.ink
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    ReverbSettingSliderRow(
-                                        label = "Room Size",
-                                        valueText = "${(spatial8dReverb.reverbRoomSize * 100f).roundToInt()}%",
-                                        value = spatial8dReverb.reverbRoomSize,
-                                        valueRange = 0.10f..0.98f,
-                                        mutedInk = mutedInk,
-                                        onValueChange = { spotifyViewModel.userPreferencesManager.reverbRoomSize = it }
-                                    )
-                                    ReverbSettingSliderRow(
-                                        label = "Damping",
-                                        valueText = "${(spatial8dReverb.reverbDamping * 100f).roundToInt()}%",
-                                        value = spatial8dReverb.reverbDamping,
-                                        valueRange = 0.05f..0.95f,
-                                        mutedInk = mutedInk,
-                                        onValueChange = { spotifyViewModel.userPreferencesManager.reverbDamping = it }
-                                    )
-                                    ReverbSettingSliderRow(
-                                        label = "Wet Mix",
-                                        valueText = "${(spatial8dReverb.reverbMix * 100f).roundToInt()}%",
-                                        value = spatial8dReverb.reverbMix,
-                                        valueRange = 0.0f..0.75f,
-                                        mutedInk = mutedInk,
-                                        onValueChange = { spotifyViewModel.userPreferencesManager.reverbMix = it }
-                                    )
-                                    if (bitPerfectMode && !spatial8dReverb.enabled8d) {
-                                        Text(
-                                            text = "Bypasses bit-exact passthrough while active.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = mutedInk
-                                        )
-                                    }
-                                }
-                            }
 
                             HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
@@ -1159,6 +1072,15 @@ fun ProfileScreen(
                                 }
                             )
                         }
+                    }
+                }
+                }
+
+                // ── 1b. 8D & REVERB DEDICATED PAGE ──
+                if (activeSubPage == SettingsSubPage.SPATIAL_8D_REVERB) {
+                item(key = "section_spatial_8d_reverb") {
+                    Column(modifier = Modifier.elasticListOverscrollItem(settingsOverscroll, "section_spatial_8d_reverb")) {
+                        Spatial8dReverbPageContent(prefs = spotifyViewModel.userPreferencesManager)
                     }
                 }
                 }
@@ -1937,6 +1859,23 @@ fun ProfileScreen(
                 }
                 }
 
+                // ── 6. SOCIAL SECTION ──
+                if (activeSubPage == SettingsSubPage.SOCIAL) {
+                item(key = "section_social") {
+                    Column(modifier = Modifier.elasticListOverscrollItem(settingsOverscroll, "section_social")) {
+                        SocialSettingsContent(
+                            discordRpcManager = spotifyViewModel.discordRpcManager,
+                            listenTogetherManager = spotifyViewModel.listenTogetherManager,
+                            onShowMessage = { msg ->
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                            },
+                        )
+                    }
+                }
+                }
+
                 if (activeSubPage == null) {
                 // ── 5. YOUR DATA SECTION ──
                 item(key = "section_your_data") {
@@ -2498,6 +2437,12 @@ fun ProfileScreen(
                 }
             }
         }
+
+        // Spatial Audio Bit-Perfect Info Popup (clear liquid glass with top-right X)
+        SpatialBitPerfectInfoDialog(
+            visible = showSpatialBitPerfectInfoDialog,
+            onDismissRequest = { showSpatialBitPerfectInfoDialog = false }
+        )
         
 
         if (showLogoutDialog) {
@@ -3256,7 +3201,7 @@ private fun AnimatedIntegrationInput(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowForward,
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                             contentDescription = "Import",
                             tint = if (isValid) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF6B7280), Color(0xFF5C5850)),
                             modifier = Modifier
@@ -3315,7 +3260,199 @@ private fun QualityWarningLine(icon: androidx.compose.ui.graphics.vector.ImageVe
  * - Trailing content: monochrome ObsidianSwitch or navigation chevron
  */
 @Composable
-private fun SettingsRow(
+private fun SpatialBitPerfectInfoDialog(
+    visible: Boolean,
+    onDismissRequest: () -> Unit,
+) {
+    var isDialogWindowPresent by remember { mutableStateOf(visible) }
+    var isVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            isDialogWindowPresent = true
+            androidx.compose.runtime.withFrameNanos { }
+            isVisible = true
+        } else {
+            isVisible = false
+            delay(260)
+            isDialogWindowPresent = false
+        }
+    }
+
+    if (!isDialogWindowPresent) return
+
+    val view = androidx.compose.ui.platform.LocalView.current
+    SideEffect {
+        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        if (window != null) {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.setBackgroundBlurRadius(80)
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = visible,
+                    onClick = onDismissRequest
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = isVisible,
+                enter = fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                    scaleIn(initialScale = 0.92f, animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(200, easing = FastOutLinearInEasing)) +
+                    scaleOut(targetScale = 0.94f, animationSpec = tween(200, easing = FastOutLinearInEasing))
+            ) {
+                val cardShape = RoundedCornerShape(32.dp)
+                val cardBg = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface)
+                val cardBorder = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border)
+                val titleColor = ObsidianChrome.neutral(Color.White, LightModalStyle.title)
+                val bodyColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.72f), LightModalStyle.supporting)
+                val quietColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.50f), LightModalStyle.quiet)
+                val iconBadgeBg = ObsidianChrome.neutral(Color(0xFF1A1A1F), Color(0xFFEDE8DF))
+                val calloutBg = ObsidianChrome.neutral(Color(0xFF141418), LightModalStyle.disabled)
+                val closePillBg = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), Color.Black.copy(alpha = 0.06f))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.85f)
+                        .widthIn(max = 460.dp)
+                        .clip(cardShape)
+                        .background(cardBg)
+                        .border(1.dp, cardBorder, cardShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .padding(horizontal = 24.dp, vertical = 24.dp)
+                ) {
+                    // Top-right close X button (no outline)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(closePillBg)
+                            .pressableScale(0.90f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismissRequest
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = titleColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(iconBadgeBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SurroundSound,
+                                contentDescription = null,
+                                tint = titleColor,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = "Spatial Audio Unavailable",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp
+                            ),
+                            color = titleColor,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = "Spatial Audio is paused while Bit-Perfect mode is enabled.",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp
+                            ),
+                            color = bodyColor,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(calloutBg)
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = "Bit-Perfect bypasses audio effects and spatial processing so playback stays bit-exact from source to output.",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                ),
+                                color = bodyColor,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = "Turn off Bit-Perfect mode to use Spatial Audio.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            ),
+                            color = quietColor,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
     subtitle: String? = null,
@@ -3423,7 +3560,7 @@ private fun SettingsCategoryRow(
 }
 
 @Composable
-private fun MiniResetButton(
+internal fun MiniResetButton(
     contentDescription: String,
     onClick: () -> Unit,
 ) {
@@ -3493,10 +3630,12 @@ private fun ReverbSettingSliderRow(
 
 private enum class SettingsSubPage(val title: String) {
     PLAYBACK("Playback"),
+    SPATIAL_8D_REVERB("8D & Reverb"),
     AUDIO_QUALITY("Audio Quality"),
     NATIVE_LOSSLESS("Native Lossless"),
     DOWNLOADS("Downloads"),
     APPEARANCE("Appearance"),
+    SOCIAL("Social"),
 }
 
 private enum class QualityTarget {

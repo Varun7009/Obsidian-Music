@@ -258,4 +258,85 @@ class MusicServiceJsonGuardTest {
         assertTrue(com.varun.obsidian.core.utils.ObsidianLog.isTransientNetworkError(outer))
         assertFalse(com.varun.obsidian.core.utils.ObsidianLog.isTransientNetworkError(IllegalStateException("Unexpected schema bug")))
     }
+
+    @Test
+    fun parseSearchSuggestionsJson_parsesQueriesHistoryAndEntities() {
+        val json = org.json.JSONObject(
+            """
+            {
+              "contents": [
+                {
+                  "searchSuggestionsSectionRenderer": {
+                    "contents": [
+                      {
+                        "searchSuggestionRenderer": {
+                          "suggestion": { "runs": [ { "text": "blinding" }, { "text": " lights" } ] },
+                          "navigationEndpoint": { "searchEndpoint": { "query": "blinding lights" } }
+                        }
+                      },
+                      {
+                        "searchSuggestionRenderer": {
+                          "suggestion": { "runs": [ { "text": "Blinding Lights" } ] }
+                        }
+                      },
+                      {
+                        "historySuggestionRenderer": {
+                          "suggestion": { "runs": [ { "text": "blinding lights live" } ] },
+                          "navigationEndpoint": { "searchEndpoint": { "query": "blinding lights live" } }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "searchSuggestionsSectionRenderer": {
+                    "contents": [
+                      {
+                        "musicResponsiveListItemRenderer": {
+                          "flexColumns": [
+                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Blinding Lights" } ] } } },
+                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Song • The Weeknd • 4.2B plays" } ] } } }
+                          ],
+                          "thumbnail": {
+                            "musicThumbnailRenderer": {
+                              "thumbnail": { "thumbnails": [ { "url": "https://example.com/art.jpg" } ] }
+                            }
+                          },
+                          "navigationEndpoint": { "watchEndpoint": { "videoId": "J7p4bzqLvCw" } }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val parsed = MusicService.parseSearchSuggestionsJson(json)
+        assertEquals(listOf("blinding lights", "blinding lights live"), parsed.queries)
+        assertEquals(1, parsed.entities.size)
+        assertEquals("J7p4bzqLvCw", parsed.entities[0].videoId)
+        assertEquals("Blinding Lights", parsed.entities[0].title)
+        assertEquals("The Weeknd", parsed.entities[0].uploader)
+        assertEquals("song", parsed.entities[0].type)
+
+        val empty = MusicService.parseSearchSuggestionsJson(org.json.JSONObject("{}"))
+        assertTrue(empty.queries.isEmpty())
+        assertTrue(empty.entities.isEmpty())
+    }
+
+    @Test
+    fun parseGoogleSuggestJson_parsesValidArrayAndRejectsMalformedInput() {
+        val body = """["blinding",["blinding lights","Blinding Lights","blinding lights the weeknd"]]"""
+        assertEquals(
+            listOf("blinding lights", "blinding lights the weeknd"),
+            MusicService.parseGoogleSuggestJson(body)
+        )
+        assertTrue(MusicService.parseGoogleSuggestJson(null).isEmpty())
+        assertTrue(MusicService.parseGoogleSuggestJson("").isEmpty())
+        assertTrue(MusicService.parseGoogleSuggestJson("<html>error</html>").isEmpty())
+        assertTrue(MusicService.parseGoogleSuggestJson("[\"only_one\"]").isEmpty())
+        assertTrue(MusicService.parseGoogleSuggestJson("[broken").isEmpty())
+    }
 }

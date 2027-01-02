@@ -228,7 +228,7 @@ class NetworkDnsCacheTest {
         org.junit.Assert.assertSame(root.dispatcher, apiDerived.dispatcher)
         org.junit.Assert.assertSame(ObsidianDns, streamDerived.dns)
         assertEquals(64, root.dispatcher.maxRequests)
-        assertEquals(12, root.dispatcher.maxRequestsPerHost)
+        assertEquals(16, root.dispatcher.maxRequestsPerHost)
         assertEquals(0, streamDerived.callTimeoutMillis)
     }
 }

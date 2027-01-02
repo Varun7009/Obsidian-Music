@@ -46,7 +46,7 @@ class MonochromeSource(
         const val API_V2_LISTEN_BASE = "https://apiv2.monochrome.st/listen"
         const val SESSION_ENDPOINT = "https://apiv2.monochrome.st/session"
         const val CHALLENGE_URL = "https://monochrome.st/challenge"
-        private const val USER_AGENT = "ObsidianMusic/3.5.4 (Android)"
+        private const val USER_AGENT = "ObsidianMusic/3.5.5 (Android)"
         private val NUMERIC_SNOWFLAKE_REGEX = Regex("""^\d{17,20}$""")
 
         private val _sessionRequiredAlert = MutableStateFlow(false)
@@ -347,9 +347,9 @@ class MonochromeSource(
 
         private val exchangeClient: OkHttpClient by lazy {
             httpClient.newBuilder()
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(8, TimeUnit.SECONDS)
-                .callTimeout(12, TimeUnit.SECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .callTimeout(18, TimeUnit.SECONDS)
                 .build()
         }
 

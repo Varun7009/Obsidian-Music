@@ -2,7 +2,6 @@ package com.varun.obsidian.core.playback
 
 import com.varun.obsidian.core.data.local.UserAccountManager
 import com.varun.obsidian.core.data.repository.AudioStreamRepository
-import com.varun.obsidian.core.data.repository.GlobalBotBreaker
 import com.varun.obsidian.core.music.MusicService
 import com.varun.obsidian.core.sources.PlaybackRequestCooldown
 import com.varun.obsidian.core.sources.StreamFormat
@@ -45,7 +44,7 @@ class PlaybackResilienceAndAuthTest {
         StreamHealthProber.enabled = true
         YouTubeInnertubeResolver.clockMs = { System.currentTimeMillis() }
         YouTubeInnertubeResolver.networkScopeProvider = null
-        YouTubeInnertubeResolver.poTokenAvailabilityProvider = { true }
+        YouTubeInnertubeResolver.poTokenAvailabilityProvider = { com.varun.obsidian.core.sources.ObsidianPoTokenBridge.isWarmReady() }
         YouTubeInnertubeResolver.visitorDataFetcherOverride = null
         YouTubeInnertubeResolver.playerExecutorOverride = null
         YouTubeInnertubeResolver.sessionProvider = null
@@ -78,19 +77,30 @@ class PlaybackResilienceAndAuthTest {
             assertEquals("RATE_LIMITED", resolver.resolve("abcdefghijk")?.blockedStatus)
             assertEquals(1, requests.get())
             fakeNowMs += 30_000L
+            resolver.onSessionChanged() // A cookie pause must not reset the provider's deadline.
             assertEquals("RATE_LIMITED", resolver.resolve("lmnopqrstuv")?.blockedStatus)
             assertEquals(1, requests.get())
+            // Switching to a new network/VPN IP clears the old IP's rate-limit cooldown immediately.
             fakeNetwork = "other-network"
             resolver.onNetworkChanged()
-            fakeNowMs += 60_000L
-            assertEquals("RATE_LIMITED", resolver.resolve("lmnopqrstuv")?.blockedStatus)
-            assertEquals(1, requests.get())
-            fakeNowMs += 251L
             assertEquals("RATE_LIMITED", resolver.resolve("lmnopqrstuv")?.blockedStatus)
             assertEquals(2, requests.get())
+            fakeNowMs += 90_251L
+            assertEquals("RATE_LIMITED", resolver.resolve("lmnopqrstuv")?.blockedStatus)
+            assertEquals(3, requests.get())
         } finally {
             resolver.playbackRequestCooldown = saved
         }
+    }
+
+    @Test
+    fun newPipe429_isClassifiedAsRateLimitedNotBotVerification() {
+        val err = com.varun.obsidian.core.network.BasicDownloader.RateLimitedException("15", "https://www.youtube.com/watch?v=abcdefghijk")
+        val wrapped = RuntimeException("Extractor failed", err)
+        assertEquals(
+            AudioStreamRepository.StreamFailureReason.RATE_LIMITED,
+            AudioStreamRepository.classifyYouTubeError(wrapped),
+        )
     }
 
     @Test
@@ -107,14 +117,13 @@ class PlaybackResilienceAndAuthTest {
 
 
     @Test
-    fun signedInOrdering_putsCookieClientsFirst_handlesPoTokenFailure_andNeverLeavesZeroCookieClients() {
+    fun signedInOrdering_skipsUnavailableExcludedAndCoolingClients() {
         val cookieClients = setOf("ANDROID_MUSIC", "WEB_REMIX", "TVHTML5", "ANDROID", "WEB")
         val anonClients = setOf("VISIONOS", "IOS", "ANDROID_VR")
 
         // Even if VISIONOS was preferred earlier, signed-in ordering keeps all cookie clients first.
         val orderWithPot = YouTubeInnertubeResolver.orderedClientKeysForTest(
             hasSession = true,
-            prioritizeAuth = true,
             poTokenAvailable = true,
             preferredKey = "VISIONOS",
             nowMs = fakeNowMs,
@@ -126,22 +135,21 @@ class PlaybackResilienceAndAuthTest {
         // Without PO tokens, non-PoToken cookie clients precede anonymous fallback clients cleanly.
         val orderWithoutPot = YouTubeInnertubeResolver.orderedClientKeysForTest(
             hasSession = true,
-            prioritizeAuth = true,
             poTokenAvailable = false,
             nowMs = fakeNowMs,
         )
         assertEquals(listOf("ANDROID_MUSIC", "TVHTML5", "ANDROID", "VISIONOS", "IOS", "ANDROID_VR"), orderWithoutPot)
 
-        // Even if every cookie client is cooled down or PoToken unavailable, signed-in users keep >= 1 cookie client.
         val recoveredOrder = YouTubeInnertubeResolver.orderedClientKeysForTest(
             hasSession = true,
-            prioritizeAuth = true,
             poTokenAvailable = false,
             cooledDownKeys = cookieClients,
             nowMs = fakeNowMs,
         )
-        assertTrue("Signed-in resolve must retain at least one cookie-supporting client", recoveredOrder.any { it in cookieClients })
-        assertTrue(recoveredOrder.first() in cookieClients)
+        assertEquals(anonClients, recoveredOrder.toSet())
+        assertTrue(YouTubeInnertubeResolver.orderedClientKeysForTest(
+            hasSession = false, poTokenAvailable = true, excludedKeys = anonClients, cooledDownKeys = cookieClients
+        ).isEmpty())
     }
 
     @Test
@@ -234,23 +242,95 @@ class PlaybackResilienceAndAuthTest {
         val r1 = YouTubeInnertubeResolver.resolve("aaaaaaaaaa1", region = "US")
         assertFalse("Bot-check LOGIN_REQUIRED alone must NEVER expire session", expired)
         assertEquals("LOGIN_REQUIRED", r1?.blockedStatus)
-        // Each client runs only once (no useCookie=true -> useCookie=false duplicate traffic).
+        // Stops after 2 distinct bot-check rejections instead of aborting on the first client or hammering all 8.
+        assertEquals(2, callsSong1.size)
         assertEquals(callsSong1.size, callsSong1.distinct().size)
         assertTrue(callsSong1.indexOf("ANDROID_MUSIC:true") >= 0)
-        assertTrue(callsSong1.indexOf("ANDROID_VR:false") > callsSong1.indexOf("WEB:true"))
+        assertFalse(YouTubeInnertubeResolver.isPlaybackRequestRateLimited())
 
-        // Second song on the same network skips most cooled-down clients rather than retrying all 8.
+        // Second song on the same network skips cooled-down clients cleanly and pauses signed-in after 3 failures.
         callsSong1.clear()
         val r2 = YouTubeInnertubeResolver.resolve("bbbbbbbbbb2", region = "US")
         assertNotNull(r2)
-        assertTrue("Second song should only probe cooled-down minimum instead of all 8", callsSong1.size <= 2)
+        assertTrue("Second song should stop early on bot-check too", callsSong1.size <= 2)
+        assertTrue(YouTubeInnertubeResolver.isSignedInPaused())
 
-        // Network switch resets cooldowns cleanly on the new route.
+        // A new network clears client health and signed-in pause.
         fakeNetwork = "cell-2"
         YouTubeInnertubeResolver.onNetworkChanged()
+        assertFalse(YouTubeInnertubeResolver.isSignedInPaused())
         callsSong1.clear()
         YouTubeInnertubeResolver.resolve("cccccccccc3", region = "US")
-        assertEquals(8, callsSong1.size)
+        assertEquals(2, callsSong1.size)
+    }
+
+    @Test
+    fun cancelResolve_stopsSupersededTrackLoopWithoutCoolingDownClients() {
+        val enteredFirst = CountDownLatch(1)
+        val allowReturn = CountDownLatch(1)
+        val called = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        YouTubeInnertubeResolver.playerExecutorOverride = object : YouTubeInnertubeResolver.PlayerExecutor {
+            override fun execute(
+                clientKey: String,
+                supportsCookie: Boolean,
+                requiresPoToken: Boolean,
+                videoId: String,
+                visitorData: String?,
+                country: String,
+                useCookie: Boolean,
+            ): YouTubeInnertubeResolver.PlayerOutcome {
+                called += "$videoId:$clientKey"
+                if (videoId == "zzzzzzzzzz1" && called.size == 1) {
+                    enteredFirst.countDown()
+                    allowReturn.await(2, TimeUnit.SECONDS)
+                }
+                return YouTubeInnertubeResolver.PlayerOutcome.Failed
+            }
+        }
+
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val future = executor.submit<YouTubeInnertubeResolver.ExtractionResult?> {
+                YouTubeInnertubeResolver.resolve("zzzzzzzzzz1", region = "US")
+            }
+            assertTrue(enteredFirst.await(1, TimeUnit.SECONDS))
+            YouTubeInnertubeResolver.cancelResolve("zzzzzzzzzz1")
+            allowReturn.countDown()
+            assertEquals(null, future.get(2, TimeUnit.SECONDS))
+            assertEquals("Cancelled track must not call remaining clients", 1, called.size)
+        } finally {
+            allowReturn.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun androidMusicHeaders_neverSendBrowserOriginHeadersToNativeEndpoint() {
+        val signedInSession = YouTubeInnertubeResolver.AuthSession(
+            cookie = "SAPISID=abc123",
+            sapisidHashFor = { origin -> "SAPISIDHASH 123_${origin.hashCode()}" },
+        )
+        val signedInHeaders = YouTubeInnertubeResolver.buildPlayerAuthOriginHeaders(
+            clientKey = "ANDROID_MUSIC",
+            activeCookie = signedInSession.cookie,
+            authSession = signedInSession,
+        )
+        // Native ANDROID_MUSIC returns HTTP 400 INVALID_ARGUMENT if browser Origin/X-Origin/Referer are sent.
+        assertFalse(signedInHeaders.containsKey("Origin"))
+        assertFalse(signedInHeaders.containsKey("X-Origin"))
+        assertFalse(signedInHeaders.containsKey("Referer"))
+        assertTrue(signedInHeaders["Authorization"].orEmpty().startsWith("SAPISIDHASH "))
+
+        val webRemixHeaders = YouTubeInnertubeResolver.buildPlayerAuthOriginHeaders(
+            clientKey = "WEB_REMIX",
+            activeCookie = signedInSession.cookie,
+            authSession = signedInSession,
+        )
+        assertEquals("https://music.youtube.com", webRemixHeaders["Origin"])
+        assertEquals("https://music.youtube.com", webRemixHeaders["X-Origin"])
+        assertEquals("https://music.youtube.com/", webRemixHeaders["Referer"])
+        assertTrue(webRemixHeaders["Authorization"].orEmpty().startsWith("SAPISIDHASH "))
     }
 
     @Test
@@ -365,6 +445,46 @@ class PlaybackResilienceAndAuthTest {
     }
 
     @Test
+    fun catalogDoesNotMixVisitorIdentities() {
+        assertEquals(null, MusicService.resolveVisitorDataForRequest(
+            authenticated = false, region = "US", accountVisitorData = "account", cachedAnonVisitorData = null,
+            fetchAnonVisitorData = { null },
+        ))
+        assertEquals(null, MusicService.resolveVisitorDataForRequest(
+            authenticated = true, region = "US", accountVisitorData = null, cachedAnonVisitorData = "anonymous",
+            fetchAnonVisitorData = { error("A signed-in request should not fetch another visitor") },
+        ))
+        assertEquals("account", MusicService.resolveVisitorDataForRequest(
+            authenticated = true, region = "US", accountVisitorData = "account", cachedAnonVisitorData = "other",
+        ))
+    }
+
+    @Test
+    fun sessionChangeDiscardsPendingVisitorFetch() {
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val pending = pool.submit<String?> {
+                YouTubeInnertubeResolver.fetchOrReuseVisitorDataWith {
+                    started.countDown()
+                    finish.await(3, TimeUnit.SECONDS)
+                    "old"
+                }("US")
+            }
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            YouTubeInnertubeResolver.onSessionChanged()
+            assertEquals("new", YouTubeInnertubeResolver.fetchOrReuseVisitorDataWith { "new" }("US"))
+            finish.countDown()
+            assertEquals(null, pending.get(3, TimeUnit.SECONDS))
+            assertEquals("new", YouTubeInnertubeResolver.peekCachedVisitorData())
+        } finally {
+            finish.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     fun resolverSingleFlight_coalescesConcurrentThreadsForSameTrack() {
         val execCalls = AtomicInteger(0)
         val started = CountDownLatch(1)
@@ -431,105 +551,119 @@ class PlaybackResilienceAndAuthTest {
     }
 
     @Test
-    fun globalBotBreaker_requiresTwoDistinctVideos_escalatesHalfOpen_andAllowsOneNewPipePerWindow() {
-        var now = 10_000L
-        val breaker = GlobalBotBreaker(clockMs = { now })
+    fun temporaryCookiePause_releasesCurrentTrackToPublicClientWithSeparateVisitor() {
+        val calls = mutableListOf<String>()
+        var paused = false
+        val session = YouTubeInnertubeResolver.AuthSession(
+            cookie = "SAPISID=example", visitorData = "account-visitor",
+            onCookieRejected = { _, _ ->
+                if (calls.size == 2) paused = true
+                false // The account manager has paused cookie use without expiring the account.
+            },
+        )
+        YouTubeInnertubeResolver.sessionProvider = { session.takeUnless { paused } }
+        YouTubeInnertubeResolver.playerExecutorOverride = object : YouTubeInnertubeResolver.PlayerExecutor {
+            override fun execute(
+                clientKey: String, supportsCookie: Boolean, requiresPoToken: Boolean, videoId: String,
+                visitorData: String?, country: String, useCookie: Boolean,
+            ): YouTubeInnertubeResolver.PlayerOutcome {
+                calls += "$clientKey:$useCookie:$visitorData"
+                if (useCookie) return YouTubeInnertubeResolver.PlayerOutcome.HttpFailure(401, null, "")
+                return YouTubeInnertubeResolver.PlayerOutcome.Success(
+                    YouTubeInnertubeResolver.ExtractionResult("Song", "Artist", 180, listOf(
+                        YouTubeInnertubeResolver.ExtractedCandidate("https://example.org/track", StreamFormat("opus", 128)),
+                    ))
+                )
+            }
+        }
+        assertEquals(1, YouTubeInnertubeResolver.resolve("abcdefghijk", region = "US")?.candidates?.size)
+        assertEquals(listOf(
+            "ANDROID_MUSIC:true:account-visitor", "WEB_REMIX:true:account-visitor", "VISIONOS:false:test-visitor-US"
+        ), calls)
+    }
 
-        // Same video failing twice or unrelated errors (PRIVATE / EXTRACT_COOLDOWN / LOGIN_REQUIRED) must NOT open breaker.
-        breaker.recordFailure("v1", AudioStreamRepository.StreamFailureReason.PRIVATE, false)
-        breaker.recordFailure("v2", AudioStreamRepository.StreamFailureReason.LOGIN_REQUIRED, false)
-        breaker.recordFailure("v1", AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, false)
-        breaker.recordFailure("v1", AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, false)
-        assertEquals(GlobalBotBreaker.State.CLOSED, breaker.state())
+    @Test
+    fun expiredWork_doesNotStartAnotherClientOrPoisonClientHealth() {
+        var active = true
+        val calls = mutableListOf<String>()
+        YouTubeInnertubeResolver.playerExecutorOverride = object : YouTubeInnertubeResolver.PlayerExecutor {
+            override fun execute(
+                clientKey: String, supportsCookie: Boolean, requiresPoToken: Boolean, videoId: String,
+                visitorData: String?, country: String, useCookie: Boolean,
+            ): YouTubeInnertubeResolver.PlayerOutcome {
+                calls += clientKey
+                active = false
+                return YouTubeInnertubeResolver.PlayerOutcome.Failed
+            }
+        }
+        repeat(2) {
+            active = true
+            assertEquals(null, YouTubeInnertubeResolver.resolve("abcdefghijk", region = "US", isActive = { active }))
+        }
+        assertEquals(listOf("VISIONOS", "VISIONOS"), calls)
+    }
 
-        // Window 0 allows one NewPipe fallback on bot-check before skipping the second track.
-        assertTrue(breaker.tryConsumeNewPipeBotFallback())
-        assertFalse(breaker.tryConsumeNewPipeBotFallback())
-
-        // Second distinct video with BOT_VERIFICATION opens Stage 1 (30s).
-        breaker.recordFailure("v2", AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, false)
-        assertEquals(GlobalBotBreaker.State.OPEN, breaker.state())
-        assertEquals(1, breaker.stage())
-        assertEquals(30_000L, breaker.remainingWaitMs())
-        assertTrue(breaker.isBackgroundPaused())
-
-        // While OPEN (< 30s), both user and background resolves are blocked cleanly with remaining wait.
-        val blockedUser = breaker.acquirePermission("v3", isUserInitiated = true)
-        assertTrue(blockedUser is GlobalBotBreaker.Permission.Blocked)
-        assertEquals(30_000L, (blockedUser as GlobalBotBreaker.Permission.Blocked).remainingMs)
-
-        // Advance past 30s -> transitions to HALF_OPEN: background paused, strictly ONE user probe allowed.
-        now += 30_000L
-        assertEquals(GlobalBotBreaker.State.HALF_OPEN, breaker.state())
-        assertTrue(breaker.isBackgroundPaused())
-        assertTrue(breaker.acquirePermission("v3", isUserInitiated = false) is GlobalBotBreaker.Permission.Blocked)
-
-        val probe1 = breaker.acquirePermission("v3", isUserInitiated = true)
-        assertEquals(GlobalBotBreaker.Permission.Allowed(isHalfOpenProbe = true), probe1)
-        // Different track cannot start a second concurrent probe while v3 probe is running.
-        assertTrue(breaker.acquirePermission("v4", isUserInitiated = true) is GlobalBotBreaker.Permission.Blocked)
-        // New breaker window grants 1 NewPipe attempt during the probe.
-        assertTrue(breaker.tryConsumeNewPipeBotFallback())
-        assertFalse(breaker.tryConsumeNewPipeBotFallback())
-
-        // Probe failure escalates immediately to Stage 2 (2m = 120_000ms).
-        breaker.recordFailure("v3", AudioStreamRepository.StreamFailureReason.RATE_LIMITED, fromHalfOpenProbe = true)
-        assertEquals(GlobalBotBreaker.State.OPEN, breaker.state())
-        assertEquals(2, breaker.stage())
-        assertEquals(120_000L, breaker.remainingWaitMs())
-
-        // Advance past 2m -> probe fails -> escalates to Stage 3 (10m = 600_000ms).
-        now += 120_000L
-        assertEquals(GlobalBotBreaker.Permission.Allowed(isHalfOpenProbe = true), breaker.acquirePermission("v5", isUserInitiated = true))
-        breaker.recordFailure("v5", AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, fromHalfOpenProbe = true)
-        assertEquals(3, breaker.stage())
-        assertEquals(600_000L, breaker.remainingWaitMs())
-
-        // Success on half-open probe resets stage back to 0 (CLOSED) and unpauses background resolves.
-        now += 600_000L
-        assertEquals(GlobalBotBreaker.Permission.Allowed(isHalfOpenProbe = true), breaker.acquirePermission("v6", isUserInitiated = true))
-        breaker.recordSuccess()
-        assertEquals(GlobalBotBreaker.State.CLOSED, breaker.state())
-        assertEquals(0, breaker.stage())
-        assertFalse(breaker.isBackgroundPaused())
+    @Test
+    fun explicitVerificationAndContentDenials_areTerminalAndKeepTheirReason() {
+        val outcomes = listOf(
+            YouTubeInnertubeResolver.PlayerOutcome.HttpFailure(403, null, "Sign in to confirm you're not a bot"),
+            YouTubeInnertubeResolver.PlayerOutcome.Success(YouTubeInnertubeResolver.ExtractionResult(
+                "", "", null, emptyList(), "UNPLAYABLE", "This video is not available in your country",
+            )),
+        )
+        var count = 0
+        YouTubeInnertubeResolver.playerExecutorOverride = object : YouTubeInnertubeResolver.PlayerExecutor {
+            override fun execute(
+                clientKey: String, supportsCookie: Boolean, requiresPoToken: Boolean, videoId: String,
+                visitorData: String?, country: String, useCookie: Boolean,
+            ) = outcomes[count++]
+        }
+        val first = requireNotNull(YouTubeInnertubeResolver.resolve("abcdefghijk"))
+        assertEquals(1, count)
+        assertEquals(AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION,
+            AudioStreamRepository.classifyPlayability(first.blockedStatus, first.blockedReason))
+        val second = requireNotNull(YouTubeInnertubeResolver.resolve("lmnopqrstuv"))
+        assertEquals(2, count)
+        assertEquals(AudioStreamRepository.StreamFailureReason.REGIONAL,
+            AudioStreamRepository.classifyPlayability(second.blockedStatus, second.blockedReason))
     }
 
     @Test
     fun botMessages_differentiateSignedOut_signedInWithRemainingWait_andExpiredSession() {
-        val signedOutPreBreaker = AudioStreamRepository.formatUserMessageFor(
+        val signedOutWithoutWait = AudioStreamRepository.formatUserMessageFor(
             reason = AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION,
             isSignedIn = false,
             needsRelogin = false,
             remainingWaitMs = 0L,
         )
-        assertTrue(signedOutPreBreaker.contains("Sign in to YouTube"))
-        assertFalse(signedOutPreBreaker.contains("shortly"))
+        assertTrue(signedOutWithoutWait.contains("Sign in to YouTube"))
+        assertFalse(signedOutWithoutWait.contains("shortly"))
 
-        val signedOutDuringBreaker = AudioStreamRepository.formatUserMessageFor(
+        val signedOutWithWait = AudioStreamRepository.formatUserMessageFor(
             reason = AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION,
             isSignedIn = false,
             needsRelogin = false,
             remainingWaitMs = 28_000L,
         )
-        assertTrue(signedOutDuringBreaker.contains("Sign in to YouTube"))
-        assertTrue(signedOutDuringBreaker.contains("28s"))
+        assertTrue(signedOutWithWait.contains("Sign in to YouTube"))
+        assertTrue(signedOutWithWait.contains("28s"))
 
-        val signedInDuringBreaker = AudioStreamRepository.formatUserMessageFor(
+        val signedInWithWait = AudioStreamRepository.formatUserMessageFor(
             reason = AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION,
             isSignedIn = true,
             needsRelogin = false,
             remainingWaitMs = 105_000L,
         )
-        assertTrue(signedInDuringBreaker.contains("1m 45s"))
-        assertFalse(signedInDuringBreaker.contains("Sign in"))
+        assertTrue(signedInWithWait.contains("1m 45s"))
+        assertFalse(signedInWithWait.contains("Sign in"))
 
-        val signedInPreBreaker = AudioStreamRepository.formatUserMessageFor(
+        val signedInWithoutWait = AudioStreamRepository.formatUserMessageFor(
             reason = AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION,
             isSignedIn = true,
             needsRelogin = false,
             remainingWaitMs = 0L,
         )
-        assertTrue(signedInPreBreaker.contains("Try again shortly"))
+        assertTrue(signedInWithoutWait.contains("Try again shortly"))
 
         val expiredSessionMsg = AudioStreamRepository.formatUserMessageFor(
             reason = AudioStreamRepository.StreamFailureReason.SESSION_EXPIRED,
@@ -639,12 +773,28 @@ class PlaybackResilienceAndAuthTest {
     @Test
     fun shouldQuietlySkipOnTrackError_skipsPerTrackFailuresButStopsWhenOfflineOrAuthExpired() {
         assertTrue(shouldQuietlySkipOnTrackError(true, false, null, 0))
-        assertTrue(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, 1))
-        assertTrue(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.EXTRACT_COOLDOWN, 2))
-        assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, 3))
+        assertTrue(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.PRIVATE, 1))
+        assertTrue(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.REGIONAL, 2))
+        assertTrue(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.REGIONAL, 3))
+        assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.PRIVATE, 4))
+        assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.BOT_VERIFICATION, 0))
+        assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.EXTRACT_COOLDOWN, 0))
         assertFalse(shouldQuietlySkipOnTrackError(true, true, null, 0))
         assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.SESSION_EXPIRED, 0))
         assertFalse(shouldQuietlySkipOnTrackError(true, false, AudioStreamRepository.StreamFailureReason.RATE_LIMITED, 0))
         assertFalse(shouldQuietlySkipOnTrackError(false, false, null, 0))
+    }
+
+    @Test
+    fun shouldDismissSessionOnTaskRemoved_clearsPausedStoppedAndIdleButKeepsActiveOrAuto() {
+        // Paused, stopped, idle, or ended with no Android Auto -> must dismiss notification & Live Activity.
+        assertTrue(shouldDismissSessionOnTaskRemoved(false, false, androidx.media3.common.Player.STATE_READY, false))
+        assertTrue(shouldDismissSessionOnTaskRemoved(false, false, androidx.media3.common.Player.STATE_IDLE, false))
+        assertTrue(shouldDismissSessionOnTaskRemoved(false, true, androidx.media3.common.Player.STATE_ENDED, false))
+        assertTrue(shouldDismissSessionOnTaskRemoved(false, true, androidx.media3.common.Player.STATE_IDLE, false))
+        // Actively playing/buffering or Android Auto connected -> keep service running.
+        assertFalse(shouldDismissSessionOnTaskRemoved(true, true, androidx.media3.common.Player.STATE_READY, false))
+        assertFalse(shouldDismissSessionOnTaskRemoved(false, true, androidx.media3.common.Player.STATE_BUFFERING, false))
+        assertFalse(shouldDismissSessionOnTaskRemoved(false, false, androidx.media3.common.Player.STATE_READY, true))
     }
 }

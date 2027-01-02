@@ -315,7 +315,7 @@ class AddonSource(
             val results = Channel<StreamProbeOutcome>(candidates.size)
             val jobs = candidates.map { track ->
                 async {
-                    val outcome = withTimeoutOrNull(12_000L) {
+                    val outcome = withTimeoutOrNull(25_000L) {
                         probeSingleStreamCandidate(track, baseLabel)
                     } ?: StreamProbeOutcome(errorHealth = SourceHealth.Unreachable("Stream check timed out"))
                     results.trySend(outcome)
@@ -323,39 +323,54 @@ class AddonSource(
             }
             val seenUrls = HashSet<String>()
             var firstOk: SourceHealth.Ok? = null
-            var lastFailure: SourceHealth? = null
+            var lastRejected: SourceHealth.Rejected? = null
+            var lastUnreachable: SourceHealth.Unreachable? = null
             var remaining = candidates.size
             try {
                 while (remaining > 0) {
                     val outcome = if (firstOk == null) {
                         results.receive()
                     } else {
-                        withTimeoutOrNull(1_500L) { results.receive() } ?: break
+                        withTimeoutOrNull(2_000L) { results.receive() } ?: break
                     }
                     remaining--
                     if (outcome.resolvedUrl != null && !seenUrls.add(outcome.resolvedUrl)) {
                         jobs.forEach { it.cancel() }
                         return@coroutineScope SourceHealth.Rejected("Invalid/prank addon: serves identical audio URL for different tracks")
                     }
-                    if (outcome.hardReject && outcome.errorHealth != null) {
-                        jobs.forEach { it.cancel() }
-                        return@coroutineScope outcome.errorHealth
+                    if (outcome.hardReject && outcome.errorHealth is SourceHealth.Rejected) {
+                        // Only abort immediately for unambiguous prank/fake/DRM/insecure-URL failures.
+                        // Individual missing/404 tracks let sibling candidates finish.
+                        val reasonLower = outcome.errorHealth.reason.lowercase(Locale.ROOT)
+                        val isDefinitePrankOrSecurity = reasonLower.contains("fake ") ||
+                            reasonLower.contains("identical") ||
+                            reasonLower.contains("https") ||
+                            reasonLower.contains("insecure http") ||
+                            reasonLower.contains("drm")
+                        if (isDefinitePrankOrSecurity) {
+                            jobs.forEach { it.cancel() }
+                            return@coroutineScope outcome.errorHealth
+                        }
+                        lastRejected = outcome.errorHealth
+                    } else if (outcome.errorHealth is SourceHealth.Rejected) {
+                        lastRejected = outcome.errorHealth
+                    } else if (outcome.errorHealth is SourceHealth.Unreachable) {
+                        lastUnreachable = outcome.errorHealth
                     }
                     if (outcome.okHealth != null && firstOk == null) {
                         firstOk = outcome.okHealth
                         if (seenUrls.size >= 2) break
-                    } else if (outcome.errorHealth != null) {
-                        lastFailure = outcome.errorHealth
                     }
                 }
-                firstOk ?: lastFailure ?: SourceHealth.Rejected("Could not verify a working lossless stream from addon")
+                firstOk ?: lastUnreachable ?: lastRejected
+                    ?: SourceHealth.Rejected("Could not verify a working audio stream from addon")
             } finally {
                 jobs.forEach { it.cancel() }
                 results.close()
             }.also { result ->
                 if (result is SourceHealth.Ok) {
-                    observedLossless = true
-                } else {
+                    if (observedLossless == null) observedLossless = true
+                } else if (result is SourceHealth.Rejected) {
                     observedLossless = false
                 }
             }
@@ -397,11 +412,11 @@ class AddonSource(
             ?: inferredLosslessCodec(answer, resolvedUrl, track.format)
             ?: if (answer?.isDolbyAtmos == true) inferredAtmosCodec(answer, resolvedUrl, track.format)
             else if (answer?.isLossless == true || track.isLossless) "flac"
-            else track.format.ifBlank { "m4a" }
+            else track.format.ifBlank { "" }
         val inferredLossless = when {
             answer?.isDolbyAtmos == true -> false
-            NerdStats.isKnownLossyMime(codec) -> false
-            NerdStats.isLosslessMime(codec) -> answer?.isLossless ?: true
+            codec.isNotBlank() && NerdStats.isKnownLossyMime(codec) -> false
+            codec.isNotBlank() && NerdStats.isLosslessMime(codec) -> answer?.isLossless ?: true
             else -> answer?.isLossless ?: track.isLossless
         }
         val headers = mergeOriginHeaders(resolvedUrl, answer?.headers)
@@ -409,7 +424,7 @@ class AddonSource(
         val headerErr = client.inspectAudioStream(
             streamUrl = resolvedUrl,
             headers = headers,
-            claimedCodec = codec,
+            claimedCodec = codec.ifBlank { null },
             claimedIsLossless = inferredLossless,
         )
         if (headerErr != null) {
@@ -420,23 +435,31 @@ class AddonSource(
                 hardReject = headerErr.isRejected,
             )
         }
-        if (!inferredLossless && answer?.isDolbyAtmos != true) {
+        // Reject only when the addon explicitly returns a known lossy codec instead of lossless.
+        // Healthy addons that omit format metadata in JSON (or serve valid audio bytes) are allowed.
+        val hasExplicitLossyCodec = codec.isNotBlank() && NerdStats.isKnownLossyMime(codec)
+        if (!inferredLossless && answer?.isDolbyAtmos != true && hasExplicitLossyCodec) {
             return StreamProbeOutcome(
                 resolvedUrl = resolvedUrl,
                 errorHealth = SourceHealth.Rejected("Addon returned lossy audio (${codec.uppercase(Locale.ROOT)}), not Lossless"),
             )
         }
-        val codecBadge = NerdStats.codecLabel(codec) ?: codec.uppercase(Locale.ROOT)
-        observedLossless = inferredLossless
+        val codecBadge = codec.takeIf { it.isNotBlank() }?.let { NerdStats.codecLabel(it) ?: it.uppercase(Locale.ROOT) }
+        observedLossless = inferredLossless || (!hasExplicitLossyCodec && answer?.isDolbyAtmos != true)
         if (answer?.isDolbyAtmos == true || track.isDolbyAtmos) {
             observedDolbyAtmos = true
         }
         if (track.isHiRes || (answer?.bits ?: 0) > 16 || (answer?.sampleRateHz ?: 0) > 48_000) {
             observedHiRes = true
         }
+        val verifiedDetail = when {
+            codecBadge != null && (inferredLossless || !hasExplicitLossyCodec) -> "$baseLabel · Lossless ($codecBadge) verified"
+            answer?.isDolbyAtmos == true -> "$baseLabel · Dolby Atmos verified"
+            else -> "$baseLabel · Audio stream verified"
+        }
         return StreamProbeOutcome(
             resolvedUrl = resolvedUrl,
-            okHealth = SourceHealth.Ok("$baseLabel · Lossless ($codecBadge) verified"),
+            okHealth = SourceHealth.Ok(verifiedDetail),
         )
     }
 

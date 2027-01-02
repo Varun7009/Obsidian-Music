@@ -142,8 +142,9 @@ private const val STORY_DYNAMIC_STAGGER_STEPS = 3
 private const val STORY_DYNAMIC_STAGGER_FRAC = 0.065f
 private const val STORY_SCROLL_LEAD_MIN_MS = 300L
 private const val STORY_SCROLL_LEAD_MAX_MS = 480L
-private val STORY_GLOW_ROOM = 8.dp
-private val STORY_WIPE_FEATHER = 26.dp
+private val STORY_GLOW_ROOM = 12.dp
+private val STORY_GLOW_RADIUS = 7.dp
+private val STORY_WIPE_FEATHER = 28.dp
 
 internal class StoryScrollRun(val id: Int, val deltaPx: Float, val durationMs: Int, val steps: Int, val staggerFrac: Float) {
     val spanMs: Float get() = durationMs * (1f + staggerFrac * steps)
@@ -582,12 +583,12 @@ private fun StorySweptListLyrics(
     isClassic: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val activeIdx by remember(rows) {
+    val activeIdx by remember(rows, positionProvider) {
         derivedStateOf(structuralEqualityPolicy()) {
             storyActiveRowIndex(rows, positionProvider())
         }
     }
-    val leadIdx by remember(rows) {
+    val leadIdx by remember(rows, positionProvider) {
         derivedStateOf(structuralEqualityPolicy()) {
             val now = positionProvider()
             storyActiveRowIndex(rows, now + storyScrollLeadMs(rows, now))
@@ -719,7 +720,7 @@ private fun StorySweptListLyrics(
                     label = "story_row_scale",
                 )
                 val glowAlpha by animateFloatAsState(
-                    targetValue = if (!isClassic && isActive && !reducedEffects) 0.56f else 0f,
+                    targetValue = if (!isClassic && isActive && !reducedEffects) 0.62f else 0f,
                     animationSpec = tween(420),
                     label = "story_row_glow",
                 )
@@ -830,7 +831,8 @@ private fun StoryDynamicGapDots(
 
 /**
  * Pixel-accurate feathered karaoke sweep across `TextLayoutResult`, matching DynamicLyricsView:
- * unsung base layer + optional blooming active glow + bright white layer swept with soft feather edge.
+ * unsung base layer + post-sweep blurred active glow layer (never clipped by clipRect) +
+ * crisp bright white swept layer with a soft horizontal feather edge.
  */
 @Composable
 private fun StoryFeatheredSweptLine(
@@ -850,35 +852,75 @@ private fun StoryFeatheredSweptLine(
         label = "story_swept_dim",
     )
 
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .padding(STORY_GLOW_ROOM)
-            .graphicsLayer {
-                translationY = if (!isActive) 0f else {
-                    val span = (row.endMs - row.startMs).coerceAtLeast(1L)
-                    val p = ((positionProvider() - row.startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                    -sin((p * PI).coerceIn(0.0, PI)).toFloat() * risePx
-                }
-            },
-    ) {
+    val riseModifier = Modifier.graphicsLayer {
+        translationY = if (!isActive) 0f else {
+            val span = (row.endMs - row.startMs).coerceAtLeast(1L)
+            val p = ((positionProvider() - row.startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+            -sin((p * PI).coerceIn(0.0, PI)).toFloat() * risePx
+        }
+    }
+
+    Box(modifier = modifier) {
         // 1. Dim unsung base layer
         Text(
             text = row.text,
             style = style,
             color = Color.White.copy(alpha = dimAlpha),
             onTextLayout = { layout = it },
+            modifier = Modifier
+                .padding(STORY_GLOW_ROOM)
+                .then(riseModifier),
         )
 
-        // 2. Bright white sung layer with crisp bounded shadow glow & smooth horizontal feather
-        // (avoids BlurredEdgeTreatment.Unbounded layer expansion that shifts PixelCopy bounds).
+        // 2. Soft post-sweep glow layer: mask FIRST, THEN blur inside generous room padding
+        // so the glow spreads smoothly past lineLeft/top/bottom/right with ZERO blocky cuts.
+        // Uses Bounded Rectangle edge treatment to preserve exact PixelCopy export bounds.
+        if (glowAlpha > 0.01f) {
+            val canRenderBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            Text(
+                text = row.text,
+                style = if (canRenderBlur) style else style.copy(
+                    shadow = Shadow(
+                        color = Color.White.copy(alpha = glowAlpha),
+                        offset = Offset.Zero,
+                        blurRadius = 18f,
+                    ),
+                ),
+                color = Color.White,
+                modifier = Modifier
+                    .graphicsLayer { alpha = glowAlpha }
+                    .then(
+                        if (canRenderBlur) {
+                            Modifier.blur(
+                                radius = STORY_GLOW_RADIUS,
+                                edgeTreatment = BlurredEdgeTreatment.Rectangle,
+                            )
+                        } else Modifier
+                    )
+                    .padding(STORY_GLOW_ROOM)
+                    .then(riseModifier)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        val pos = positionProvider()
+                        when {
+                            pos >= row.endMs || isSung -> drawContent()
+                            pos <= row.startMs -> Unit
+                            else -> layout?.let {
+                                storySweepClip(it, storyRevealedChars(row, pos), feather = true)
+                            }
+                        }
+                    },
+            )
+        }
+
+        // 3. Crisp bright white sung layer (no shadow here, so clipRect never slices a glow halo)
         Text(
             text = row.text,
-            style = if (glowAlpha > 0.02f) {
-                style.copy(shadow = Shadow(color = Color.White.copy(alpha = glowAlpha), offset = Offset.Zero, blurRadius = 16f))
-            } else style,
+            style = style,
             color = Color.White,
             modifier = Modifier
+                .padding(STORY_GLOW_ROOM)
+                .then(riseModifier)
                 .graphicsLayer {
                     compositingStrategy = if (isActive) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                 }
@@ -927,16 +969,18 @@ private fun ContentDrawScope.storySweepClip(
         val top = layout.getLineTop(visualLine)
         val bottom = layout.getLineBottom(visualLine)
 
-        clipRect(left = lineLeft, top = top, right = right, bottom = bottom) {
+        // Extend slightly past lineLeft so glyphs starting at x=0 never clip anti-aliased edges.
+        val clipLeft = (lineLeft - 2f).coerceAtLeast(0f)
+        clipRect(left = clipLeft, top = top, right = right, bottom = bottom) {
             this@storySweepClip.drawContent()
         }
         if (feather && cut) {
-            clipRect(left = lineLeft, top = top, right = right, bottom = bottom) {
+            clipRect(left = clipLeft, top = top, right = right, bottom = bottom) {
                 drawRect(
                     brush = Brush.horizontalGradient(
                         0f to Color.White,
                         1f to Color.Transparent,
-                        startX = (right - featherPx).coerceAtLeast(lineLeft),
+                        startX = (right - featherPx).coerceAtLeast(clipLeft),
                         endX = right,
                     ),
                     blendMode = BlendMode.DstIn,

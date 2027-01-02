@@ -58,8 +58,12 @@ class YouTubeSource : MusicSource {
                 )
             val chosen = sortedStreams.firstOrNull { stream ->
                 val candidateUrl = stream.content ?: return@firstOrNull false
-                StreamHealthProber.probe(candidateUrl, allowVideoMime = false) == StreamHealthProber.Verdict.OK
-            } ?: sortedStreams.firstOrNull()
+                when (StreamHealthProber.probe(candidateUrl, allowVideoMime = false)) {
+                    StreamHealthProber.Verdict.RATE_LIMITED -> return@withContext null
+                    StreamHealthProber.Verdict.REFUSED -> false
+                    else -> true
+                }
+            }
             val fallbackVideo = if (chosen == null) {
                 extractor.videoStreams.firstOrNull { it.isVideoOnly == false && !it.content.isNullOrBlank() }
             } else null
@@ -81,6 +85,7 @@ class YouTubeSource : MusicSource {
                 sourceConfigId = configId
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             ObsidianLog.w(TAG, "YouTube stream extraction failed for $trackId: ${e.message}")
             null
         }

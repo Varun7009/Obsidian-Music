@@ -33,18 +33,18 @@ class AddonClientAndModelsTest {
 
         client.recordFailure(AddonClient.HttpStatusException(403, "HTTP 403 searching addon"), nowMs = t0)
         assertTrue(client.isCoolingDown(t0 + 10_000L))
-        assertTrue(client.isCoolingDown(t0 + 299_000L))
-        assertFalse(client.isCoolingDown(t0 + 300_001L))
+        assertTrue(client.isCoolingDown(t0 + 59_000L))
+        assertFalse(client.isCoolingDown(t0 + 60_001L))
 
-        // Consecutive 401/403 failures escalate backoff (5m -> 15m -> 30m) until a request succeeds
-        client.recordFailure(AddonClient.HttpStatusException(401, "HTTP 401 searching addon"), nowMs = t0 + 301_000L)
-        assertEquals(401, client.authRejectionCode(t0 + 400_000L))
-        assertTrue(client.isCoolingDown(t0 + 301_000L + 899_000L))
-        assertFalse(client.isCoolingDown(t0 + 301_000L + 900_001L))
+        // Consecutive 401/403 failures escalate backoff (1m -> 3m -> 10m) until a request succeeds
+        client.recordFailure(AddonClient.HttpStatusException(401, "HTTP 401 searching addon"), nowMs = t0 + 61_000L)
+        assertEquals(401, client.authRejectionCode(t0 + 70_000L))
+        assertTrue(client.isCoolingDown(t0 + 61_000L + 179_000L))
+        assertFalse(client.isCoolingDown(t0 + 61_000L + 180_001L))
 
-        client.recordFailure(AddonClient.HttpStatusException(401, "HTTP 401 searching addon"), nowMs = t0 + 1_300_000L)
-        assertTrue(client.isCoolingDown(t0 + 1_300_000L + 1_799_000L))
-        assertFalse(client.isCoolingDown(t0 + 1_300_000L + 1_800_001L))
+        client.recordFailure(AddonClient.HttpStatusException(401, "HTTP 401 searching addon"), nowMs = t0 + 300_000L)
+        assertTrue(client.isCoolingDown(t0 + 300_000L + 599_000L))
+        assertFalse(client.isCoolingDown(t0 + 300_000L + 600_001L))
 
         assertEquals(
             "https://mirror.example/v1?token=secret123&u=demo",

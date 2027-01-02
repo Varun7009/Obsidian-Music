@@ -39,9 +39,9 @@ object JioSaavnService {
     internal const val FAILURE_THRESHOLD = 3
 
     private val httpClient = com.varun.obsidian.core.network.NetworkModule.sharedClient.newBuilder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
         .build()
 
     @Volatile private var cooldownUntilMs = 0L

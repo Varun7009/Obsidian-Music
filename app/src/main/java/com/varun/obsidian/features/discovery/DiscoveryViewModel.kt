@@ -15,7 +15,10 @@ import com.varun.obsidian.core.sources.TrackMatcher
 import com.varun.obsidian.core.sources.SourceStream
 import com.varun.obsidian.core.utils.ObsidianLog
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import com.varun.obsidian.core.data.local.HistoryDao
 import com.varun.obsidian.core.network.LyricsRepository
@@ -72,6 +75,15 @@ internal data class DiscoveryState(
     val following: Boolean = false,
 )
 
+internal data class StoryLyricsState(
+    val videoId: String = "",
+    val lines: List<com.varun.obsidian.core.music.LyricLine> = emptyList(),
+    val matchedSource: com.varun.obsidian.core.music.lyrics.LyricsSource? = null,
+    val providerStates: Map<com.varun.obsidian.core.music.lyrics.LyricsSource, com.varun.obsidian.core.music.lyrics.LyricsProviderState> = emptyMap(),
+    val loading: Boolean = false,
+    val completed: Boolean = false,
+)
+
 @HiltViewModel
 internal class DiscoveryViewModel @Inject constructor(
     private val homeDao: HomeDao,
@@ -88,9 +100,31 @@ internal class DiscoveryViewModel @Inject constructor(
 ) : ViewModel() {
     private val _state = MutableStateFlow(DiscoveryState())
     val state = _state.asStateFlow()
+    private val _storyLyrics = MutableStateFlow(StoryLyricsState())
+    val storyLyrics = _storyLyrics.asStateFlow()
+    private var storyLyricsJob: Job? = null
+    private var storyLyricsTrackId: String? = null
     val playlists = library.allPlaylists
     val normalPlayback = playback.playbackState
-    val motionArtworkEnabled = preferences.showCanvasFlow
+    val motionArtworkEnabled = kotlinx.coroutines.flow.combine(
+        preferences.showCanvasFlow,
+        preferences.canvasOverCellularFlow,
+        preferences.meteredConnectionFlow,
+    ) { show, cellular, metered ->
+        com.varun.obsidian.core.data.repository.SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(
+            showCanvas = show,
+            canvasOverCellular = cellular,
+            meteredConnection = metered,
+        )
+    }.stateIn(
+        viewModelScope,
+        kotlinx.coroutines.flow.SharingStarted.Eagerly,
+        com.varun.obsidian.core.data.repository.SpotifyRepository.isAnimatedArtworkAllowedOnNetwork(
+            showCanvas = preferences.showCanvas,
+            canvasOverCellular = preferences.canvasOverCellular,
+            meteredConnection = preferences.meteredConnection,
+        ),
+    )
     val audioEffectConfigFlow = preferences.spatial8dReverbConfigFlow
     fun currentAudioEffectConfig(): com.varun.obsidian.core.audio.Spatial8dReverbConfig =
         audioEffectConfigFlow.value
@@ -135,6 +169,7 @@ internal class DiscoveryViewModel @Inject constructor(
     private var topicIndex = discoveryTopics.indices.random()
     private var pendingReset = false
     private var artistSeed: String? = null
+    private val followedDisplayNames = mutableMapOf<String, String>()
     private val topicSettings = context.getSharedPreferences("discover_topics", Context.MODE_PRIVATE)
     private val _topicWeights = MutableStateFlow<Map<String, Int>>(emptyMap())
     val topicWeights = _topicWeights.asStateFlow()
@@ -203,7 +238,7 @@ internal class DiscoveryViewModel @Inject constructor(
         searchJob = viewModelScope.launch {
             if (!submit) delay(220)
             val outcome = try {
-                withTimeoutOrNull(10_000L) { rankedSongSearch.searchSongs(trimmed) }
+                withTimeoutOrNull(10_000L) { rankedSongSearch.searchSongs(trimmed, songsOnly = true) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -245,7 +280,6 @@ internal class DiscoveryViewModel @Inject constructor(
         ranking?.cancel()
         pendingReset = false
         val currentList = _state.value.tracks
-        val firstUnseen = furthest + 1
         val existing = currentList.indexOfFirst { it.videoId == track.videoId }
         val targetIndex: Int
         if (existing >= 0) {
@@ -258,13 +292,10 @@ internal class DiscoveryViewModel @Inject constructor(
             furthest = if (insertAt <= furthest) furthest + 1 else insertAt
             _state.update { it.copy(tracks = updated, noNewTracks = false) }
         }
-        val pinned = _state.value.tracks
-        for (i in minOf(firstUnseen, targetIndex)..furthest.coerceAtMost(pinned.lastIndex)) {
-            val item = pinned[i]
-            shownIds += item.videoId
-            shownRecords += recordingKey(item)
-            inventory.remove(item.videoId)
-        }
+        // Only mark the explicitly chosen song as shown/removed so skipped-over queued tracks stay intact.
+        shownIds += track.videoId
+        shownRecords += recordingKey(track)
+        inventory.remove(track.videoId)
         position = DiscoveryPosition(track.videoId, targetIndex)
         checkpoint = null
     }
@@ -280,6 +311,102 @@ internal class DiscoveryViewModel @Inject constructor(
 
     fun matchedLyricsSource(track: HomeTrack): com.varun.obsidian.core.music.lyrics.LyricsSource? =
         lyrics.getMatchedSourceForTrack(track.title, track.artist)
+
+    /**
+     * Triggers all enabled lyrics providers in parallel (e.g. immediately when tapping the
+     * Instagram button in Timeline) and live-selects the best synced lyrics — preferring
+     * genuine word-synced lyrics over line-synced lyrics.
+     */
+    fun prefetchStoryLyrics(track: HomeTrack, forceRefresh: Boolean = false) {
+        val current = _storyLyrics.value
+        if (!forceRefresh && storyLyricsTrackId == track.videoId) {
+            if (storyLyricsJob?.isActive == true || current.lines.isNotEmpty() || current.completed) {
+                return
+            }
+        }
+        storyLyricsJob?.cancel()
+        storyLyricsTrackId = track.videoId
+        _storyLyrics.value = StoryLyricsState(videoId = track.videoId, loading = true)
+
+        storyLyricsJob = viewModelScope.launch {
+            var bestLines: List<com.varun.obsidian.core.music.LyricLine> = emptyList()
+            var bestSource: com.varun.obsidian.core.music.lyrics.LyricsSource? = null
+            var bestIsWordSynced = false
+            val durationMs = track.durationSeconds.coerceAtLeast(0) * 1_000L
+
+            try {
+                val winner = lyrics.getAdvancedLyricsWithProgress(
+                    trackName = track.title,
+                    artistName = track.artist,
+                    durationMs = durationMs,
+                    videoId = track.videoId,
+                    onSourceStarted = { source ->
+                        if (storyLyricsTrackId != track.videoId) return@getAdvancedLyricsWithProgress
+                        _storyLyrics.update { st ->
+                            if (st.videoId != track.videoId) st
+                            else st.copy(providerStates = st.providerStates + (source to com.varun.obsidian.core.music.lyrics.LyricsProviderState.FETCHING))
+                        }
+                    },
+                    onSourceResult = { source, state, found ->
+                        if (storyLyricsTrackId != track.videoId) return@getAdvancedLyricsWithProgress
+                        val timed = found?.filter { !it.isBackground && it.text.isNotBlank() && it.startTimeMs >= 0L }.orEmpty()
+                        val hasTimed = timed.count { it.startTimeMs > 0L } >= 2
+                        val hasWordSync = timed.any { !it.wordsAreSynthetic && it.words.isNotEmpty() }
+                        val shouldPromote = when {
+                            !hasTimed -> false
+                            bestLines.isEmpty() -> true
+                            hasWordSync && !bestIsWordSynced -> true
+                            else -> false
+                        }
+                        if (shouldPromote) {
+                            bestLines = found.orEmpty()
+                            bestSource = source
+                            bestIsWordSynced = hasWordSync
+                        }
+                        _storyLyrics.update { st ->
+                            if (st.videoId != track.videoId) st
+                            else st.copy(
+                                lines = if (shouldPromote) bestLines else st.lines,
+                                matchedSource = if (shouldPromote) bestSource else st.matchedSource,
+                                providerStates = st.providerStates + (source to state),
+                            )
+                        }
+                    },
+                )
+                if (storyLyricsTrackId != track.videoId) return@launch
+                val finalLines = when {
+                    bestIsWordSynced && bestLines.isNotEmpty() -> bestLines
+                    winner.any { !it.wordsAreSynthetic && it.words.isNotEmpty() } -> winner
+                    bestLines.isNotEmpty() -> bestLines
+                    else -> winner
+                }
+                val finalSource = if (finalLines === winner) {
+                    lyrics.getMatchedSourceForTrack(track.title, track.artist) ?: bestSource
+                } else {
+                    bestSource ?: lyrics.getMatchedSourceForTrack(track.title, track.artist)
+                }
+                _storyLyrics.update { st ->
+                    if (st.videoId != track.videoId) st
+                    else st.copy(
+                        lines = finalLines,
+                        matchedSource = finalSource,
+                        loading = false,
+                        completed = true,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                ObsidianLog.w("DiscoveryStory", "Auto lyrics prefetch failed: ${err.javaClass.simpleName}")
+                if (storyLyricsTrackId == track.videoId) {
+                    _storyLyrics.update { st ->
+                        if (st.videoId != track.videoId) st
+                        else st.copy(loading = false, completed = true)
+                    }
+                }
+            }
+        }
+    }
 
     suspend fun fetchLyricsFromSource(
         track: HomeTrack,
@@ -348,6 +475,7 @@ internal class DiscoveryViewModel @Inject constructor(
             .apply()
     }
 
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun resume() {
         if (observer?.isActive == true) return
         observer = viewModelScope.launch {
@@ -381,22 +509,33 @@ internal class DiscoveryViewModel @Inject constructor(
                     .map { it.toDomainModel() } }
                 shelves.forEach { shelf -> add(shelf.tracks, discoveryTopic(shelf.title)) }
                 add(homeRepository.discoverFromPagedHome(), null)
-                combine(playlistDao.discoveryLibrary(), historyDao.getRecentHistory(-1), playlists) { rows, history, lists ->
+                combine(playlistDao.discoveryLibrary(), historyDao.getRecentHistory(400), playlists) { rows, history, lists ->
                     val signals = rows.map { DiscoveryAffinity(it.videoId, it.title, it.artist, it.liked, it.artistCollection, it.playlist) }
                     val recent = history.map { DiscoveryHistory(it.videoId, it.title, it.uploader, it.playCount) }
-                    val favorites = lists.mapNotNull { com.varun.obsidian.features.library.favoriteArtistKey(it) }.toSet()
+                    val favoriteEntries = lists.mapNotNull { entry ->
+                        com.varun.obsidian.features.library.favoriteArtistKey(entry)?.let { key ->
+                            key to com.varun.obsidian.features.library.favoriteArtistTitle(entry)
+                        }
+                    }
+                    val favorites = favoriteEntries.map { it.first }.toSet()
                     val next = DiscoveryProfile(signals, recent, favorites)
                     val labels = next.samples.mapNotNull { sample ->
                         (genreCache.getString(sample.id, null) ?: sample.topic)?.let { sample.id to it }
                     }.toMap()
-                    next to labels
-                }.flowOn(Dispatchers.Default).collect { (next, labels) ->
+                    Triple(next, labels, favoriteEntries.toMap())
+                }.debounce(250L).distinctUntilChanged { old, new ->
+                    old.first.knownIds == new.first.knownIds &&
+                        old.first.likes == new.first.likes &&
+                        old.first.followed == new.first.followed &&
+                        old.second == new.second
+                }.flowOn(Dispatchers.Default).collect { (next, labels, displayMap) ->
                     val before = profile
                     val first = before == null
                     val changed = before?.likes != next.likes
                     val newHistory = next.likes.isEmpty() && before?.samples?.firstOrNull() != next.samples.firstOrNull()
                     val added = next.followed - before?.followed.orEmpty()
                     profile = next
+                    displayMap.forEach { (k, title) -> followedDisplayNames[artistKey(k)] = title }
                     topics.putAll(labels)
                     if (first || changed || newHistory) seed = next.radioSeeds().firstOrNull()?.id
                     if (added.isNotEmpty()) artistSeed = added.first()
@@ -457,11 +596,20 @@ internal class DiscoveryViewModel @Inject constructor(
             (topic ?: discoveryTopic(track.title))?.let { topics.putIfAbsent(track.videoId, it) }
         }
         while (inventory.size > 300) {
-            val oldest = inventory.keys.first()
-            inventory.remove(oldest)
-            related.remove(oldest)
-            credits.remove(oldest)
-            if (oldest !in shownIds && oldest !in profile?.knownIds.orEmpty()) topics.remove(oldest)
+            val userProfile = profile
+            // Evict the lowest-affinity item instead of blindly dropping the oldest inserted song.
+            val evictKey = inventory.entries.minByOrNull { (id, item) ->
+                val artistScore = discoveryArtists(item.artist).maxOfOrNull { a ->
+                    val k = artistKey(a)
+                    (userProfile?.artistScores?.get(k) ?: 0) + (taste.artists[k] ?: 0)
+                } ?: 0
+                val topicScore = topics[id]?.let { taste.topics[it] ?: 0 } ?: 0
+                (related[id] ?: 0) + artistScore + topicScore
+            }?.key ?: inventory.keys.first()
+            inventory.remove(evictKey)
+            related.remove(evictKey)
+            credits.remove(evictKey)
+            if (evictKey !in shownIds && evictKey !in userProfile?.knownIds.orEmpty()) topics.remove(evictKey)
         }
     }
 
@@ -481,20 +629,10 @@ internal class DiscoveryViewModel @Inject constructor(
             mood.topics[topic] = (mood.topics[topic] ?: 0) + weight * 32
         }
         val previous = current
-        val waitForPersonalized = snapshot.tracks.isEmpty() && snapshot.loading && related.isEmpty() &&
-            (user.samples.isNotEmpty() || user.followed.isNotEmpty())
         ranking = viewModelScope.launch {
             val tail = withContext(Dispatchers.Default) {
                 rankDiscoveryTracks(pool, profile = user, taste = mood, topics = labels, excludedRecordings = recentKeys,
                     previous = previous, followingOnly = snapshot.following, related = similarity)
-            }
-            // Give a personal radio request a short head start if Home has no relevant opening song.
-            if (waitForPersonalized && tail.isNotEmpty()) {
-                val first = tail.first()
-                val match = discoveryArtists(first.artist).any {
-                    artistKey(it) in user.followed || artistKey(it) in user.artistScores
-                } || labels[first.videoId]?.let { it in user.styleScores(labels) } == true
-                if (!match) delay(850L)
             }
             if (reset && tail.isEmpty() && fetch?.isActive == true) return@launch
             if (reset && tail.isNotEmpty()) {
@@ -546,7 +684,10 @@ internal class DiscoveryViewModel @Inject constructor(
                 add(homeRepository.discoverFromPagedHome(), null)
                 val following = _state.value.following
                 val options = mutableListOf<Pair<String, String?>>()
-                fun artist(name: String) { options += ("$name songs" to null) }
+                fun artist(name: String) {
+                    val display = followedDisplayNames[artistKey(name)] ?: name
+                    options += ("$display songs" to null)
+                }
                 fun genre(name: String) { options += ("$name songs" to name) }
                 val styles = user.styleScores(topics)
                 val favorites = user.followed.shuffled()
@@ -600,12 +741,16 @@ internal class DiscoveryViewModel @Inject constructor(
                         options.distinctBy { it.first }
                     }
                 }
-                for ((query, topic) in chosen.take(2)) {
+                val maxQueries = if (following) 4 else 3
+                var attempted = 0
+                for ((query, topic) in chosen) {
+                    if (attempted >= maxQueries) break
+                    attempted++
                     val isRadio = query.startsWith("radio:")
                     val seedId = if (isRadio) query.substringAfter(':') else ""
                     val prevToken = if (isRadio) radioTokens[seedId] else null
                     val response = try {
-                        withTimeoutOrNull(5_000) {
+                        withTimeoutOrNull(9_000L) {
                             if (isRadio) music.getRadioTracks(seedId, continuationToken = prevToken)
                             else music.searchYouTubeMusic(query, filterParams = SearchFilter.SONGS.params)
                         }
@@ -676,9 +821,10 @@ internal class DiscoveryViewModel @Inject constructor(
         checkpoint = null
         val prior = current
         if (prior != null && index > furthest) {
-            taste.advance(prior, topics[prior.videoId], listenedMs, prior.videoId in engaged)
+            val activeClipMs = discoveryClipDurationMs(_clipSeconds.value)
+            taste.advance(prior, topics[prior.videoId], listenedMs, prior.videoId in engaged, activeClipMs)
             saveTaste()
-            if (listenedMs >= discoveryStrongListenMs(discoveryClipDurationMs(_clipSeconds.value))) {
+            if (listenedMs >= discoveryStrongListenMs(activeClipMs)) {
                 seed = prior.videoId
                 if (prior.videoId !in exhaustedRadios) queries.remove("radio:${prior.videoId}")
             }
@@ -731,13 +877,16 @@ internal class DiscoveryViewModel @Inject constructor(
         } else if (!streams.isBackgroundResolvePaused() && track.videoId !in checkedGenres) {
             viewModelScope.launch {
                 val genre = try {
-                    ArtworkUtils.fetchVerifiedCatalogMetadata(track.title, track.artist)?.genre?.let(::discoveryTopic)
+                    withTimeoutOrNull(5_000L) {
+                        ArtworkUtils.fetchVerifiedCatalogMetadata(track.title, track.artist)?.genre?.let(::discoveryTopic)
+                    }
                 } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                 checkedGenres += track.videoId
                 if (genre != null) {
                     topics[track.videoId] = genre
                     genreCache.edit().putString(track.videoId, genre).apply()
-                    taste.react(track, genre, 10)
+                    // Apply only the newly discovered topic weight — artist score was already added above.
+                    taste.topics[genre] = ((taste.topics[genre] ?: 0) + 10).coerceIn(-24, 24)
                     saveTaste()
                     preferredTopic = genre
                     rerank()
@@ -761,17 +910,23 @@ internal class DiscoveryViewModel @Inject constructor(
     private fun HomeTrack.target() = TrackMatcher.Target(title, artist, durationSeconds.takeIf { it > 0 })
 
     suspend fun resolveClip(
-        track: HomeTrack, attempt: Int, low: Boolean, preload: Boolean, saved: LongRange?,
+        track: HomeTrack,
+        attempt: Int,
+        low: Boolean,
+        preload: Boolean,
+        saved: LongRange?,
+        maxKbpsOverride: Int? = if (low) 96 else 160,
     ): DiscoveryClip? = withContext(Dispatchers.IO) {
         if (preload && streams.isBackgroundResolvePaused()) return@withContext null
         val clipMs = discoveryClipDurationMs(_clipSeconds.value)
         val customStart = customStartFor(track.videoId)
-        suspend fun detect() = resolveBestPartEvidence(track)
-        val evidence = if (!preload || (saved == null && customStart == null)) async { detect() } else null
+        val evidence = if (!preload || (saved == null && customStart == null)) {
+            async { resolveBestPartEvidence(track) }
+        } else null
         try {
             val source = withTimeoutOrNull(if (low) 16_000L else 12_000L) {
                 streams.getStream(track.videoId, track.target(), preferLocalDownload = attempt == 0,
-                    isUserInitiated = !preload, previewMaxKbps = if (low) 96 else 160)
+                    isUserInitiated = !preload, previewMaxKbps = maxKbpsOverride)
             } ?: return@withContext null
             val uri = Uri.parse(source.url)
             val duration = if (canReadDiscoveryAudio(uri.scheme, uri.authority)) {
@@ -781,10 +936,11 @@ internal class DiscoveryViewModel @Inject constructor(
                 ?: streams.getTarget(track.videoId)?.durationSec?.takeIf { it > 0 } ?: track.durationSeconds) * 1000L
             if (ms in 1 until clipMs) return@withContext null
             val usable = saved?.takeIf { (it.last - it.first) == clipMs && (ms <= 0L || it.last <= ms) }
+            // Keep pre-start wait tightly bounded so music starts promptly even on slow lyrics/heatmap links.
             val detected = when {
-                evidence != null -> evidence.await()
+                evidence != null -> withTimeoutOrNull(if (preload) 4_000L else 1_200L) { evidence.await() } ?: DiscoveryEvidence()
                 ms in 1 until BestPart.MIN_SONG_MS -> DiscoveryEvidence()
-                else -> detect()
+                else -> withTimeoutOrNull(if (preload) 4_000L else 1_200L) { resolveBestPartEvidence(track) } ?: DiscoveryEvidence()
             }
             val bestPart = if (ms > 0L) detected.pick(ms) else BestPartStart(0L, BestPartStart.Source.FALLBACK)
             val bestRange = if (ms > 0L) detected.range(ms, clipMs) else null
@@ -810,6 +966,12 @@ internal class DiscoveryViewModel @Inject constructor(
     fun rejectSource(track: HomeTrack, source: SourceStream) {
         if (source.url.startsWith("https://") || source.url.startsWith("http://"))
             streams.markStreamFailed(track.videoId, source.url)
+    }
+
+    fun onStreamRefused(track: HomeTrack, url: String, statusCode: Int) {
+        if (url.startsWith("https://") || url.startsWith("http://")) {
+            streams.onStreamHttpRefused(url, statusCode, track.videoId)
+        }
     }
 
     private val artworkLikesInFlight = mutableSetOf<String>()
@@ -866,6 +1028,7 @@ internal class DiscoveryViewModel @Inject constructor(
 
     private val portraitRequests = Semaphore(2)
     private val portraits = linkedMapOf<String, ArtistPortrait>()
+    private val portraitFailedAt = mutableMapOf<String, Long>()
 
     fun artistFor(track: HomeTrack, name: String): ArtistPortrait {
         val mapped = credits[track.videoId]?.get(normalizedArtistName(name))
@@ -876,6 +1039,10 @@ internal class DiscoveryViewModel @Inject constructor(
         val mapped = credits[track.videoId]?.get(normalizedArtistName(name))
         val key = mapped ?: artistKey(name)
         portraits[key]?.let { return@withPermit it.copy(name = name) }
+        val lastFail = portraitFailedAt[key]
+        if (lastFail != null && System.currentTimeMillis() - lastFail < 2L * 60_000L) {
+            return@withPermit ArtistPortrait(name, mapped ?: name)
+        }
         val rows = try {
             withTimeoutOrNull(3_500L) {
                 music.searchYouTubeMusic(name, filterParams = SearchFilter.ARTISTS.params).results
@@ -884,8 +1051,11 @@ internal class DiscoveryViewModel @Inject constructor(
         currentCoroutineContext().ensureActive()
         val result = matchDiscoveryArtist(name, mapped, rows.orEmpty())
         if (rows != null) {
+            portraitFailedAt.remove(key)
             if (portraits.size >= 160) portraits.remove(portraits.keys.first())
             portraits[key] = result
+        } else {
+            portraitFailedAt[key] = System.currentTimeMillis()
         }
         result
     }

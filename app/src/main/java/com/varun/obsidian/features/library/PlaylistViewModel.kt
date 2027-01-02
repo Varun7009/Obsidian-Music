@@ -271,12 +271,35 @@ class PlaylistViewModel @Inject constructor(
         }
     }
 
-    fun removeTracks(tracks: List<PlaylistTrackEntity>) {
+    fun removeTracks(
+        tracks: List<PlaylistTrackEntity>,
+        onPendingMediaDeletes: (List<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>) -> Unit = {},
+    ) {
         if (playlistId == -1L) return
+        val isDownloadFolder = _playlist.value?.isDownloadFolder == true
         viewModelScope.launch {
-            tracks.forEach { track ->
-                playlistRepository.removeTrackFromPlaylist(playlistId, track.videoId, track.id)
+            if (isDownloadFolder) {
+                val pending = mutableListOf<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>()
+                tracks.forEach { track ->
+                    pending += downloadRepository.deleteDownloadFromFolder(playlistId, track.videoId, track.id)
+                }
+                if (pending.isNotEmpty()) {
+                    onPendingMediaDeletes(pending)
+                }
+            } else {
+                tracks.forEach { track ->
+                    playlistRepository.removeTrackFromPlaylist(playlistId, track.videoId, track.id)
+                }
             }
+        }
+    }
+
+    fun finalizePendingMediaDeletes(
+        items: List<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>
+    ) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            downloadRepository.finalizePendingDeletes(items)
         }
     }
 
@@ -318,6 +341,7 @@ class PlaylistViewModel @Inject constructor(
                 thumbnailUrl = track.thumbnailUrl,
                 playlistName = folderName,
                 folderId = currentPlaylistId,
+                bypassRejectedCooldown = true,
                 onComplete = {
                     if (currentPlaylistId != -1L) {
                         downloadRepository.reconcileFolderSyncState(currentPlaylistId)

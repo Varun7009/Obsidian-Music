@@ -33,6 +33,7 @@ fun LiquidSelectionPill(
     modifier: Modifier = Modifier
 ) {
     val validItemCount = itemCount.coerceAtLeast(1)
+    val dirSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
 
     if (ObsidianChrome.lightMode) {
         // One stable opaque layer during rest, drag and settle. Avoid a threshold-gated
@@ -42,7 +43,7 @@ fun LiquidSelectionPill(
                 .fillMaxHeight()
                 .fillMaxWidth(1f / validItemCount)
                 .graphicsLayer {
-                    translationX = size.width * motion.position
+                    translationX = dirSign * size.width * motion.position
                     scaleX = (1f + 0.035f * motion.liftX) * (1f + 0.65f * motion.deviation)
                     scaleY = (1f + 0.035f * motion.liftY) * (1f - 0.65f * motion.deviation)
                 }
@@ -63,8 +64,8 @@ fun LiquidSelectionPill(
             .fillMaxHeight()
             .fillMaxWidth(1f / validItemCount)
             .graphicsLayer {
-                // Translation across tabs in tab coordinates
-                translationX = size.width * motion.position
+                // Translation across tabs in tab coordinates (mirrored cleanly for RTL)
+                translationX = dirSign * size.width * motion.position
 
                 // Liquid deformation:
                 // liftX and liftY expand the pill outward on touch/travel

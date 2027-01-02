@@ -69,6 +69,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.platform.LocalConfiguration
 import com.varun.obsidian.core.utils.landscapeSafeHorizontalPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -480,6 +481,7 @@ fun HomeScreen(
     val offlineDownloadedPlaylists by viewModel.offlineDownloadedPlaylists.collectAsStateWithLifecycle()
 
     var showLoginDialog by remember { mutableStateOf(false) }
+    var showPlaybackSmoothnessTip by remember { mutableStateOf(viewModel.shouldShowPlaybackSmoothnessTip()) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -832,6 +834,14 @@ fun HomeScreen(
             )
         }
 
+        PlaybackSmoothnessTipDialog(
+            visible = showPlaybackSmoothnessTip && !showLoginDialog,
+            onConfirm = {
+                viewModel.markPlaybackSmoothnessTipSeen()
+                showPlaybackSmoothnessTip = false
+            }
+        )
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -841,6 +851,224 @@ fun HomeScreen(
     }
 }
 
+
+@Composable
+private fun PlaybackSmoothnessTipDialog(
+    visible: Boolean,
+    onConfirm: () -> Unit,
+) {
+    var isDialogWindowPresent by remember { mutableStateOf(visible) }
+    var isVisible by remember { mutableStateOf(false) }
+    var remainingSeconds by remember { androidx.compose.runtime.mutableIntStateOf(3) }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            remainingSeconds = 3
+            isDialogWindowPresent = true
+            androidx.compose.runtime.withFrameNanos { }
+            isVisible = true
+            while (remainingSeconds > 0) {
+                kotlinx.coroutines.delay(1_000L)
+                remainingSeconds--
+            }
+        } else {
+            isVisible = false
+            kotlinx.coroutines.delay(240L)
+            isDialogWindowPresent = false
+        }
+    }
+
+    if (!isDialogWindowPresent) return
+
+    val canDismiss = remainingSeconds == 0
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        if (window != null) {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.setBackgroundBlurRadius(80)
+            }
+        }
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { if (canDismiss) onConfirm() },
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = canDismiss,
+            dismissOnClickOutside = false,
+        )
+    ) {
+        val cardShape = RoundedCornerShape(32.dp)
+        val cardBg = ObsidianChrome.neutral(Color.Black, com.varun.obsidian.core.components.LightModalStyle.surface)
+        val cardBorder = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), com.varun.obsidian.core.components.LightModalStyle.border)
+        val titleColor = ObsidianChrome.neutral(Color.White, com.varun.obsidian.core.components.LightModalStyle.title)
+        val bodyColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.78f), com.varun.obsidian.core.components.LightModalStyle.supporting)
+        val quietColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.52f), com.varun.obsidian.core.components.LightModalStyle.quiet)
+        val iconBadgeBg = ObsidianChrome.neutral(Color(0xFF1A1A1F), Color(0xFFEDE8DF))
+        val calloutBg = ObsidianChrome.neutral(Color(0xFF141418), com.varun.obsidian.core.components.LightModalStyle.disabled)
+        val buttonBg = ObsidianChrome.neutral(Color.White, com.varun.obsidian.core.components.LightModalStyle.title)
+        val buttonText = ObsidianChrome.neutral(Color.Black, Color.White)
+        val disabledBtnBg = ObsidianChrome.neutral(Color.White.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.08f))
+        val disabledBtnText = ObsidianChrome.neutral(Color.White.copy(alpha = 0.55f), com.varun.obsidian.core.components.LightModalStyle.quiet)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.42f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = canDismiss,
+                    onClick = onConfirm
+                )
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = isVisible,
+                enter = fadeIn(tween(240)) + androidx.compose.animation.scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
+                ),
+                exit = fadeOut(tween(180)) + androidx.compose.animation.scaleOut(
+                    targetScale = 0.94f,
+                    animationSpec = tween(180)
+                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
+                        .clip(cardShape)
+                        .background(cardBg)
+                        .border(1.dp, cardBorder, cardShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .padding(horizontal = 24.dp, vertical = 24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(iconBadgeBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = titleColor,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = "Smooth Playback Tip",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp
+                            ),
+                            color = titleColor,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = "For the smoothest, uninterrupted listening, we recommend Standard/Original audio instead of Lossless addons or Native Lossless.",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp
+                            ),
+                            color = bodyColor,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(calloutBg)
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = "Lossless streams use more data and rely on external provider servers. On slower internet or busy servers, tracks may buffer longer or occasionally play silent audio.",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                ),
+                                color = bodyColor,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = "You can change audio quality or addons anytime in Settings → Audio Quality.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            ),
+                            color = quietColor,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .clip(CircleShape)
+                                .background(if (canDismiss) buttonBg else disabledBtnBg)
+                                .then(
+                                    if (canDismiss) {
+                                        Modifier
+                                            .pressableScale(0.96f)
+                                            .clickable(onClick = onConfirm)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AnimatedContent(
+                                targetState = remainingSeconds,
+                                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                                label = "playback_tip_countdown"
+                            ) { sec ->
+                                Text(
+                                    text = if (sec > 0) "OK (${sec}s)" else "OK",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp
+                                    ),
+                                    color = if (sec > 0) disabledBtnText else buttonText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun SearchPlayingBars(modifier: Modifier = Modifier) {

@@ -2,9 +2,12 @@ package com.varun.obsidian.features.discovery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.zIndex
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.varun.obsidian.core.utils.ArtworkUtils
 import androidx.compose.material.icons.rounded.Tune
@@ -72,19 +75,23 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import com.varun.obsidian.core.components.ObsidianDialog
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.HourglassEmpty
 import com.varun.obsidian.features.home.domain.model.HomeTrack
 import com.varun.obsidian.theme.obsidian
 import kotlin.math.abs
 
-internal fun discoveryPullCommits(x: Float, y: Float, threshold: Float): Boolean =
-    x <= -threshold && -x >= abs(y) * 1.55f
+internal fun discoveryPullCommits(x: Float, y: Float, threshold: Float, isRtl: Boolean = false): Boolean {
+    val inward = if (isRtl) x else -x
+    return inward >= threshold && inward >= abs(y) * 1.55f
+}
 
 @Composable
 internal fun DiscoveryEdgeHandle(modifier: Modifier = Modifier, onOpen: () -> Unit) {
     val open by rememberUpdatedState(onOpen)
     val colors = MaterialTheme.obsidian
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp)
     Box(
         modifier.size(52.dp, 52.dp)
@@ -94,7 +101,7 @@ internal fun DiscoveryEdgeHandle(modifier: Modifier = Modifier, onOpen: () -> Un
                 role = Role.Button
                 onClick("Open Discover") { open(); true }
             }
-            .pointerInput(Unit) {
+            .pointerInput(isRtl) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     var allowed = true
@@ -105,13 +112,14 @@ internal fun DiscoveryEdgeHandle(modifier: Modifier = Modifier, onOpen: () -> Un
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                         if (change.isConsumed) break
                         val delta = change.position - down.position
+                        val inward = if (isRtl) delta.x else -delta.x
                         if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
-                            if (delta.x < 0f && -delta.x > abs(delta.y) * 1.55f) dragging = true
+                            if (inward > 0f && inward > abs(delta.y) * 1.55f) dragging = true
                             else allowed = false
                         }
                         if (allowed && dragging) {
                             change.consume()
-                            if (!opened && discoveryPullCommits(delta.x, delta.y, threshold)) {
+                            if (!opened && discoveryPullCommits(delta.x, delta.y, threshold, isRtl)) {
                                 opened = true
                                 open()
                             }
@@ -130,7 +138,12 @@ internal fun DiscoveryEdgeHandle(modifier: Modifier = Modifier, onOpen: () -> Un
                 .border(1.dp, colors.textTertiary.copy(alpha = 0.32f), shape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.KeyboardArrowLeft, null, tint = colors.textPrimary, modifier = Modifier.size(22.dp))
+            Icon(
+                Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                null,
+                tint = colors.textPrimary,
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }
@@ -208,13 +221,14 @@ internal fun DiscoveryReel(
             pendingJumpTrackId = null
         }
     }
-    LaunchedEffect(settledTrack?.videoId, pager.isScrollInProgress, lifecycleState, profileTrack, artistTrack) {
+    LaunchedEffect(settledTrack?.videoId, pager.isScrollInProgress, lifecycleState, profileTrack, artistTrack, preview.playing, preview.failed) {
         val track = settledTrack ?: return@LaunchedEffect
         if (pager.isScrollInProgress || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
         val expanded = profileTrack != null || artistTrack != null
+        if (!expanded && !preview.playing && !preview.failed) return@LaunchedEffect
         if (!expanded) kotlinx.coroutines.delay(if (preview.lowBandwidth) 750 else 320)
         val names = viewModel.artistsFor(track)
-        for (name in if (expanded) names else names.take(5)) {
+        for (name in if (expanded) names else names.take(2)) {
             if (photos[name]?.thumbnail == null) launch {
                 photos[name] = viewModel.resolvePortrait(track, name)
             }
@@ -239,12 +253,21 @@ internal fun DiscoveryReel(
         if (!pager.isScrollInProgress && !state.loading) viewModel.approachEnd(pager.settledPage)
     }
     var failures by remember(pager) { mutableIntStateOf(0) }
+    var lastAutoSkippedFrom by remember(pager) { mutableStateOf<String?>(null) }
+    LaunchedEffect(settledTrack?.videoId) {
+        val id = settledTrack?.videoId
+        if (id != null && id != lastAutoSkippedFrom) {
+            failures = 0
+        }
+        lastAutoSkippedFrom = null
+    }
     LaunchedEffect(preview.failed, preview.playing, nextTrack?.videoId, actionPanelOpen, pager.isScrollInProgress, lifecycleState) {
         if (preview.playing) failures = 0
         if (preview.failed && nextTrack != null && !actionPanelOpen && !pager.isScrollInProgress &&
             failures < 2 && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
             kotlinx.coroutines.delay(1000)
             failures++
+            lastAutoSkippedFrom = nextTrack.videoId
             pager.scrollToPage(pager.settledPage + 1)
         }
     }
@@ -413,15 +436,6 @@ internal fun DiscoveryReel(
                     }
                 }
             }
-            message?.let { notice ->
-                LaunchedEffect(notice) {
-                    kotlinx.coroutines.delay(2300)
-                    message = null
-                }
-                Text(notice, color = Color.White, style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 78.dp)
-                        .clip(CircleShape).background(Color(0xEC484851)).padding(horizontal = 18.dp, vertical = 12.dp))
-            }
             if (preferences && !timelineOpen) {
                 val weights by viewModel.topicWeights.collectAsStateWithLifecycle()
                 DiscoveryPreferencesDarkOverlay(
@@ -445,7 +459,10 @@ internal fun DiscoveryReel(
                         clipSeconds = clipSeconds,
                         reducedEffects = reducedEffects,
                         onResetTimeline = preview.resetTimeline,
-                        onOpenInstagramStory = { storyOpen = true },
+                        onOpenInstagramStory = {
+                            viewModel.prefetchStoryLyrics(activeTrack)
+                            storyOpen = true
+                        },
                         onBack = { timelineOpen = false },
                     )
                 } else {
@@ -466,6 +483,84 @@ internal fun DiscoveryReel(
                     )
                 } else {
                     LaunchedEffect(Unit) { storyOpen = false }
+                }
+            }
+            // Drawn above Discovery overlays (preferences, timeline, Story Composer) so every alert is visible.
+            message?.let { notice ->
+                val isSavedGallery = notice.startsWith("Saved to Gallery", ignoreCase = true)
+                LaunchedEffect(notice) {
+                    kotlinx.coroutines.delay(if (isSavedGallery) 4500 else 3000)
+                    message = null
+                }
+                if (isSavedGallery) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(20f)
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { message = null },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xF5191B23))
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                .padding(horizontal = 26.dp, vertical = 15.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color(0xFF4ADE80),
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = notice,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else {
+                    val isSuccess = notice.startsWith("Saved", ignoreCase = true) ||
+                        notice.startsWith("Added", ignoreCase = true)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .zIndex(10f)
+                            .statusBarsPadding()
+                            .padding(top = 70.dp, start = 20.dp, end = 20.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xF21A1C22))
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                    ) {
+                        if (isSuccess) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color(0xFF4ADE80),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Text(
+                            text = notice,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             profileTrack?.let { track ->
@@ -530,10 +625,14 @@ internal fun DiscoveryReel(
                     }
                     TextButton(onClick = {
                         moreTrack = null
+                        val nextTargetId = visibleTracks.getOrNull(pager.settledPage + 1)?.videoId
                         viewModel.lessLike(track)
                         scope.launch {
                             kotlinx.coroutines.delay(150)
-                            if (pager.settledPage + 1 < pager.pageCount) pager.scrollToPage(pager.settledPage + 1)
+                            val targetIdx = nextTargetId?.let { id ->
+                                latestDecks.tracks.indexOfFirst { it.videoId == id }
+                            }?.takeIf { it >= 0 } ?: (pager.settledPage + 1)
+                            if (targetIdx < pager.pageCount) pager.scrollToPage(targetIdx)
                         }
                     }, modifier = Modifier.fillMaxWidth()) {
                         Text("Not interested", color = ink, modifier = Modifier.fillMaxWidth())
@@ -550,6 +649,7 @@ internal fun DiscoveryReel(
                             TextButton(onClick = {
                                 downloadTrack = null
                                 downloadActions.startDownload(folder.id, track.videoId, track.title, track.artist, track.thumbnailUrl)
+                                message = "Downloading to ${folder.name}…"
                             }, modifier = Modifier.fillMaxWidth()) {
                                 Text(folder.name, color = ink, modifier = Modifier.fillMaxWidth())
                             }
@@ -735,14 +835,18 @@ private fun DiscoveryCard(
     ) {
         val artworkSize = minOf(maxWidth * 0.78f, maxHeight * 0.55f, 420.dp)
         val action = discoveryGlass(backdrop)
+        val context = LocalContext.current
         // Keep buttons outside the sampled layer to prevent recursive blur and feedback.
         val hdArtwork = remember(track.thumbnailUrl) {
             ArtworkUtils.getUltraArtworkUrl(track.thumbnailUrl)?.takeIf { it.isNotBlank() } ?: track.thumbnailUrl
         }
+        val blurBgArtwork = remember(context, track.thumbnailUrl) {
+            ArtworkUtils.buildFastThumbnailModel(context, track.thumbnailUrl, sizePx = 220)
+        }
         Box(Modifier.fillMaxSize().then(if (backdrop == null) Modifier else Modifier.backdropSource(backdrop))) {
-            if (hdArtwork.isNotBlank()) {
+            if (blurBgArtwork != null || hdArtwork.isNotBlank()) {
                 AsyncImage(
-                    model = hdArtwork, contentDescription = null, contentScale = ContentScale.Crop,
+                    model = blurBgArtwork ?: hdArtwork, contentDescription = null, contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize().then(if (reducedEffects) Modifier else Modifier.blur(28.dp)),
                 )
             }
@@ -763,7 +867,11 @@ private fun DiscoveryCard(
                     .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp)),
             )
             if (motionArtworkUrl != null) {
-                ArtistCanvasPlayer(videoUrl = motionArtworkUrl, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)))
+                ArtistCanvasPlayer(
+                    videoUrl = motionArtworkUrl,
+                    isPlaying = preview?.playing == true,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)),
+                )
             }
             }
         }

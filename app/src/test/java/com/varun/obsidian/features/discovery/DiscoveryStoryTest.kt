@@ -150,4 +150,70 @@ class DiscoveryStoryTest {
         DiscoveryStoryExporter.applyStoryPcmAutomixFade(endPcm, 48_000, 1, startPtsMs = 10_000L, clipDurationMs = 10_000L)
         assertEquals(0, ((endPcm[1].toInt() shl 8) or (endPcm[0].toInt() and 0xFF)).toShort().toInt())
     }
+
+    @Test
+    fun chunkSizeNeverOverflowsAndAudioHeaderChecksWork() {
+        assertEquals(2L * 1024L * 1024L, DiscoveryStoryExporter.resolveStoryChunkSize(Long.MAX_VALUE))
+        assertEquals(2L * 1024L * 1024L, DiscoveryStoryExporter.resolveStoryChunkSize(-1L))
+        assertEquals(512L * 1024L, DiscoveryStoryExporter.resolveStoryChunkSize(512L * 1024L))
+        assertTrue(DiscoveryStoryExporter.looksLikeHlsPlaylist("#EXTM3U\n#EXT-X-VERSION:3".toByteArray()))
+        assertFalse(DiscoveryStoryExporter.isLikelyValidAudioHeader("#EXTM3U\n#EXT-X-TARGETDURATION:6".toByteArray()))
+        assertFalse(DiscoveryStoryExporter.isLikelyValidAudioHeader("{\"error\":\"forbidden\"}".toByteArray()))
+        assertTrue(DiscoveryStoryExporter.isLikelyValidAudioHeader(byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'M'.code.toByte(), '4'.code.toByte(), 'A'.code.toByte(), ' '.code.toByte())))
+    }
+
+    @Test
+    fun exportResolutionTiersAndCaptureBuffersWorkCleanly() {
+        assertEquals(listOf("720p", "1080p", "2K", "4K"), StoryExportResolution.entries.map { it.label })
+        assertEquals(720 to 1280, DiscoveryStoryExporter.computeCaptureBufferSize(720, 1280, 1080, 1920))
+        assertEquals(1080 to 1920, DiscoveryStoryExporter.computeCaptureBufferSize(1080, 1920, 1080, 1920))
+        // 4K export captures at preview bounds (no 66MB OOM), then GLES20 scales to 2160x3840.
+        assertEquals(1080 to 1920, DiscoveryStoryExporter.computeCaptureBufferSize(2160, 3840, 1081, 1921))
+        assertEquals(1440 to 2560, StoryExportResolution.QHD_2K.width to StoryExportResolution.QHD_2K.height)
+        assertEquals(2160 to 3840, StoryExportResolution.UHD_4K.width to StoryExportResolution.UHD_4K.height)
+    }
+
+    @Test
+    fun hlsMasterPlaylistSelectsAudioRenditionInsteadOfVideoOnlyVariant() {
+        val master = listOf(
+            "#EXTM3U",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"Low\",DEFAULT=YES,AUTOSELECT=YES,URI=\"https://cdn.example.com/audio_low.m3u8\"",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"High\",DEFAULT=YES,AUTOSELECT=YES,URI=\"https://cdn.example.com/audio_high.m3u8\"",
+            "#EXT-X-STREAM-INF:BANDWIDTH=48000,RESOLUTION=240x240,CODECS=\"avc1.4D400C\",AUDIO=\"233\"",
+            "https://cdn.example.com/video_only_240.m3u8",
+        )
+        assertEquals(
+            "https://cdn.example.com/audio_high.m3u8",
+            DiscoveryStoryExporter.selectHlsAudioPlaylistUrl("https://cdn.example.com/master.m3u8", master),
+        )
+
+        val muxedFallback = listOf(
+            "#EXTM3U",
+            "#EXT-X-STREAM-INF:BANDWIDTH=48000,CODECS=\"avc1.4D400C\"",
+            "video_only.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"avc1.42E01E,mp4a.40.2\"",
+            "muxed_av.m3u8",
+        )
+        assertEquals(
+            "https://cdn.example.com/hls/muxed_av.m3u8",
+            DiscoveryStoryExporter.selectHlsAudioPlaylistUrl("https://cdn.example.com/hls/master.m3u8", muxedFallback),
+        )
+    }
+
+    @Test
+    fun muxCopyBufferScalesFor4kKeyframesAndGrowsSafely() {
+        val buf720 = DiscoveryStoryExporter.computeCopyBufferSize(maxInputSize = 0, width = 720, height = 1280)
+        val buf1080 = DiscoveryStoryExporter.computeCopyBufferSize(maxInputSize = 0, width = 1080, height = 1920)
+        val buf2k = DiscoveryStoryExporter.computeCopyBufferSize(maxInputSize = 0, width = 1440, height = 2560)
+        val buf4k = DiscoveryStoryExporter.computeCopyBufferSize(maxInputSize = 0, width = 2160, height = 3840)
+        assertTrue(buf720 >= 1024 * 1024)
+        assertTrue(buf1080 > buf720)
+        assertTrue(buf2k > buf1080)
+        assertTrue(buf4k > buf2k && buf4k <= 16 * 1024 * 1024)
+        // Bogus huge metadata is clamped to 16 MB.
+        assertEquals(16 * 1024 * 1024, DiscoveryStoryExporter.computeCopyBufferSize(Int.MAX_VALUE, 2160, 3840))
+        // Growth handles sudden oversized frames and stops at cap.
+        assertEquals(4 * 1024 * 1024, DiscoveryStoryExporter.nextCopyBufferSize(2 * 1024 * 1024))
+        assertEquals(null, DiscoveryStoryExporter.nextCopyBufferSize(16 * 1024 * 1024))
+    }
 }

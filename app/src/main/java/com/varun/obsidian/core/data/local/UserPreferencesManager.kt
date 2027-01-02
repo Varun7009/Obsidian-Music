@@ -348,6 +348,7 @@ class UserPreferencesManager @Inject constructor(
         if (!connectionWatched.compareAndSet(false, true)) return
         val eventHandler = Handler(Looper.getMainLooper())
         var trackedNetwork: Network? = null
+        var lastRouteNetwork: Network? = null
 
         fun publish(reading: NetworkReading?) {
             if (reading == null) return
@@ -359,8 +360,11 @@ class UserPreferencesManager @Inject constructor(
         }
         fun invalidateRouteCaches() {
             nextRegionLookup.set(0L)
-            com.varun.obsidian.core.network.ObsidianDns.clearCache()
-            com.varun.obsidian.core.sources.YouTubeInnertubeResolver.onNetworkChanged()
+            if (!com.varun.obsidian.core.network.AndroidNetworkKey.dispatchRouteChanged()) {
+                com.varun.obsidian.core.network.ObsidianDns.clearCache()
+                com.varun.obsidian.core.network.NetworkModule.evictAllConnectionPools()
+                com.varun.obsidian.core.sources.YouTubeInnertubeResolver.onNetworkChanged()
+            }
         }
 
         // Bootstrap before registration. Once registered, consume the ordered callback payload.
@@ -370,8 +374,14 @@ class UserPreferencesManager @Inject constructor(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         eventHandler.post {
+                            val changedRoute = lastRouteNetwork != null && lastRouteNetwork != network
+                            lastRouteNetwork = network
                             trackedNetwork = network
-                            invalidateRouteCaches()
+                            if (changedRoute) {
+                                invalidateRouteCaches()
+                            } else {
+                                nextRegionLookup.set(0L)
+                            }
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                                 publish(readDefaultConnection(manager))
                             }
@@ -389,7 +399,7 @@ class UserPreferencesManager @Inject constructor(
                         eventHandler.post {
                             if (trackedNetwork != network) return@post
                             trackedNetwork = null
-                            invalidateRouteCaches()
+                            nextRegionLookup.set(0L)
                             // Wi-Fi/cellular handovers can have a short gap between callbacks.
                             eventHandler.postDelayed({
                                 if (trackedNetwork == null) publish(readDefaultConnection(manager))
@@ -1112,6 +1122,65 @@ class UserPreferencesManager @Inject constructor(
         refreshSpatial8dReverbSnapshot()
     }
 
+    // ── Spatial Speaker Placement & Phone Output Preference ──
+    private val _phoneSpeakerWithBluetoothFlow = MutableStateFlow(
+        prefs.getBoolean("spatial_phone_speaker_with_bt", false)
+    )
+    val phoneSpeakerWithBluetoothFlow: StateFlow<Boolean> = _phoneSpeakerWithBluetoothFlow.asStateFlow()
+
+    var phoneSpeakerWithBluetooth: Boolean
+        get() = _phoneSpeakerWithBluetoothFlow.value
+        set(value) {
+            prefs.edit().putBoolean("spatial_phone_speaker_with_bt", value).apply()
+            _phoneSpeakerWithBluetoothFlow.value = value
+        }
+
+    private fun loadSpeakerPlacements(): Map<String, com.varun.obsidian.core.audio.SpeakerPlacement> {
+        val raw = prefs.getString("spatial_speaker_placements_json", null) ?: return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { key ->
+                    val placement = com.varun.obsidian.core.audio.SpeakerPlacement.fromName(obj.optString(key))
+                    if (placement != com.varun.obsidian.core.audio.SpeakerPlacement.DEFAULT_8D_REVERB) {
+                        put(key, placement)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private val _speakerPlacementsFlow = MutableStateFlow(loadSpeakerPlacements())
+    val speakerPlacementsFlow: StateFlow<Map<String, com.varun.obsidian.core.audio.SpeakerPlacement>> =
+        _speakerPlacementsFlow.asStateFlow()
+
+    fun speakerPlacementFor(deviceKey: String): com.varun.obsidian.core.audio.SpeakerPlacement {
+        val normalized = deviceKey.trim().lowercase()
+        return _speakerPlacementsFlow.value[normalized]
+            ?: com.varun.obsidian.core.audio.SpeakerPlacement.DEFAULT_8D_REVERB
+    }
+
+    fun setSpeakerPlacement(deviceKey: String, placement: com.varun.obsidian.core.audio.SpeakerPlacement) {
+        val normalized = deviceKey.trim().lowercase()
+        if (normalized.isEmpty()) return
+        val updated = _speakerPlacementsFlow.value.toMutableMap()
+        if (placement == com.varun.obsidian.core.audio.SpeakerPlacement.DEFAULT_8D_REVERB) {
+            updated.remove(normalized)
+        } else {
+            updated[normalized] = placement
+        }
+        val json = org.json.JSONObject().apply {
+            updated.forEach { (k, v) -> put(k, v.name) }
+        }
+        prefs.edit().putString("spatial_speaker_placements_json", json.toString()).apply()
+        _speakerPlacementsFlow.value = updated.toMap()
+    }
+
+    fun resetAllSpeakerPlacements() {
+        prefs.edit().remove("spatial_speaker_placements_json").apply()
+        _speakerPlacementsFlow.value = emptyMap()
+    }
+
     // ── Output Precision Setting ──
     private val _outputPcmModeFlow = MutableStateFlow(
         OutputPcmMode.fromName(prefs.getString("output_pcm_mode", OutputPcmMode.PCM_16.name))
@@ -1179,6 +1248,27 @@ class UserPreferencesManager @Inject constructor(
 
     fun setPlaylistSortOrder(playlistId: Long, sortName: String) {
         prefs.edit().putString("playlist_sort_$playlistId", sortName).apply()
+    }
+
+    /**
+     * Shows the one-time playback smoothness notice on fresh installs and for users updating
+     * from an older version before this notice was introduced.
+     */
+    fun shouldShowPlaybackSmoothnessTip(): Boolean =
+        shouldShowPlaybackSmoothnessTip(prefs.getInt(KEY_PLAYBACK_SMOOTHNESS_TIP_SEEN_VERSION, 0))
+
+    fun markPlaybackSmoothnessTipSeen() {
+        prefs.edit().putInt(KEY_PLAYBACK_SMOOTHNESS_TIP_SEEN_VERSION, PLAYBACK_SMOOTHNESS_TIP_VERSION).apply()
+    }
+
+    companion object {
+        internal const val KEY_PLAYBACK_SMOOTHNESS_TIP_SEEN_VERSION = "playback_smoothness_tip_seen_version"
+        internal const val PLAYBACK_SMOOTHNESS_TIP_VERSION = 1
+
+        internal fun shouldShowPlaybackSmoothnessTip(
+            seenVersion: Int,
+            currentTipVersion: Int = PLAYBACK_SMOOTHNESS_TIP_VERSION,
+        ): Boolean = seenVersion < currentTipVersion
     }
 
     init {

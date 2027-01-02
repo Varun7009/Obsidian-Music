@@ -230,6 +230,9 @@ internal fun LiquidPopupOverlay(
     triggerContent: (@Composable () -> Unit)? = null,
     betweenScrimAndCard: (@Composable () -> Unit)? = null,
     onOverlayMountedChanged: ((Boolean) -> Unit)? = null,
+    drawScrim: Boolean = true,
+    onScrimAlphaChanged: ((Float) -> Unit)? = null,
+    overlayZIndex: Float = 24f,
     expandedContent: @Composable (availableHeightDp: Float) -> Unit,
 ) {
     var frame by remember { mutableStateOf(notificationFrame(0f, true)) }
@@ -240,16 +243,28 @@ internal fun LiquidPopupOverlay(
     var triggerAlpha by remember { mutableStateOf(0f) }
     var closingPanel by remember { mutableStateOf(Rect.Zero) }
     val currentTriggerCallback by rememberUpdatedState(onTriggerAlphaChanged)
+    val currentScrimAlphaCallback by rememberUpdatedState(onScrimAlphaChanged)
     val targetPanel = if (!visible && !closingPanel.isEmpty) closingPanel else panel
     val overlayOwnsTrigger = (mounted || visible) && !targetPanel.isEmpty && !sourceBounds.isEmpty
+    val handoffComplete = !visible && overlayOwnsTrigger && triggerAlpha > 0f
     SideEffect {
-        currentTriggerCallback?.invoke(if (overlayOwnsTrigger) triggerAlpha else 1f)
+        currentTriggerCallback?.invoke(
+            when {
+                !overlayOwnsTrigger -> 1f
+                handoffComplete -> 1f
+                else -> triggerAlpha
+            }
+        )
+        currentScrimAlphaCallback?.invoke(if (mounted || visible) frame.width.coerceIn(0f, 1f) else 0f)
     }
     BackHandler(enabled = visible, onBack = onDismissRequest)
     // The caller can create a new lambda every recomposition. That is not
     // the end of the morph and must never make the real trigger reappear.
     DisposableEffect(Unit) {
-        onDispose { currentTriggerCallback?.invoke(1f) }
+        onDispose {
+            currentTriggerCallback?.invoke(1f)
+            currentScrimAlphaCallback?.invoke(0f)
+        }
     }
     LaunchedEffect(visible) {
         if (!visible && !mounted) return@LaunchedEffect
@@ -283,23 +298,31 @@ internal fun LiquidPopupOverlay(
         // glass surface tint interpolates in Draw Phase between the real pill and dialog glass.
         val unifiedGlassStyle = remember {
             HazeStyle(
-                blurRadius = 60.dp,
+                blurRadius = 24.dp,
                 backgroundColor = Color.Transparent,
                 tint = HazeTint(Color.Transparent),
-                noiseFactor = 0.06f,
+                noiseFactor = 0f,
             )
         }
-        val pillStartFill = Color.White.copy(alpha = 0.22f)
+        // Match the exact composite fill of PlayerScreen's whiteGlassEffect buttons
+        // (Color.Black 0.30 + Color.Black 0.26 = Color.Black 0.482) so closing never flashes white.
+        val pillStartFill = Color.Black.copy(alpha = 0.482f)
         val dialogEndFill = containerColor ?: if (hazeState != null) {
             Color(0xFF0F1117).copy(alpha = 0.44f)
         } else {
             Color(0xFF1E2028).copy(alpha = 0.92f)
         }
-        Box(Modifier.fillMaxSize().zIndex(24f).onGloballyPositioned { origin = it.positionInRoot() }) {
+        Box(Modifier.fillMaxSize().zIndex(overlayZIndex).onGloballyPositioned { origin = it.positionInRoot() }) {
             Box(
                 Modifier.fillMaxSize()
-                    .graphicsLayer { alpha = frame.width.coerceIn(0f, 1f) }
-                    .background(Color.Black.copy(alpha = scrimMaxAlpha))
+                    .graphicsLayer { alpha = if (drawScrim) frame.width.coerceIn(0f, 1f) else 1f }
+                    .then(
+                        if (drawScrim) {
+                            Modifier.background(Color.Black.copy(alpha = scrimMaxAlpha))
+                        } else {
+                            Modifier
+                        }
+                    )
                     .then(
                         if (visible) {
                             Modifier.pointerInput(Unit) { detectTapGestures { onDismissRequest() } }
@@ -315,7 +338,11 @@ internal fun LiquidPopupOverlay(
                     val target = targetPanel
                     val source = sourceBounds
                     val openFraction = f.width.coerceIn(0f, 1f)
-                    alpha = if (target.isEmpty || source.isEmpty) 0f else 1f - triggerAlpha
+                    alpha = when {
+                        target.isEmpty || source.isEmpty -> 0f
+                        handoffComplete -> 0f
+                        else -> 1f - triggerAlpha
+                    }
                     if (alpha > 0f) {
                         val spec = computeLiquidPopupBounds(
                             source = source,
@@ -363,7 +390,7 @@ internal fun LiquidPopupOverlay(
                         drawContent()
                         if (borderColor != null && openFraction > 0.04f) {
                             val strokeColor = lerpColor(
-                                Color.White.copy(alpha = 0.24f),
+                                Color.Transparent,
                                 if (containerColor == null && hazeState != null) Color.White.copy(alpha = 0.16f) else borderColor,
                                 openFraction,
                             ).let { it.copy(alpha = it.alpha * (openFraction / 0.15f).coerceIn(0f, 1f)) }
@@ -406,7 +433,7 @@ internal fun LiquidPopupOverlay(
                 }
             }
 
-            if (triggerContent != null && overlayOwnsTrigger && frame.bell > 0f) {
+            if (triggerContent != null && overlayOwnsTrigger && !handoffComplete && frame.bell > 0f) {
                 Box(
                     modifier = Modifier
                         .zIndex(2f)

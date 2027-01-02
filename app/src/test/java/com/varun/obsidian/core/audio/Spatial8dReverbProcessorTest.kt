@@ -231,4 +231,109 @@ class Spatial8dReverbProcessorTest {
         assertTrue(base.copy(reverbPreset = ReverbPreset.HALL).isReverbModified)
         assertTrue(base.copy(reverbMix = 0.40f).isReverbModified)
     }
+
+    @Test
+    fun `static speaker placement positions left and right cleanly without NaN`() {
+        val sr = 48_000
+        fun stereoRms(placement: SpeakerPlacement): Pair<Float, Float> {
+            val p = Spatial8dReverbProcessor()
+            p.configure(sr, 2)
+            p.applyConfig(Spatial8dReverbConfig(speakerPlacement = placement))
+            p.snapParametersToTarget()
+            val block = AudioBlock(channelCount = 2, capacityFrames = 512)
+            var sumL = 0.0
+            var sumR = 0.0
+            var total = 0
+            repeat(6) { b ->
+                block.reset(512)
+                for (f in 0 until block.frameCount) {
+                    val s = sin(2.0 * PI * 600.0 * (b * 512 + f) / sr).toFloat() * 0.45f
+                    block.samples[f * 2] = s
+                    block.samples[f * 2 + 1] = s
+                }
+                p.process(block)
+                if (b >= 2) {
+                    for (f in 0 until block.frameCount) {
+                        val l = block.samples[f * 2]
+                        val r = block.samples[f * 2 + 1]
+                        assertTrue(l.isFinite() && r.isFinite())
+                        sumL += l * l
+                        sumR += r * r
+                        total++
+                    }
+                }
+            }
+            return sqrt(sumL / total).toFloat() to sqrt(sumR / total).toFloat()
+        }
+
+        val (leftL, leftR) = stereoRms(SpeakerPlacement.LEFT)
+        val (rightL, rightR) = stereoRms(SpeakerPlacement.RIGHT)
+        assertTrue("LEFT placement should favor left channel ($leftL vs $leftR)", leftL > leftR * 1.5f)
+        assertTrue("RIGHT placement should favor right channel ($rightL vs $rightR)", rightR > rightL * 1.5f)
+    }
+
+    @Test
+    fun `static behind placement darkens highs and far placement adds distance tail`() {
+        val sr = 48_000
+        fun highFreqRms(placement: SpeakerPlacement): Float {
+            val p = Spatial8dReverbProcessor()
+            p.configure(sr, 2)
+            p.applyConfig(Spatial8dReverbConfig(speakerPlacement = placement))
+            p.snapParametersToTarget()
+            val block = AudioBlock(channelCount = 2, capacityFrames = 512)
+            var sum = 0.0
+            var count = 0
+            repeat(4) { b ->
+                block.reset(512)
+                for (f in 0 until block.frameCount) {
+                    val s = sin(2.0 * PI * 9_000.0 * (b * 512 + f) / sr).toFloat() * 0.4f
+                    block.samples[f * 2] = s
+                    block.samples[f * 2 + 1] = s
+                }
+                p.process(block)
+                if (b >= 1) {
+                    for (f in 0 until block.frameCount) {
+                        sum += block.samples[f * 2] * block.samples[f * 2]
+                        count++
+                    }
+                }
+            }
+            return sqrt(sum / count).toFloat()
+        }
+
+        val nearRms = highFreqRms(SpeakerPlacement.NEAR)
+        val behindRms = highFreqRms(SpeakerPlacement.BEHIND)
+        val farRms = highFreqRms(SpeakerPlacement.FAR)
+        assertTrue("BEHIND should darken highs relative to NEAR ($behindRms vs $nearRms)", behindRms < nearRms)
+        assertTrue("FAR should attenuate highs relative to NEAR ($farRms vs $nearRms)", farRms < nearRms)
+    }
+
+    @Test
+    fun `resolveActivePlacement defaults cleanly for multi-speaker and unknown names`() {
+        assertEquals(SpeakerPlacement.DEFAULT_8D_REVERB, SpeakerPlacement.fromName("unknown"))
+        val bt1 = AudioRouting.BluetoothOutputDevice(1, "Speaker A", "speaker a", "Bluetooth Audio", false)
+        val bt2 = AudioRouting.BluetoothOutputDevice(2, "Speaker B", "speaker b", "Bluetooth Audio", false)
+        assertEquals(
+            SpeakerPlacement.DEFAULT_8D_REVERB,
+            AudioRouting.resolveActivePlacement(emptyList(), mapOf("speaker a" to SpeakerPlacement.LEFT)),
+        )
+        assertEquals(
+            SpeakerPlacement.LEFT,
+            AudioRouting.resolveActivePlacement(listOf(bt1), mapOf("speaker a" to SpeakerPlacement.LEFT)),
+        )
+        assertEquals(
+            SpeakerPlacement.DEFAULT_8D_REVERB,
+            AudioRouting.resolveActivePlacement(
+                listOf(bt1, bt2),
+                mapOf("speaker a" to SpeakerPlacement.LEFT, "speaker b" to SpeakerPlacement.RIGHT),
+            ),
+        )
+        assertEquals(
+            SpeakerPlacement.BEHIND,
+            AudioRouting.resolveActivePlacement(
+                listOf(bt1, bt2),
+                mapOf("speaker a" to SpeakerPlacement.BEHIND, "speaker b" to SpeakerPlacement.BEHIND),
+            ),
+        )
+    }
 }

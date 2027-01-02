@@ -38,7 +38,6 @@
 -keep class org.mozilla.javascript.** { *; }
 -dontwarn org.mozilla.javascript.**
 -dontwarn org.schabi.newpipe.**
--dontwarn com.github.maxrave-dev.**
 -dontwarn org.jetbrains.annotations.**
 
 # ── Coil ──

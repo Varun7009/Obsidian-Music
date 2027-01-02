@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,6 +55,7 @@ import com.varun.obsidian.features.profile.SpotifyIntegrationViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlin.math.roundToInt
 
 @Composable
@@ -148,20 +150,16 @@ fun SourcesScreen(
             ) {
                 IconButton(
                     onClick = onNavigateBack,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1E2029))
+                    modifier = Modifier.padding(end = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
-                        tint = ObsidianChrome.ink,
-                        modifier = Modifier.size(20.dp)
+                        tint = ObsidianChrome.ink
                     )
                 }
 
-                Spacer(modifier = Modifier.width(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Text(
                     text = "Sources",
@@ -420,7 +418,7 @@ fun SourcesScreen(
                         titleColor = MaterialTheme.colorScheme.primary,
                         subtitle = "Connect and verify a custom music provider URL",
                         onClick = { isAddingNewSource = true },
-                        trailingIcon = Icons.Rounded.ChevronRight
+                        trailingIcon = Icons.AutoMirrored.Rounded.KeyboardArrowRight
                     )
                 }
             }
@@ -693,6 +691,8 @@ private fun AddonEditorDialog(
         )
     }
     var statusIsGood by remember { mutableStateOf(initialHealth?.isOk == true) }
+    var statusIsWarning by remember { mutableStateOf(initialHealth is SourceHealth.Unreachable) }
+    var pendingUnreachableConfig by remember { mutableStateOf<Pair<SourceConfig, SourceHealth.Unreachable>?>(null) }
     var verifiedCaps by remember {
         mutableStateOf(config?.let { SourceRegistry.capabilitiesFor(it, initialHealth) })
     }
@@ -720,6 +720,8 @@ private fun AddonEditorDialog(
 
         isVerifying = true
         statusMessage = null
+        statusIsWarning = false
+        pendingUnreachableConfig = null
         verifiedCaps = null
 
         scope.launch {
@@ -731,10 +733,24 @@ private fun AddonEditorDialog(
                 val err = identified.exceptionOrNull()
                 val diagnosed = err?.let { SourceRegistry.diagnoseConnectionError(it) }
                 statusIsGood = false
+                statusIsWarning = diagnosed is SourceHealth.Unreachable
                 statusMessage = when (diagnosed) {
-                    is SourceHealth.Rejected -> "Not working · ${diagnosed.reason}"
-                    is SourceHealth.Unreachable -> "Not working · ${diagnosed.reason}"
-                    else -> "Not working · Unrecognized addon format"
+                    is SourceHealth.Rejected -> "Rejected · ${diagnosed.reason}"
+                    is SourceHealth.Unreachable -> "Slow or unreachable · ${diagnosed.reason}"
+                    else -> "Rejected · Unrecognized addon format"
+                }
+                if (diagnosed is SourceHealth.Unreachable) {
+                    val parsedForSave = cleanUrl.toHttpUrlOrNull()
+                    if (parsedForSave != null && com.varun.obsidian.core.sources.addon.AddonClient.isAllowedUrlScheme(parsedForSave)) {
+                        val fallbackCfg = (config ?: SourceConfig(kind = SourceKind.ADDON)).copy(
+                            baseUrl = com.varun.obsidian.core.sources.addon.AddonClient.normalizeStoredUrl(cleanUrl),
+                            label = label.trim(),
+                            enabled = true,
+                        )
+                        if (SourceRegistry.duplicateOf(fallbackCfg.baseUrl, exceptId = config?.id.takeUnless { isNew }) == null) {
+                            pendingUnreachableConfig = fallbackCfg to diagnosed
+                        }
+                    }
                 }
                 isVerifying = false
                 return@launch
@@ -744,6 +760,7 @@ private fun AddonEditorDialog(
             val duplicate = SourceRegistry.duplicateOf(found.baseUrl, exceptId = config?.id.takeUnless { isNew })
             if (duplicate != null) {
                 statusIsGood = false
+                statusIsWarning = false
                 statusMessage = "Already added as \"${duplicate.displayName}\""
                 isVerifying = false
                 return@launch
@@ -774,11 +791,13 @@ private fun AddonEditorDialog(
             )
 
             statusIsGood = health.isOk
+            statusIsWarning = health is SourceHealth.Unreachable
             verifiedCaps = caps.takeIf { health.isOk }
+            pendingUnreachableConfig = (health as? SourceHealth.Unreachable)?.let { finalConfig to it }
             statusMessage = when (health) {
                 is SourceHealth.Ok -> listOfNotNull("Connected", health.detail ?: "Verified Lossless").joinToString(" · ")
-                is SourceHealth.Rejected -> if (thenSave) "Cannot add · ${health.reason}" else "Not working · ${health.reason}"
-                is SourceHealth.Unreachable -> if (thenSave) "Cannot add · ${health.reason}" else "Not working · ${health.reason}"
+                is SourceHealth.Rejected -> if (thenSave) "Cannot add · ${health.reason}" else "Rejected · ${health.reason}"
+                is SourceHealth.Unreachable -> "Slow or temporarily unreachable · ${health.reason}. You can retry or save anyway."
             }
             isVerifying = false
 
@@ -835,6 +854,8 @@ private fun AddonEditorDialog(
             onValueChange = {
                 url = it
                 statusMessage = null
+                statusIsWarning = false
+                pendingUnreachableConfig = null
             },
             label = { Text("Addon Server URL", color = ObsidianChrome.neutral(Color(0xFF8E95A5), LightModalStyle.supporting)) },
             placeholder = { Text("https://my-addon.example.com", color = ObsidianChrome.neutral(Color(0xFF4B5563), LightModalStyle.quiet)) },
@@ -898,29 +919,53 @@ private fun AddonEditorDialog(
                 )
             }
         } else if (statusMessage != null) {
+            val statusTint = when {
+                statusIsGood -> Color(0xFF10B981)
+                statusIsWarning -> Color(0xFFF59E0B)
+                else -> Color(0xFFEF4444)
+            }
             Spacer(modifier = Modifier.height(12.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (statusIsGood) Color(0xFF10B981).copy(alpha = 0.12f)
-                        else Color(0xFFEF4444).copy(alpha = 0.12f)
-                    )
+                    .background(statusTint.copy(alpha = 0.12f))
                     .border(
                         1.dp,
-                        if (statusIsGood) Color(0xFF10B981).copy(alpha = 0.3f)
-                        else Color(0xFFEF4444).copy(alpha = 0.3f),
+                        statusTint.copy(alpha = 0.3f),
                         RoundedCornerShape(8.dp)
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(
                     text = statusMessage!!,
-                    color = if (statusIsGood) Color(0xFF10B981) else Color(0xFFEF4444),
+                    color = statusTint,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium
                 )
+            }
+            val unreachableCandidate = pendingUnreachableConfig
+            if (unreachableCandidate != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val (cfgToSave, warnHealth) = unreachableCandidate
+                        val namedCfg = cfgToSave.copy(label = label.trim().ifBlank { cfgToSave.displayName })
+                        if (isNew) SourceRegistry.add(namedCfg) else SourceRegistry.update(namedCfg)
+                        onSaved(namedCfg, warnHealth, SourceRegistry.capabilitiesFor(namedCfg, warnHealth))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = if (isNew) "Add Anyway (Slow / Unreachable)" else "Save Anyway (Slow / Unreachable)",
+                        color = Color(0xFFF59E0B),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             val dialogCaps = verifiedCaps
             if (statusIsGood && dialogCaps != null) {

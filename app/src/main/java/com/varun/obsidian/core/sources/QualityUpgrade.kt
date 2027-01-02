@@ -211,6 +211,30 @@ object QualityUpgrade {
         servedBy: String? = null,
     ): Boolean = settledForLess(mediaId, target, null, playing, servedBy)
 
+    private val auditionCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun recordAuditionCooldown(mediaId: String, cooldownMs: Long, nowMs: Long = System.currentTimeMillis()) {
+        if (mediaId.isBlank() || cooldownMs <= 0L) return
+        if (auditionCooldownUntilMs.size >= 128) {
+            auditionCooldownUntilMs.entries.removeIf { nowMs >= it.value }
+            if (auditionCooldownUntilMs.size >= 128) auditionCooldownUntilMs.clear()
+        }
+        auditionCooldownUntilMs[mediaId] = nowMs + cooldownMs
+    }
+
+    fun clearAuditionCooldown(mediaId: String) {
+        auditionCooldownUntilMs.remove(mediaId)
+    }
+
+    fun isAuditionCoolingDown(mediaId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val until = auditionCooldownUntilMs[mediaId] ?: return false
+        if (nowMs >= until) {
+            auditionCooldownUntilMs.remove(mediaId)
+            return false
+        }
+        return true
+    }
+
     fun settledForLess(
         mediaId: String,
         target: TrackMatcher.Target,
@@ -223,6 +247,7 @@ object QualityUpgrade {
             com.varun.obsidian.core.data.repository.AudioStreamRepository.isLocalMediaId(mediaId) ||
             mediaId in refused ||
             mediaId in asked ||
+            isAuditionCoolingDown(mediaId) ||
             pending.containsKey(mediaId) ||
             runningJobs[mediaId]?.isActive == true ||
             hasRecentScanVerdict(mediaId) ||

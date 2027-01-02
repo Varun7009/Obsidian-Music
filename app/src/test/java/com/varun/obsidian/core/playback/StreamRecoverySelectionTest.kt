@@ -290,6 +290,11 @@ class StreamRecoverySelectionTest {
         // Expires after cooldown
         assertFalse(resolver.isStreamUrlOrHostCooledDown(herokuUrl2, nowMs = now + resolver.HOST_TRANSIENT_COOLDOWN_MS + 1L))
 
+        // Transient IO failures without an HTTP status must never ban an alternative URL for 5 minutes
+        val transientUrl = "https://worker-b.addon.example/a/TrackTwo.flac"
+        resolver.reportHostHttpFailure(transientUrl, httpStatus = null, nowMs = now)
+        assertFalse(resolver.isStreamUrlOrHostCooledDown(transientUrl, nowMs = now + 1_000L))
+
         // First-party YouTube CDN hosts are never globally host-banned
         resolver.reportHostHttpFailure(ytUrl, httpStatus = 503, nowMs = now)
         assertFalse(resolver.isStreamUrlOrHostCooledDown(ytUrl, nowMs = now + 1_000L))

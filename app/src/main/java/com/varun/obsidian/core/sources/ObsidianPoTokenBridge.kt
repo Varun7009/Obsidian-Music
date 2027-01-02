@@ -60,7 +60,8 @@ object ObsidianPoTokenBridge : PoTokenProvider {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
     private const val INIT_TIMEOUT_MS = 25_000L
-    private const val MINT_TIMEOUT_MS = 7_500L
+    private const val MINT_TIMEOUT_MS = 4_000L
+    private const val LIVE_MINT_TIMEOUT_MS = 2_500L
     private const val TOKEN_CACHE_TTL_MS = 15 * 60_000L
     private const val EXPIRY_SAFETY_MARGIN_MS = 10 * 60_000L
     private const val MAX_CACHED_TOKENS = 64
@@ -116,7 +117,7 @@ object ObsidianPoTokenBridge : PoTokenProvider {
                 val country = com.varun.obsidian.core.music.MusicService.normalizeMusicRegionCode(
                     defaultRegionProvider?.invoke() ?: java.util.Locale.getDefault().country
                 )
-                val visitor = YouTubeInnertubeResolver.ensureVisitorData(country) ?: return@launch
+                val visitor = YouTubeInnertubeResolver.fetchOrReuseVisitorData(country) ?: return@launch
                 runCatching { mintPair(videoId = visitor, visitorData = visitor, cookie = null) }
             }
         }
@@ -132,11 +133,20 @@ object ObsidianPoTokenBridge : PoTokenProvider {
         return runCatching { ctx.packageManager != null }.getOrDefault(false)
     }
 
+    /** True only when a live BotGuard session is already warm and won't stall live playback. */
+    fun isWarmReady(): Boolean =
+        isAvailable() && activeSession?.let { !it.isDead && !it.isExpired } == true
+
     fun onSessionChanged() {
         cachedVideoTokens.clear()
         warmScope.launch {
             resetSession()
         }
+    }
+
+    /** Clears IP/visitor-bound BotGuard tokens and session when the network or VPN route changes. */
+    fun onNetworkChanged() {
+        onSessionChanged()
     }
 
     private suspend fun resetSession() {
@@ -164,7 +174,7 @@ object ObsidianPoTokenBridge : PoTokenProvider {
         }
 
         return try {
-            withTimeout(MINT_TIMEOUT_MS + 4_000L) {
+            withTimeout(MINT_TIMEOUT_MS) {
                 mintPairInternal(videoId, visitorData, cookieHash, forceRecreate = false)
             }?.also { pair ->
                 if (cachedVideoTokens.size >= MAX_CACHED_TOKENS) {
@@ -228,7 +238,7 @@ object ObsidianPoTokenBridge : PoTokenProvider {
         val contentPot = try {
             if (videoId == visitorData) sessionPot else session.mintToken(videoId)
         } catch (t: Throwable) {
-            if (recreated || t is UnusableWebViewException) throw t
+            if (recreated || t is UnusableWebViewException || (!session.isDead && !session.isExpired)) throw t
             ObsidianLog.d(TAG, "Recreating BotGuard session after mint failure: ${t.message}")
             return mintPairInternal(videoId, visitorData, cookieHash, forceRecreate = true)
         }
@@ -244,11 +254,28 @@ object ObsidianPoTokenBridge : PoTokenProvider {
         videoId: String,
         visitorData: String,
         cookie: String? = null,
+        timeoutMs: Long = LIVE_MINT_TIMEOUT_MS,
     ): MintedPair? {
         if (Looper.myLooper() == Looper.getMainLooper()) return null
+        val cookieHash = cookie?.hashCode() ?: 0
+        val cacheKey = "$visitorData|$cookieHash|$videoId"
+        val now = System.currentTimeMillis()
+        cachedVideoTokens[cacheKey]?.let { hit ->
+            if (now - hit.mintedAtMs < TOKEN_CACHE_TTL_MS) return hit
+        }
+        val warmReady = activeSession?.let { !it.isDead && !it.isExpired } == true &&
+            activeSessionVisitorData == visitorData &&
+            activeSessionCookieHash == cookieHash
+        if (!warmReady) {
+            // Do not stall live playback or hold NewPipe's extractionGate on a cold WebView BotGuard init.
+            warmScope.launch {
+                runCatching { mintPair(videoId, visitorData, cookie) }
+            }
+            return null
+        }
         return runCatching {
             runBlocking {
-                withTimeoutOrNull(MINT_TIMEOUT_MS) {
+                withTimeoutOrNull(timeoutMs) {
                     mintPair(videoId, visitorData, cookie)
                 }
             }
@@ -270,9 +297,8 @@ object ObsidianPoTokenBridge : PoTokenProvider {
         val country = com.varun.obsidian.core.music.MusicService.normalizeMusicRegionCode(
             defaultRegionProvider?.invoke() ?: java.util.Locale.getDefault().country
         )
-        val visitor = activeSessionVisitorData?.takeIf { it.isNotBlank() }
-            ?: YouTubeInnertubeResolver.ensureVisitorData(country)
-            ?: return null
+        // The watch-page downloader has no signed-in cookie. Never borrow the active account's visitor.
+        val visitor = YouTubeInnertubeResolver.fetchOrReuseVisitorData(country) ?: return null
         val pair = mintBlocking(videoId = videoId, visitorData = visitor) ?: return null
         return PoTokenResult(pair.visitorData, pair.sessionPoToken, pair.contentPoToken)
     }
@@ -451,6 +477,7 @@ object ObsidianPoTokenBridge : PoTokenProvider {
 
         @android.webkit.JavascriptInterface
         fun onMintSuccess(requestKey: String, commaU8: String) {
+            consecutiveMintTimeouts.set(0)
             val deferred = pendingMints.remove(requestKey) ?: return
             runCatching { encodePoTokenBytes(commaU8) }
                 .onSuccess { deferred.complete(it) }
@@ -461,6 +488,8 @@ object ObsidianPoTokenBridge : PoTokenProvider {
         fun onMintFailed(requestKey: String, reason: String) {
             pendingMints.remove(requestKey)?.completeExceptionally(IllegalStateException(reason))
         }
+
+        private val consecutiveMintTimeouts = java.util.concurrent.atomic.AtomicInteger(0)
 
         suspend fun mintToken(identifier: String): String {
             if (isDead || closedFlag.get()) {
@@ -492,7 +521,10 @@ object ObsidianPoTokenBridge : PoTokenProvider {
                 }
             } catch (t: Throwable) {
                 pendingMints.remove(reqKey)
-                if (t is kotlinx.coroutines.TimeoutCancellationException) {
+                // Only kill a warm BotGuard session after repeated consecutive timeouts, not one transient hiccup.
+                if (t is kotlinx.coroutines.TimeoutCancellationException &&
+                    consecutiveMintTimeouts.incrementAndGet() >= 2
+                ) {
                     isDead = true
                 }
                 throw t
@@ -579,8 +611,14 @@ object ObsidianPoTokenBridge : PoTokenProvider {
                 try {
                     return withTimeout(INIT_TIMEOUT_MS) {
                         withContext(Dispatchers.Main) {
+                            if (!com.varun.obsidian.core.utils.BackgroundWebViewSafety.canCreateHiddenWebView(context)) {
+                                throw UnusableWebViewException("Background WebView disabled on this device after crash guard")
+                            }
+                            com.varun.obsidian.core.utils.BackgroundWebViewSafety.markCreationStarted(context)
                             val wv = try {
-                                WebView(context)
+                                WebView(context).also {
+                                    com.varun.obsidian.core.utils.BackgroundWebViewSafety.configureHiddenWebView(it)
+                                }
                             } catch (t: Throwable) {
                                 throw UnusableWebViewException("WebView creation failed: ${t.message}", t)
                             }

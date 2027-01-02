@@ -248,7 +248,8 @@ fun HistoryScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = if (historyItems.isEmpty()) "Your listening activity will be tracked here" else "${com.varun.obsidian.core.utils.countLabel(historyItems.size, "track")} played",
+                                        text = if (historyItems.isEmpty()) "Your listening activity will be tracked here"
+                                        else "${androidx.compose.ui.res.pluralStringResource(com.varun.obsidian.R.plurals.refactor_tracks_count, historyItems.size, historyItems.size)} played",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = ObsidianChrome.ink.copy(alpha = 0.60f)
                                     )
@@ -513,7 +514,9 @@ fun HistoryScreen(
                                                     ListeningExperienceCreditCard(
                                                         label = "Minutes Listened",
                                                         value = minutesText,
-                                                        detail = if (historyItems.isNotEmpty()) "${historyItems.size} total plays • Tap for details" else "No listening activity yet",
+                                                        detail = if (historyItems.isNotEmpty()) {
+                                                            "${androidx.compose.ui.res.pluralStringResource(com.varun.obsidian.R.plurals.refactor_total_plays_count, historyItems.size, historyItems.size)} • Tap for details"
+                                                        } else "No listening activity yet",
                                                         holder = "OBSIDIAN LISTENER",
                                                         icon = Icons.Rounded.Schedule,
                                                         gradientColors = listOf(
@@ -1155,7 +1158,7 @@ private fun TopArtistsDetailPage(
                             Spacer(modifier = Modifier.height(4.dp))
 
                             Text(
-                                text = "${com.varun.obsidian.core.utils.countLabel(topArtist.totalPlays, "total play")} across ${com.varun.obsidian.core.utils.countLabel(topArtist.trackCount, "track")}",
+                                text = "${androidx.compose.ui.res.pluralStringResource(com.varun.obsidian.R.plurals.refactor_total_plays_count, topArtist.totalPlays, topArtist.totalPlays)} across ${androidx.compose.ui.res.pluralStringResource(com.varun.obsidian.R.plurals.refactor_tracks_count, topArtist.trackCount, topArtist.trackCount)}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ObsidianChrome.ink.copy(alpha = 0.75f)
                             )
@@ -1233,7 +1236,7 @@ private fun TopArtistsDetailPage(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${com.varun.obsidian.core.utils.countLabel(artist.trackCount, "track")} in history",
+                            text = "${androidx.compose.ui.res.pluralStringResource(com.varun.obsidian.R.plurals.refactor_tracks_count, artist.trackCount, artist.trackCount)} in history",
                             style = MaterialTheme.typography.bodySmall,
                             color = ObsidianChrome.ink.copy(alpha = 0.60f),
                             maxLines = 1,

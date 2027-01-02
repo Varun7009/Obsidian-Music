@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 object DirectSourceGate {
 
     const val WINDOW_MS = 25_000L
-    const val LOOKUP_TIMEOUT_MS = 4_500L
+    const val LOOKUP_TIMEOUT_MS = 1_800L
     internal const val MAX_LOOKUP_LIFETIME_MS = 25_000L
 
     private data class OpenWindow(val playing: Set<String>, val next: String?)

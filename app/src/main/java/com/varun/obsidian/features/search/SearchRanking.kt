@@ -40,17 +40,37 @@ object SearchRanking {
         "trailer", "theme", "game", "gta"
     )
 
+    private val LATEST_QUERY_REGEX = Regex("""\b(?:latest|new|recent|trending|2025|2026)\b""")
+    private val EDITORIAL_QUERY_REGEX = Regex("""\b(?:movie|ost|soundtrack|trailer|gta)\b""")
+    private val REMIX_QUERY_REGEX = Regex("""\b(?:remix|dj|mashup)\b""")
+    private val COVER_QUERY_REGEX = Regex("""\b(?:cover|karaoke|tribute)\b""")
+    private val SLOWED_QUERY_REGEX = Regex("""\b(?:slowed|reverb|sped\s+up)\b""")
+    private val LOFI_QUERY_REGEX = Regex("""\b(?:lofi|lo-fi)\b""")
+    private val INSTRUMENTAL_QUERY_REGEX = Regex("""\b(?:instrumental|piano|acoustic|karaoke|ringtone)\b""")
+    private val LIVE_QUERY_REGEX = Regex("""\b(?:live|unplugged|concert)\b""")
+
+    private val REMIX_DERIVATIVE_REGEX = Regex("""\b(?:remix|mashup|nonstop|dj\s+mix|club\s+mix|bass\s+boosted|8d)\b""")
+    private val COVER_DERIVATIVE_REGEX = Regex("""\b(?:karaoke|tribute|parody)\b|[\(\[\{]\s*cover\b|\bcover\s+by\b|\bcover\s+version\b""")
+    private val SLOWED_DERIVATIVE_REGEX = Regex("""\b(?:slowed|reverb|sped\s+up)\b""")
+    private val LOFI_DERIVATIVE_REGEX = Regex("""\b(?:lofi|lo-fi)\b""")
+    private val INSTRUMENTAL_DERIVATIVE_REGEX = Regex("""\b(?:instrumental|ringtone)\b|[\(\[\{]\s*(?:acoustic|piano)\b|\b(?:acoustic|piano)\s+version\b""")
+    private val LIVE_DERIVATIVE_REGEX = Regex("""[\(\[\{]\s*live\b|\blive\s+(?:at|from|in|session|performance|version)\b|\b(?:unplugged|concert)\b""")
+
+    private val REMIX_VARIANT_REGEX = Regex("""\b(?:remix|mashup|dj)\b""")
+    private val COVER_VARIANT_REGEX = Regex("""\b(?:cover|karaoke|tribute)\b""")
+    private val INSTRUMENTAL_VARIANT_REGEX = Regex("""\b(?:instrumental|acoustic|piano)\b""")
+
     fun analyzeQuery(query: String): QueryIntent {
         val normalized = TrackNormalizer.normalizeTitle(query)
         val tokens = normalized.split(' ').filter { it.isNotBlank() }
         val lower = query.lowercase()
-        val preferLatest = tokens.any { it in RECENCY_TOKENS } || lower.contains("latest") || lower.contains("new")
+        val preferLatest = tokens.any { it in RECENCY_TOKENS } ||
+            (LATEST_QUERY_REGEX.containsMatchIn(lower) && !lower.contains("new york"))
         val coreTokens = tokens.filterNot { it in FILLER_TOKENS }.ifEmpty { tokens }
         val wantsSongsExplicitly = tokens.any { it in SONG_EXPLICIT_TOKENS }
         val wantsEditorialOrSoundtrack =
             (tokens.any { it in EDITORIAL_HINTS } && (tokens.any { it in FILLER_TOKENS } || coreTokens.size >= 2)) ||
-                lower.contains("movie") || lower.contains("ost") || lower.contains("soundtrack") ||
-                lower.contains("trailer") || lower.contains("gta")
+                EDITORIAL_QUERY_REGEX.containsMatchIn(lower)
         return QueryIntent(
             rawQuery = query.trim(),
             coreTokens = coreTokens,
@@ -58,12 +78,12 @@ object SearchRanking {
             preferLatest = preferLatest,
             wantsEditorialOrSoundtrack = wantsEditorialOrSoundtrack,
             wantsSongsExplicitly = wantsSongsExplicitly,
-            wantsRemix = lower.contains("remix") || lower.contains("dj") || lower.contains("mashup"),
-            wantsCover = lower.contains("cover") || lower.contains("karaoke") || lower.contains("tribute"),
-            wantsSlowed = lower.contains("slowed") || lower.contains("reverb") || lower.contains("sped up"),
-            wantsLofi = lower.contains("lofi") || lower.contains("lo-fi"),
-            wantsInstrumental = lower.contains("instrumental") || lower.contains("piano") || lower.contains("acoustic") || lower.contains("karaoke") || lower.contains("ringtone"),
-            wantsLive = lower.contains("live") || lower.contains("unplugged") || lower.contains("concert")
+            wantsRemix = REMIX_QUERY_REGEX.containsMatchIn(lower),
+            wantsCover = COVER_QUERY_REGEX.containsMatchIn(lower),
+            wantsSlowed = SLOWED_QUERY_REGEX.containsMatchIn(lower),
+            wantsLofi = LOFI_QUERY_REGEX.containsMatchIn(lower),
+            wantsInstrumental = INSTRUMENTAL_QUERY_REGEX.containsMatchIn(lower),
+            wantsLive = LIVE_QUERY_REGEX.containsMatchIn(lower)
         )
     }
 
@@ -189,26 +209,29 @@ object SearchRanking {
 
     private fun matchedTokenRatio(item: SearchResult, tokens: List<String>): Double {
         if (tokens.isEmpty()) return 1.0
-        val haystack = "${TrackNormalizer.normalizeTitle(item.title)} ${TrackNormalizer.normalizeArtist(item.uploader)} ${item.albumName.orEmpty().lowercase()}"
-        val matched = tokens.count { token -> haystack.contains(token) }
+        val haystack = "${TrackNormalizer.normalizeTitle(item.title)} ${TrackNormalizer.normalizeArtist(item.uploader)} ${TrackNormalizer.normalizeTitle(item.albumName.orEmpty())}"
+        val words = haystack.split(' ').filter { it.isNotBlank() }
+        val matched = tokens.count { token ->
+            words.any { word -> word == token || (token.length >= 3 && word.startsWith(token)) }
+        }
         return matched.toDouble() / tokens.size.toDouble()
     }
 
     private fun matchesRequestedVariant(rawLower: String, intent: QueryIntent): Boolean {
-        return (intent.wantsRemix && (rawLower.contains("remix") || rawLower.contains("mashup") || rawLower.contains("dj"))) ||
-            (intent.wantsCover && (rawLower.contains("cover") || rawLower.contains("karaoke") || rawLower.contains("tribute"))) ||
-            (intent.wantsSlowed && (rawLower.contains("slowed") || rawLower.contains("reverb") || rawLower.contains("sped up"))) ||
-            (intent.wantsLofi && (rawLower.contains("lofi") || rawLower.contains("lo-fi"))) ||
-            (intent.wantsInstrumental && (rawLower.contains("instrumental") || rawLower.contains("acoustic") || rawLower.contains("piano"))) ||
-            (intent.wantsLive && (rawLower.contains("live") || rawLower.contains("unplugged") || rawLower.contains("concert")))
+        return (intent.wantsRemix && REMIX_VARIANT_REGEX.containsMatchIn(rawLower)) ||
+            (intent.wantsCover && COVER_VARIANT_REGEX.containsMatchIn(rawLower)) ||
+            (intent.wantsSlowed && SLOWED_DERIVATIVE_REGEX.containsMatchIn(rawLower)) ||
+            (intent.wantsLofi && LOFI_DERIVATIVE_REGEX.containsMatchIn(rawLower)) ||
+            (intent.wantsInstrumental && INSTRUMENTAL_VARIANT_REGEX.containsMatchIn(rawLower)) ||
+            (intent.wantsLive && LIVE_QUERY_REGEX.containsMatchIn(rawLower))
     }
 
     private fun isUnsolicitedDerivative(rawLower: String, intent: QueryIntent): Boolean {
-        return (!intent.wantsRemix && (rawLower.contains("remix") || rawLower.contains("mashup") || rawLower.contains("nonstop") || rawLower.contains("dj mix") || rawLower.contains("club mix") || rawLower.contains("bass boosted") || rawLower.contains("8d"))) ||
-            (!intent.wantsCover && (rawLower.contains("cover") || rawLower.contains("karaoke") || rawLower.contains("tribute") || rawLower.contains("parody"))) ||
-            (!intent.wantsSlowed && (rawLower.contains("slowed") || rawLower.contains("reverb") || rawLower.contains("sped up"))) ||
-            (!intent.wantsLofi && (rawLower.contains("lofi") || rawLower.contains("lo-fi"))) ||
-            (!intent.wantsInstrumental && (rawLower.contains("instrumental") || rawLower.contains("acoustic") || rawLower.contains("piano") || rawLower.contains("ringtone"))) ||
-            (!intent.wantsLive && (rawLower.contains("(live") || rawLower.contains("[live") || rawLower.contains("live at") || rawLower.contains("unplugged") || rawLower.contains("concert")))
+        return (!intent.wantsRemix && REMIX_DERIVATIVE_REGEX.containsMatchIn(rawLower)) ||
+            (!intent.wantsCover && COVER_DERIVATIVE_REGEX.containsMatchIn(rawLower)) ||
+            (!intent.wantsSlowed && SLOWED_DERIVATIVE_REGEX.containsMatchIn(rawLower)) ||
+            (!intent.wantsLofi && LOFI_DERIVATIVE_REGEX.containsMatchIn(rawLower)) ||
+            (!intent.wantsInstrumental && INSTRUMENTAL_DERIVATIVE_REGEX.containsMatchIn(rawLower)) ||
+            (!intent.wantsLive && LIVE_DERIVATIVE_REGEX.containsMatchIn(rawLower))
     }
 }

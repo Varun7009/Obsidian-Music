@@ -13,6 +13,7 @@ import com.varun.obsidian.features.home.domain.model.HomeShelf
 import com.varun.obsidian.features.home.domain.model.HomeTrack
 import com.varun.obsidian.core.data.local.PlaylistTrackEntity
 import com.varun.obsidian.core.data.local.UserAccountManager
+import com.varun.obsidian.core.data.local.UserPreferencesManager
 import com.varun.obsidian.core.data.repository.DownloadRepository
 import com.varun.obsidian.core.data.repository.PlaylistRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -59,8 +60,16 @@ class HomeViewModel @Inject constructor(
     private val downloadRepository: DownloadRepository,
     private val playlistRepository: PlaylistRepository,
     val historyRepository: HistoryRepository,
-    val userAccountManager: UserAccountManager
+    val userAccountManager: UserAccountManager,
+    val userPreferencesManager: UserPreferencesManager
 ) : ViewModel() {
+
+    fun shouldShowPlaybackSmoothnessTip(): Boolean =
+        userPreferencesManager.shouldShowPlaybackSmoothnessTip()
+
+    fun markPlaybackSmoothnessTipSeen() {
+        userPreferencesManager.markPlaybackSmoothnessTipSeen()
+    }
 
     private val defaultCategories = listOf(
         HomeCategory("All", null),
@@ -263,6 +272,9 @@ class HomeViewModel @Inject constructor(
 
         viewModelScope.launch {
             try {
+                com.varun.obsidian.core.network.AdaptiveLoadManager.awaitTurn(
+                    com.varun.obsidian.core.network.AdaptiveLoadManager.LoadPriority.BACKGROUND
+                )
                 val feedResult = homeRepository.loadMoreHome(
                     token,
                     allowPodcasts = com.varun.obsidian.features.home.data.remote.HomeNetworkService.isPodcastCategoryLabel(_selectedCategory.value.name),

@@ -22,11 +22,20 @@ class MusicServiceOnlineSearcher @Inject constructor(
     private val musicService: MusicService,
 ) : OnlineMusicSearcher {
     override suspend fun search(query: String): List<SearchResult> {
-        val response = musicService.searchYouTubeMusic(query)
-        val combined = buildList {
-            response.topMatch?.let { add(it) }
-            addAll(response.results)
+        val rankedSongs = musicService.searchYouTubeMusic(
+            query,
+            continuationToken = null,
+            filterParams = com.varun.obsidian.core.music.SearchFilter.SONGS.params,
+        )
+        val source = if (rankedSongs.results.isNotEmpty() || rankedSongs.topMatch != null) {
+            rankedSongs
+        } else {
+            musicService.searchYouTubeMusic(query)
         }
+        val combined = buildList {
+            source.topMatch?.let { add(it) }
+            addAll(source.results)
+        }.distinctBy { it.videoId }
         return combined.filter {
             it.videoId.isNotBlank() &&
                 (it.type.equals("song", ignoreCase = true) ||

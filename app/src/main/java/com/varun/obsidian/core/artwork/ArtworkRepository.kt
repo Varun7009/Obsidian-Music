@@ -6,6 +6,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Size
 import com.varun.obsidian.core.data.repository.DownloadRepository
+import com.varun.obsidian.core.network.AdaptiveLoadManager
 import com.varun.obsidian.core.utils.ObsidianLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -142,6 +143,26 @@ class ArtworkRepository @Inject constructor(
      *  EXISTING ARTWORK → DISPLAY IMMEDIATELY → BACKGROUND HIGH-RES → DECODE OFF-UI-THREAD →
      *  ATOMIC/SILENT REPLACEMENT → (Coil memory/disk caches retain both tiers).
      */
+    /**
+     * Publishes an already-loaded bitmap (e.g. from the full-screen player's direct Coil loader)
+     * into the authoritative [ArtworkState] so the mini player, notification, and queue share the
+     * exact same image immediately with zero duplicate network fetch or loading skeleton.
+     */
+    fun seedBitmap(key: ArtworkKey?, bitmap: android.graphics.Bitmap?) {
+        if (key == null || bitmap == null || bitmap.isRecycled) return
+        val existing = currentBitmap(key)
+        if (existing != null && existing.width >= bitmap.width && existing.height >= bitmap.height) return
+        synchronized(states) {
+            bitmapPool.put(key.value, bitmap)
+            val flow = states.getOrPut(key.value) { MutableStateFlow(ArtworkState.Unavailable) }
+            flow.value = if (bitmap.width >= MAX_TIER_PX) {
+                ArtworkState.HighResolutionReady(bitmap)
+            } else {
+                ArtworkState.Available(bitmap)
+            }
+        }
+    }
+
     fun request(key: ArtworkKey?, targetPx: Int = defaultTargetPx) {
         if (key == null) return
         val flow = flowFor(key)
@@ -149,52 +170,64 @@ class ArtworkRepository @Inject constructor(
         val isStudioUpgraded = synchronized(states) { studioUpgradedKeys.contains(key.value) }
         if (alreadyHave != null && (isStudioUpgraded || alreadyHave.width >= targetPx)) return // good enough, done
         scope.launch {
-            val gen = nextGeneration(key)
-            // Tier 1: something displayable, immediately.
-            if (alreadyHave == null) {
-                val base = loadBitmap(key, BASE_TIER_PX, gen) ?: run {
-                    commitIfCurrent(key, gen) { ArtworkState.Unavailable }
-                    return@launch
-                }
-                commitIfCurrent(key, gen) { ArtworkState.Available(base) }
+            val isActiveHero = targetPx >= BASE_TIER_PX
+            if (isActiveHero) {
+                // Give active audio a brief head start on slow mobile data before fetching hero art.
+                AdaptiveLoadManager.awaitTurn(AdaptiveLoadManager.LoadPriority.ARTWORK_ACTIVE)
+                AdaptiveLoadManager.setActiveArtworkLoading(true)
             }
-            // Tier 2: same-identity enhancement toward the requested size.
-            if (targetPx > BASE_TIER_PX) {
-                commitIfCurrent(key, gen) { s ->
-                    when (s) {
-                        is ArtworkState.Available -> ArtworkState.Enhancing(s.bitmap)
-                        is ArtworkState.Enhancing -> s
-                        is ArtworkState.HighResolutionReady -> s
-                        is ArtworkState.Failed -> ArtworkState.Enhancing(s.retained ?: return@commitIfCurrent s)
-                        ArtworkState.Unavailable -> s
+            try {
+                val gen = nextGeneration(key)
+                // Tier 1: something displayable, immediately.
+                if (alreadyHave == null) {
+                    val base = loadBitmap(key, BASE_TIER_PX, gen) ?: run {
+                        commitIfCurrent(key, gen) { ArtworkState.Unavailable }
+                        return@launch
                     }
+                    commitIfCurrent(key, gen) { ArtworkState.Available(base) }
                 }
-                val hi = loadBitmap(key, targetPx, gen)
-                if (hi == null) {
-                    // Enhancement failed: retain whatever is on screen. Never blank, never flash.
+                // Tier 2: same-identity enhancement toward the requested size.
+                if (targetPx > BASE_TIER_PX) {
                     commitIfCurrent(key, gen) { s ->
                         when (s) {
-                            is ArtworkState.Enhancing -> ArtworkState.Failed(s.base)
-                            is ArtworkState.Available -> s
-                            else -> s
+                            is ArtworkState.Available -> ArtworkState.Enhancing(s.bitmap)
+                            is ArtworkState.Enhancing -> s
+                            is ArtworkState.HighResolutionReady -> s
+                            is ArtworkState.Failed -> ArtworkState.Enhancing(s.retained ?: return@commitIfCurrent s)
+                            ArtworkState.Unavailable -> s
                         }
                     }
-                } else {
-                    commitIfCurrent(key, gen) { s ->
-                        val previous = when (s) {
-                            is ArtworkState.Enhancing -> s.base
-                            is ArtworkState.Available -> s.bitmap
-                            is ArtworkState.Failed -> s.retained
-                            else -> null
+                    val hi = loadBitmap(key, targetPx, gen)
+                    if (hi == null) {
+                        // Enhancement failed: retain whatever is on screen. Never blank, never flash.
+                        commitIfCurrent(key, gen) { s ->
+                            when (s) {
+                                is ArtworkState.Enhancing -> ArtworkState.Failed(s.base)
+                                is ArtworkState.Available -> s
+                                else -> s
+                            }
                         }
-                        // Same-identity guard: only replace if we are not somehow degrading.
-                        if (previous != null && previous.width > hi.width && previous.height > hi.height) {
-                            s
-                        } else {
-                            bitmapPool.put(key.value, hi)
-                            ArtworkState.HighResolutionReady(hi)
+                    } else {
+                        commitIfCurrent(key, gen) { s ->
+                            val previous = when (s) {
+                                is ArtworkState.Enhancing -> s.base
+                                is ArtworkState.Available -> s.bitmap
+                                is ArtworkState.Failed -> s.retained
+                                else -> null
+                            }
+                            // Same-identity guard: only replace if we are not somehow degrading.
+                            if (previous != null && previous.width > hi.width && previous.height > hi.height) {
+                                s
+                            } else {
+                                bitmapPool.put(key.value, hi)
+                                ArtworkState.HighResolutionReady(hi)
+                            }
                         }
                     }
+                }
+            } finally {
+                if (isActiveHero) {
+                    AdaptiveLoadManager.setActiveArtworkLoading(false)
                 }
             }
         }
@@ -223,6 +256,7 @@ class ArtworkRepository @Inject constructor(
         val existingBmp = currentBitmap(targetKey)
         if (alreadyUpgraded && existingBmp != null) return
         scope.launch {
+            AdaptiveLoadManager.awaitTurn(AdaptiveLoadManager.LoadPriority.LYRICS_AND_EXTRAS)
             val primaryUrl = targetKey.playerUrl()
             val fallbackUrl = targetKey.tierUrl(targetPx)
             val hi = loadDirectUrlBitmap(primaryUrl, targetPx)

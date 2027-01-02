@@ -13,7 +13,10 @@ internal data class PipelineDspStatus(
     /** Bit-Perfect overrides the equalizer. */
     val isActive: Boolean get() = masterEnabled && !bitPerfect
 
-    private val isUnavailable: Boolean get() = attachFailed && !attached
+    /** True only while the equalizer is enabled and actually attached to an audio session. */
+    val isProcessing: Boolean get() = isActive && attached
+
+    val isUnavailable: Boolean get() = attachFailed && !attached
 
     val masterLabel: String
         get() = when {
@@ -40,6 +43,20 @@ internal data class PipelineDspStatus(
             peqBandsOn == 1 -> "Enabled (1 band on)"
             else -> "Enabled ($peqBandsOn bands on)"
         }
+
+    fun dbfbLabel(modeName: String, enabled: Boolean): String = when {
+        !isActive || !enabled -> "Disabled"
+        isUnavailable -> "Unavailable"
+        attached -> "$modeName (Dual MBC)"
+        else -> "$modeName (Waiting for audio)"
+    }
+
+    fun analogBassLabel(enabled: Boolean): String = when {
+        !isActive || !enabled -> "Disabled"
+        isUnavailable -> "Unavailable"
+        attached -> "Active (Tube Drive & Warmth)"
+        else -> "Enabled (Waiting for audio)"
+    }
 }
 
 /** An enabled equalizer always processes the sound, even when its curve is flat. */
@@ -48,19 +65,22 @@ internal fun isPipelineBitExact(
     outputExact: Boolean,
     dsp: PipelineDspStatus,
     otherEffectsActive: Boolean,
-): Boolean = lossless && (outputExact || dsp.bitPerfect) && !dsp.isActive && !otherEffectsActive
+): Boolean = lossless && outputExact && !dsp.isActive && !otherEffectsActive
 
 internal fun bitExactnessLabel(
     bitExact: Boolean,
     lossless: Boolean,
-    dspActive: Boolean,
+    dsp: PipelineDspStatus,
     fx8dReverbActive: Boolean,
     otherEffectsActive: Boolean,
 ): String = when {
     bitExact -> "Bit-Exact (Unaltered PCM)"
-    dspActive -> "Enhanced (32-bit Float JadOO DSP)"
+    dsp.isProcessing && fx8dReverbActive -> "Enhanced (32-bit Float JadOO DSP + 8D/Reverb)"
+    dsp.isProcessing -> "Enhanced (32-bit Float JadOO DSP)"
     fx8dReverbActive -> "Enhanced (32-bit Float 8D/Reverb)"
     otherEffectsActive -> "Enhanced (32-bit Float)"
     !lossless -> "Not Bit-Exact (Lossy Source)"
+    dsp.isUnavailable -> "Unaltered by EQ (Effect unavailable)"
+    dsp.isActive -> "Waiting for audio (EQ enabled)"
     else -> "Not Bit-Exact (Converted for Output)"
 }

@@ -199,6 +199,8 @@ fun ProgressiveArtworkCard(
 
     // Keep large decodes in Coil's bounded cache, out of shared transition state.
     // Key by artwork so a fast skip cannot show the previous song's successful painter.
+    // When fullResolution is true, seed the loaded bitmap back into ArtworkRepository so the
+    // mini player (pill / circle) immediately displays the exact same image with zero skeleton.
     val upgrade = if (fullResReadyForKey && key != null) androidx.compose.runtime.key(key) {
         val metrics = context.resources.displayMetrics
         val side = minOf(metrics.widthPixels, metrics.heightPixels).coerceIn(1, ArtworkKey.PLAYER_SOURCE_PX)
@@ -210,11 +212,41 @@ fun ProgressiveArtworkCard(
                 .build()
         }
         val painter = rememberAsyncImagePainter(request, contentScale = contentScale)
+        val successState = painter.state as? AsyncImagePainter.State.Success
+        LaunchedEffect(key, successState) {
+            val bmp = (successState?.result?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            if (bmp != null && !bmp.isRecycled) {
+                viewModel.repository.seedBitmap(key, bmp)
+            }
+        }
+        successState?.painter
+    } else null
+
+    // Read-only Coil cache hit fallback (zero network traffic): lets the mini player instantly
+    // show the exact same image the full-screen player already loaded even if ArtworkRepository
+    // hasn't committed yet.
+    val cacheHitPainter = if (upgrade == null && bitmap == null && key != null) androidx.compose.runtime.key(key) {
+        val cacheOnlyRequest = remember(context, key) {
+            ImageRequest.Builder(context)
+                .data(key.playerUrl())
+                .memoryCachePolicy(coil.request.CachePolicy.READ_ONLY)
+                .diskCachePolicy(coil.request.CachePolicy.READ_ONLY)
+                .networkCachePolicy(coil.request.CachePolicy.DISABLED)
+                .allowHardware(false)
+                .crossfade(false)
+                .build()
+        }
+        val painter = rememberAsyncImagePainter(cacheOnlyRequest, contentScale = contentScale)
         (painter.state as? AsyncImagePainter.State.Success)?.painter
     } else null
-    val display = upgrade ?: bitmap?.takeUnless { it.isRecycled }?.let {
+
+    val syncBitmap = if (upgrade == null && bitmap == null && cacheHitPainter == null && key != null) {
+        remember(key) { viewModel.repository.currentBitmap(key) }
+    } else null
+
+    val display = upgrade ?: (bitmap ?: syncBitmap)?.takeUnless { it.isRecycled }?.let {
         remember(it) { androidx.compose.ui.graphics.painter.BitmapPainter(it.asImageBitmap()) }
-    }
+    } ?: cacheHitPainter
     if (display != null) {
         Image(
             painter = display,

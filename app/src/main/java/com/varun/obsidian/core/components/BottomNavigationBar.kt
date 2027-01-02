@@ -315,6 +315,9 @@ private fun ExpandedTabsContent(
     }
     val selectedIndex = items.indexOfFirst { it.route == effectiveRoute }.coerceAtLeast(0)
     val density = LocalDensity.current
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val isRtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val dirSign = if (isRtl) -1f else 1f
     val selectionFeedback = rememberSelectionFeedback(custom = true)
     val coroutineScope = rememberCoroutineScope()
 
@@ -336,7 +339,7 @@ private fun ExpandedTabsContent(
             .fillMaxHeight()
             .requiredWidth(currentWidth)
             .padding(horizontal = 4.dp, vertical = 4.dp)
-            .pointerInput(itemCount, selectedIndex) {
+            .pointerInput(itemCount, selectedIndex, isRtl) {
                 val velocityTracker = VelocityTracker()
                 val touchSlop = viewConfiguration.touchSlop
                 val maxIndex = (itemCount - 1).toFloat()
@@ -361,7 +364,8 @@ private fun ExpandedTabsContent(
 
                             if (!change.pressed) {
                                 if (!hasDragged) {
-                                    val tapIndex = ((change.position.x / tabWidthPx).toInt()).coerceIn(0, itemCount - 1)
+                                    val xFromStart = if (isRtl) totalWidthPx - change.position.x else change.position.x
+                                    val tapIndex = ((xFromStart / tabWidthPx).toInt()).coerceIn(0, itemCount - 1)
                                     if (tapIndex != selectedIndex) {
                                         selectionFeedback()
                                         onItemClick(items[tapIndex].route)
@@ -369,7 +373,7 @@ private fun ExpandedTabsContent(
                                     motion.animateTo(tapIndex)
                                 } else {
                                     isDragging = false
-                                    val velocityX = velocityTracker.calculateVelocity().x
+                                    val velocityX = dirSign * velocityTracker.calculateVelocity().x
                                     val curPos = motion.position
                                     val targetIndex = when {
                                         velocityX > 600f -> (curPos.toInt() + 1).coerceIn(0, itemCount - 1)
@@ -386,7 +390,7 @@ private fun ExpandedTabsContent(
                                 break
                             } else {
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                val totalDeltaX = change.position.x - downX
+                                val totalDeltaX = dirSign * (change.position.x - downX)
 
                                 if (!hasDragged) {
                                     if (totalDeltaX.absoluteValue > touchSlop) {
@@ -463,7 +467,7 @@ private fun ExpandedTabsContent(
                             val spacingPx = 6.dp.toPx()
                             val textWidth = (size.width - iconSizePx - spacingPx).coerceAtLeast(0f)
 
-                            translationX = (textWidth + spacingPx) / 2f * (1f - finalProgress)
+                            translationX = dirSign * (textWidth + spacingPx) / 2f * (1f - finalProgress)
                         }
                     ) {
                         Box(
@@ -512,7 +516,7 @@ private fun ExpandedTabsContent(
                                 alpha = sharpAlpha
                                 scaleX = 0.85f + 0.15f * finalProgress
                                 scaleY = scaleX
-                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0.5f)
                             }
                         )
                     }
@@ -700,7 +704,7 @@ private fun UnifiedPlayerContent(
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .offset(x = (8f + compactAnimation).dp)
+                        .padding(start = (8f + compactAnimation).dp)
                         .size(ObsidianLayout.playerArt)
                         .onGloballyPositioned { coords ->
                             if (!isArtworkTransitioning) onArtworkBoundsChanged?.invoke(coords.boundsInRoot())
@@ -728,6 +732,7 @@ private fun UnifiedPlayerContent(
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 shape = artShape,
+                                targetPx = 512,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -753,20 +758,26 @@ private fun UnifiedPlayerContent(
                     if (artist.isNotBlank()) Text(artist, color = MaterialTheme.obsidian.textSecondary,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                ObsidianSkipButton(
-                    isNext = false, onClick = onPrevious, iconSize = 24.dp, tint = ObsidianChrome.selectedDock,
-                    modifier = Modifier.size(ObsidianLayout.touch).alpha(controlsAlpha)
-                )
-                PlayPauseButton(
-                    isPlaying = playbackState.isPlaying, isBuffering = playbackState.isBuffering,
-                    iconSize = 24.dp, tint = ObsidianChrome.onPrimaryButton,
-                    circleBackgroundColor = ObsidianChrome.primaryButton, pressable = true,
-                    onClick = onPlayPause, modifier = Modifier.size(ObsidianLayout.touch).alpha(controlsAlpha)
-                )
-                ObsidianSkipButton(
-                    isNext = true, onClick = onNext, iconSize = 24.dp, tint = ObsidianChrome.selectedDock,
-                    modifier = Modifier.size(ObsidianLayout.touch).alpha(controlsAlpha)
-                )
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ObsidianSkipButton(
+                            isNext = false, onClick = onPrevious, iconSize = 24.dp, tint = ObsidianChrome.selectedDock,
+                            modifier = Modifier.size(ObsidianLayout.touch).alpha(controlsAlpha)
+                        )
+                        PlayPauseButton(
+                            isPlaying = playbackState.isPlaying, isBuffering = playbackState.isBuffering,
+                            iconSize = 24.dp, tint = ObsidianChrome.onPrimaryButton,
+                            circleBackgroundColor = ObsidianChrome.primaryButton, pressable = true,
+                            onClick = onPlayPause, modifier = Modifier.size(ObsidianLayout.touch).alpha(controlsAlpha)
+                        )
+                        ObsidianSkipButton(
+                            isNext = true, onClick = onNext, iconSize = 24.dp, tint = ObsidianChrome.selectedDock,
+                            modifier = Modifier.size(ObsidianLayout.touch).alpha(controlsAlpha)
+                        )
+                    }
+                }
             }
             MiniDeckProgress(
                 currentPositionFlow = currentPositionFlow, duration = playbackState.duration, ink = trackInk,
@@ -1199,6 +1210,7 @@ private fun ClassicPlayerContent(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         shape = CircleShape,
+                        targetPx = 512,
                         modifier = Modifier.fillMaxSize().clip(CircleShape)
                     )
                 }

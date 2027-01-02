@@ -73,24 +73,49 @@ data class DynamicLyricLine(
     val background: DynamicLyricLine? = null,
     val alignment: DynamicLyricAlignment = DynamicLyricAlignment.Start,
     val timingSource: DynamicLyricLine? = null,
+    val wordsAreSynthetic: Boolean = false,
 ) {
     val isGap: Boolean get() = text.isEmpty()
-    val isWordSynced: Boolean get() = words.isNotEmpty()
+    val isWordSynced: Boolean get() = words.isNotEmpty() && !wordsAreSynthetic
 
     val wordSpans: List<IntRange> by lazy(LazyThreadSafetyMode.NONE) {
         var offset = 0
         words.map { word ->
-            val start = text.indexOf(word.text, offset).takeIf { it >= 0 } ?: offset
-            val end = start + word.text.length
-            offset = end
-            start until end
+            val rawText = word.text
+            val trimmed = rawText.trim()
+            val match = if (trimmed.isNotEmpty()) {
+                val exactIdx = text.indexOf(rawText, offset)
+                if (exactIdx >= 0) {
+                    val leadWs = rawText.length - rawText.trimStart().length
+                    val trailWs = rawText.length - rawText.trimEnd().length
+                    val s = exactIdx + leadWs
+                    val e = exactIdx + rawText.length - trailWs
+                    offset = exactIdx + rawText.length
+                    s until maxOf(s, e)
+                } else {
+                    val trimIdx = text.indexOf(trimmed, offset)
+                    if (trimIdx >= 0) {
+                        offset = trimIdx + trimmed.length
+                        trimIdx until (trimIdx + trimmed.length)
+                    } else {
+                        val s = offset.coerceAtMost(text.length)
+                        s until s
+                    }
+                }
+            } else {
+                val s = offset.coerceAtMost(text.length)
+                s until s
+            }
+            match
         }
     }
 
     val sweepSpans: List<IntRange> by lazy(LazyThreadSafetyMode.NONE) {
         words.flatMapIndexed { index, word ->
             val span = wordSpans.getOrNull(index) ?: (0 until word.text.length)
-            if (word.syllables.isEmpty()) {
+            if (span.first > span.last) {
+                emptyList()
+            } else if (word.syllables.isEmpty()) {
                 listOf(span)
             } else {
                 word.syllables.map { (span.first + it.startChar) until (span.first + it.endChar) }
@@ -104,12 +129,40 @@ data class DynamicLyricLine(
         return positionMs < words.last().endMs + RISE_MS || isGrowing(positionMs)
     }
 
+    /**
+     * Whether ANY word glow envelope is active on this line at [positionMs].
+     */
+    fun hasActiveWordGlow(positionMs: Long): Boolean {
+        val first = words.firstOrNull() ?: return false
+        if (positionMs < first.startMs - WORD_GLOW_LEAD_MS) return false
+        return positionMs <= words.last().endMs + WORD_GLOW_TAIL_MS || isGrowing(positionMs)
+    }
+
+    /**
+     * Smooth [0..1] luminous glow intensity for word [index] at [positionMs].
+     * Unlike [GrowingWord] (which only blooms long-held notes), this lights EVERY
+     * word gently as it is sung, creating a continuous Apple Music-style glow wave.
+     */
+    fun wordGlowIntensity(index: Int, positionMs: Long): Float {
+        val word = words.getOrNull(index) ?: return 0f
+        val start = word.startMs - WORD_GLOW_LEAD_MS
+        val end = maxOf(word.endMs, word.startMs + WORD_GLOW_MIN_HOLD_MS)
+        val tailEnd = end + WORD_GLOW_TAIL_MS
+        if (positionMs <= start || positionMs >= tailEnd) return 0f
+        val dur = (end - start).coerceAtLeast(1L).toFloat()
+        val attackMs = minOf(WORD_GLOW_ATTACK_MS, dur * 0.45f).coerceAtLeast(40f)
+        val attack = ((positionMs - start) / attackMs).coerceIn(0f, 1f)
+        val release = (1f - (positionMs - end) / WORD_GLOW_TAIL_MS.toFloat()).coerceIn(0f, 1f)
+        val weight = liftHeight(word)
+        return (0.45f + 0.55f * weight) * smooth(minOf(attack, release))
+    }
+
     val animatesFromMs: Long by lazy(LazyThreadSafetyMode.NONE) {
         minOf(timeMs, words.firstOrNull()?.startMs ?: timeMs)
     }
 
     val animatesUntilMs: Long by lazy(LazyThreadSafetyMode.NONE) {
-        val settled = words.lastOrNull()?.let { it.endMs + RISE_MS.toLong() } ?: endMs
+        val settled = words.lastOrNull()?.let { it.endMs + maxOf(RISE_MS.toLong(), WORD_GLOW_TAIL_MS) } ?: endMs
         val grown = growingWords.maxOfOrNull { it.restsAtMs } ?: Long.MIN_VALUE
         maxOf(endMs, settled, grown)
     }
@@ -120,6 +173,26 @@ data class DynamicLyricLine(
         val rising = ((positionMs - word.startMs) / riseMs).coerceIn(0f, 1f)
         val falling = (1f - (positionMs - word.endMs) / RISE_MS).coerceIn(0f, 1f)
         return liftHeight(word) * smooth(minOf(rising, falling))
+    }
+
+    /**
+     * Smooth forward "toward-user" scale factor for word [index] at [positionMs].
+     * Gently pops each sung word forward (1.0 -> ~1.045–1.06) as the highlight moves
+     * across it, then settles seamlessly back to 1.0 as the highlight leaves.
+     */
+    fun wordPopScale(index: Int, positionMs: Long): Float {
+        val word = words.getOrNull(index) ?: return 1f
+        val start = word.startMs - WORD_POP_LEAD_MS
+        val end = maxOf(word.endMs, word.startMs + WORD_POP_MIN_HOLD_MS)
+        val tailEnd = end + WORD_POP_RELEASE_MS
+        if (positionMs <= start || positionMs >= tailEnd) return 1f
+        val dur = (end - start).coerceAtLeast(1L).toFloat()
+        val attackMs = minOf(WORD_POP_ATTACK_MS, dur * 0.45f).coerceAtLeast(50f)
+        val attack = ((positionMs - start) / attackMs).coerceIn(0f, 1f)
+        val release = (1f - (positionMs - end) / WORD_POP_RELEASE_MS.toFloat()).coerceIn(0f, 1f)
+        val envelope = smooth(minOf(attack, release))
+        val weight = liftHeight(word)
+        return 1f + (WORD_POP_MIN_BOOST + WORD_POP_RANGE_BOOST * weight) * envelope
     }
 
     val hasKnownEnd: Boolean get() = words.isNotEmpty() || sungUntilMs != null
@@ -137,20 +210,24 @@ data class DynamicLyricLine(
                 .coerceIn(0f, 1f) * text.length
         }
         if (words.isEmpty()) return if (positionMs >= timeMs) text.length.toFloat() else 0f
-        var offset = 0
         words.forEachIndexed { index, word ->
-            val start = text.indexOf(word.text, offset).takeIf { it >= 0 } ?: offset
-            val end = start + word.text.length
+            val span = wordSpans.getOrNull(index) ?: return@forEachIndexed
+            val start = span.first
+            val end = (span.last + 1).coerceAtLeast(start)
+            if (end <= start) return@forEachIndexed
             if (positionMs < word.startMs) return start.toFloat()
-            if (positionMs < word.endMs) return start + word.charsSungAt(positionMs)
+            if (positionMs < word.endMs) {
+                val frac = (word.charsSungAt(positionMs) / word.text.length.coerceAtLeast(1)).coerceIn(0f, 1f)
+                return start + frac * (end - start)
+            }
             val next = words.getOrNull(index + 1)
-            if (next != null && positionMs < next.startMs) {
-                val gapStart = text.indexOf(next.text, end).takeIf { it >= 0 } ?: end
+            val nextSpan = wordSpans.getOrNull(index + 1)
+            if (next != null && nextSpan != null && positionMs < next.startMs) {
+                val gapStart = nextSpan.first.coerceAtLeast(end)
                 val pause = (next.startMs - word.endMs).coerceAtLeast(1L)
                 val through = (positionMs - word.endMs).toFloat() / pause
                 return end + through * (gapStart - end)
             }
-            offset = end
         }
         return text.length.toFloat()
     }
@@ -269,11 +346,23 @@ class CharGrowth {
     var bloom: Float = 0f
 }
 
-private const val RISE_MS = 700f
-private const val RISE_MIN_MS = 250f
-private const val LIFT_QUICK_MS = 150f
-private const val LIFT_HELD_MS = 900f
-private const val LIFT_FLOOR = 0.25f
+private const val RISE_MS = 650f
+private const val RISE_MIN_MS = 220f
+private const val LIFT_QUICK_MS = 140f
+private const val LIFT_HELD_MS = 820f
+private const val LIFT_FLOOR = 0.30f
+
+private const val WORD_GLOW_LEAD_MS = 60L
+private const val WORD_GLOW_ATTACK_MS = 160f
+private const val WORD_GLOW_MIN_HOLD_MS = 160L
+private const val WORD_GLOW_TAIL_MS = 520L
+
+private const val WORD_POP_LEAD_MS = 40L
+private const val WORD_POP_ATTACK_MS = 150f
+private const val WORD_POP_MIN_HOLD_MS = 150L
+private const val WORD_POP_RELEASE_MS = 380L
+private const val WORD_POP_MIN_BOOST = 0.028f
+private const val WORD_POP_RANGE_BOOST = 0.032f
 
 private fun liftHeight(word: DynamicLyricWord): Float {
     val held = (word.endMs - word.startMs).toFloat()
@@ -318,13 +407,13 @@ private fun Char.isBlockScript(): Boolean =
 private fun Char.isJoinedScript(): Boolean =
     this in '֐'..'ࣿ'
 
-private const val GROW_MAX_CHARS = 7
-private const val GROW_MIN_SOLO_MS = 1_100L
-private const val GROW_MIN_SHORT_MS = 1_360L
-private const val GROW_SHORT_STEP_MS = 140L
-private const val GROW_MIN_FOUR_MS = 1_050L
-private const val GROW_MIN_LONG_MS = 900L
-private const val GROW_MS_PER_CHAR = 200L
+private const val GROW_MAX_CHARS = 9
+private const val GROW_MIN_SOLO_MS = 750L
+private const val GROW_MIN_SHORT_MS = 900L
+private const val GROW_SHORT_STEP_MS = 110L
+private const val GROW_MIN_FOUR_MS = 850L
+private const val GROW_MIN_LONG_MS = 800L
+private const val GROW_MS_PER_CHAR = 135L
 
 private const val GROW_DECAY_LONG_CHARS = 5
 private const val GROW_DECAY_QUICK_MS = 1_200f
@@ -363,12 +452,18 @@ private const val GROW_LIFT_FLOOR = 0.3f
 fun List<ObsidianLyricLine>.toDynamicLyricLines(): List<DynamicLyricLine> {
     if (isEmpty()) return emptyList()
     return map { obs ->
-        val dynamicWords = obs.words.map { w ->
-            DynamicLyricWord(
-                startMs = w.startTimeMs,
-                endMs = w.endTimeMs,
-                text = w.text
-            )
+        val dynamicWords = if (obs.wordsAreSynthetic) {
+            emptyList()
+        } else {
+            obs.words
+                .filter { it.text.isNotBlank() }
+                .map { w ->
+                    DynamicLyricWord(
+                        startMs = w.startTimeMs,
+                        endMs = maxOf(w.endTimeMs, w.startTimeMs),
+                        text = w.text,
+                    )
+                }
         }
         DynamicLyricLine(
             timeMs = obs.startTimeMs,
@@ -376,16 +471,31 @@ fun List<ObsidianLyricLine>.toDynamicLyricLines(): List<DynamicLyricLine> {
             words = dynamicWords,
             sungUntilMs = obs.endTimeMs.takeIf { it > obs.startTimeMs },
             background = obs.background?.let { bg ->
+                val bgWords = if (bg.wordsAreSynthetic) {
+                    emptyList()
+                } else {
+                    bg.words
+                        .filter { it.text.isNotBlank() }
+                        .map { w ->
+                            DynamicLyricWord(
+                                startMs = w.startTimeMs,
+                                endMs = maxOf(w.endTimeMs, w.startTimeMs),
+                                text = w.text,
+                            )
+                        }
+                }
                 DynamicLyricLine(
                     timeMs = bg.startTimeMs,
                     text = bg.text,
-                    words = bg.words.map { DynamicLyricWord(it.startTimeMs, it.endTimeMs, it.text) },
+                    words = bgWords,
                     sungUntilMs = bg.endTimeMs.takeIf { it > bg.startTimeMs },
                     background = null,
-                    alignment = DynamicLyricAlignment.End
+                    alignment = DynamicLyricAlignment.End,
+                    wordsAreSynthetic = bg.wordsAreSynthetic,
                 )
             },
-            alignment = if (obs.isBackground) DynamicLyricAlignment.End else DynamicLyricAlignment.Start
+            alignment = if (obs.isBackground) DynamicLyricAlignment.End else DynamicLyricAlignment.Start,
+            wordsAreSynthetic = obs.wordsAreSynthetic,
         )
     }
 }

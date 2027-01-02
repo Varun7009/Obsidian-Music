@@ -149,9 +149,16 @@ object SpotifyToken {
         }
 
 
+        if (!com.varun.obsidian.core.utils.BackgroundWebViewSafety.canCreateHiddenWebView(context)) {
+            ObsidianLog.w(TAG, "Skipping Spotify background WebView after native crash guard")
+            return null
+        }
+
         var webView: WebView? = null
         return try {
+            com.varun.obsidian.core.utils.BackgroundWebViewSafety.markCreationStarted(context)
             webView = WebView(context).apply {
+                com.varun.obsidian.core.utils.BackgroundWebViewSafety.configureHiddenWebView(this)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.blockNetworkImage = true
@@ -176,6 +183,20 @@ object SpotifyToken {
                     override fun onPageFinished(view: WebView, url: String?) {
                         super.onPageFinished(view, url)
                         view.evaluateJavascript(HOOK_SCRIPT, null)
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: android.webkit.RenderProcessGoneDetail?,
+                    ): Boolean {
+                        ObsidianLog.w(TAG, "Spotify WebView renderer exited; skipping safely")
+                        if (!deferred.isCompleted) deferred.complete(null)
+                        runCatching {
+                            view?.removeJavascriptInterface(BRIDGE_NAME)
+                            view?.destroy()
+                        }
+                        webView = null
+                        return true
                     }
                 }
                 loadUrl("https://open.spotify.com/")

@@ -307,12 +307,42 @@ class DownloadRepository @Inject constructor(
         return playlistDao.getOtherDownloadFolderByName(clean, folderId) == null
     }
     
-    suspend fun deleteDownloadFolder(folderId: Long) = withContext(Dispatchers.IO + NonCancellable) {
-        val playlist = playlistDao.getPlaylistByIdSync(folderId) ?: return@withContext
+    data class PendingMediaDelete(
+        val videoId: String,
+        val uri: Uri,
+        val artworkPath: String?,
+        val folderName: String,
+        val fallbackIntentSender: android.content.IntentSender? = null,
+    )
+
+    private sealed interface DeleteAttemptResult {
+        data object Deleted : DeleteAttemptResult
+        data class NeedsPermission(
+            val uri: Uri,
+            val fallbackIntentSender: android.content.IntentSender? = null,
+        ) : DeleteAttemptResult
+        data object Failed : DeleteAttemptResult
+    }
+
+    private fun deleteEmptyFolderDirs(cleanPlaylistName: String) {
+        if (cleanPlaylistName.isBlank()) return
+        // Only remove empty directories. A similarly named file could be the user's original.
+        runCatching { File(context.filesDir, "Obsidian Music/$cleanPlaylistName").takeIf { it.isDirectory }?.delete() }
+        runCatching {
+            File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                "Obsidian Music/$cleanPlaylistName"
+            ).takeIf { it.isDirectory }?.delete()
+        }
+    }
+
+    suspend fun deleteDownloadFolder(folderId: Long): List<PendingMediaDelete> = withContext(Dispatchers.IO + NonCancellable) {
+        val playlist = playlistDao.getPlaylistByIdSync(folderId) ?: return@withContext emptyList()
         check(playlist.isDownloadFolder)
         val cleanPlaylistName = sanitizeFilename(playlist.name)
         val tracks = playlistDao.getTracksForPlaylistSync(folderId)
         val dm = downloadManagerProvider.get()
+        val pendingDeletes = mutableListOf<PendingMediaDelete>()
 
         // Remove the parent first so a late batch cannot attach new entries during cleanup.
         playlistDao.deletePlaylist(folderId)
@@ -322,22 +352,110 @@ class DownloadRepository @Inject constructor(
             dm.cancelDownloadAndAwait(id, deleteDbRow = false)
             val download = downloadDao.getDownloadSync(id) ?: continue
             if (playlistDao.getTrackUsageInOtherDownloadFolders(id, folderId) > 0) continue
-            val deleted = deleteLocalTarget(download.localFilePath)
-            if (!deleted) {
-                // Keep the reference if the provider revoked access, so it can be recovered.
-                ObsidianLog.w("DownloadRepository", "Could not remove stored download after folder deletion")
-                continue
+            when (val result = deleteLocalTargetDetailed(download.localFilePath)) {
+                DeleteAttemptResult.Deleted -> {
+                    deleteLocalTarget(download.localArtworkPath)
+                    downloadDao.deleteDownload(id)
+                    unindexEntity(id)
+                }
+                is DeleteAttemptResult.NeedsPermission -> {
+                    ObsidianLog.w("DownloadRepository", "MediaStore delete needs permission for $id")
+                    pendingDeletes += PendingMediaDelete(
+                        videoId = id,
+                        uri = result.uri,
+                        artworkPath = download.localArtworkPath,
+                        folderName = cleanPlaylistName,
+                        fallbackIntentSender = result.fallbackIntentSender,
+                    )
+                }
+                DeleteAttemptResult.Failed -> {
+                    // Remove stale DB record only when the backing file is already gone on storage.
+                    if (resolveValidLocalUri(download.localFilePath) == null) {
+                        deleteLocalTarget(download.localArtworkPath)
+                        downloadDao.deleteDownload(id)
+                        unindexEntity(id)
+                    } else {
+                        ObsidianLog.w("DownloadRepository", "Could not remove stored download $id after folder deletion")
+                    }
+                }
             }
-            deleteLocalTarget(download.localArtworkPath)
-            downloadDao.deleteDownload(id)
-            unindexEntity(id)
         }
         deleteOwnedCover(context.filesDir, folderId, playlist.customCoverUri)
         dm.invalidateSafFolderCache(cleanPlaylistName)
-        // Only remove empty directories. A similarly named file could be the user's original.
-        File(context.filesDir, "Obsidian Music/$cleanPlaylistName").takeIf { it.isDirectory }?.delete()
-        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
-            "Obsidian Music/$cleanPlaylistName").takeIf { it.isDirectory }?.delete()
+        deleteEmptyFolderDirs(cleanPlaylistName)
+        pendingDeletes
+    }
+
+    /**
+     * Deletes a single track (or occurrence) from a download folder and removes its backing
+     * audio file, artwork, and database record when no other download folder references it.
+     */
+    suspend fun deleteDownloadFromFolder(
+        folderId: Long,
+        videoId: String,
+        occurrenceId: Long? = null,
+    ): List<PendingMediaDelete> = withContext(Dispatchers.IO + NonCancellable) {
+        val playlist = playlistDao.getPlaylistByIdSync(folderId)
+        val cleanPlaylistName = playlist?.name?.let(::sanitizeFilename).orEmpty()
+        playlistDao.removeTrack(folderId, videoId, occurrenceId)
+        playlistDao.updateTrackCount(folderId)
+        val tops = playlistDao.getTopThumbnailsForPlaylist(folderId)
+        playlistDao.updateCoverArtUrl(folderId, if (tops.isEmpty()) null else tops.joinToString(","))
+
+        if (playlist?.isDownloadFolder != true) return@withContext emptyList()
+        if (playlistDao.getTrackUsageInOtherDownloadFolders(videoId, folderId) > 0) {
+            reconcileFolderSyncState(folderId)
+            return@withContext emptyList()
+        }
+        val dm = downloadManagerProvider.get()
+        dm.cancelDownloadAndAwait(videoId, deleteDbRow = false)
+        val download = downloadDao.getDownloadSync(videoId)
+        val pendingDeletes = mutableListOf<PendingMediaDelete>()
+        if (download != null && playlistDao.getTrackUsageInOtherDownloadFolders(videoId, folderId) == 0) {
+            when (val result = deleteLocalTargetDetailed(download.localFilePath)) {
+                DeleteAttemptResult.Deleted -> {
+                    deleteLocalTarget(download.localArtworkPath)
+                    downloadDao.deleteDownload(videoId)
+                    unindexEntity(videoId)
+                }
+                is DeleteAttemptResult.NeedsPermission -> {
+                    ObsidianLog.w("DownloadRepository", "MediaStore delete needs permission for $videoId")
+                    pendingDeletes += PendingMediaDelete(
+                        videoId = videoId,
+                        uri = result.uri,
+                        artworkPath = download.localArtworkPath,
+                        folderName = cleanPlaylistName,
+                        fallbackIntentSender = result.fallbackIntentSender,
+                    )
+                }
+                DeleteAttemptResult.Failed -> {
+                    if (resolveValidLocalUri(download.localFilePath) == null) {
+                        deleteLocalTarget(download.localArtworkPath)
+                        downloadDao.deleteDownload(videoId)
+                        unindexEntity(videoId)
+                    } else {
+                        ObsidianLog.w("DownloadRepository", "Could not remove stored download $videoId from folder")
+                    }
+                }
+            }
+        }
+        reconcileFolderSyncState(folderId)
+        if (playlistDao.getTracksForPlaylistSync(folderId).isEmpty()) {
+            deleteEmptyFolderDirs(cleanPlaylistName)
+        }
+        pendingDeletes
+    }
+
+    /** Completes DB & artwork cleanup after Android's MediaStore delete dialog approves removal. */
+    suspend fun finalizePendingDeletes(items: List<PendingMediaDelete>) = withContext(Dispatchers.IO + NonCancellable) {
+        val folders = linkedSetOf<String>()
+        for (item in items) {
+            deleteLocalTarget(item.artworkPath)
+            downloadDao.deleteDownload(item.videoId)
+            unindexEntity(item.videoId)
+            if (item.folderName.isNotBlank()) folders += item.folderName
+        }
+        folders.forEach(::deleteEmptyFolderDirs)
     }
 
     /**
@@ -409,29 +527,48 @@ class DownloadRepository @Inject constructor(
         }
     }
 
-    private fun deleteLocalTarget(path: String?): Boolean {
-        if (path.isNullOrBlank()) return true
+    private fun deleteLocalTargetDetailed(path: String?): DeleteAttemptResult {
+        if (path.isNullOrBlank()) return DeleteAttemptResult.Deleted
         return try {
             if (path.startsWith("content://")) {
                 val uri = Uri.parse(path)
-                val deletedByDoc = runCatching { DocumentFile.fromSingleUri(context, uri)?.delete() == true }.getOrDefault(false)
-                if (deletedByDoc) return true
-                val deletedByContract = runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
-                if (deletedByContract) return true
-                val deletedByResolver = runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
-                if (!deletedByResolver) {
-                    ObsidianLog.w("DownloadRepository", "Failed to delete SAF document: $path")
+                val isMediaStore = path.startsWith("content://media/")
+                if (!isMediaStore) {
+                    val deletedByDoc = runCatching { DocumentFile.fromSingleUri(context, uri)?.delete() == true }.getOrDefault(false)
+                    if (deletedByDoc) return DeleteAttemptResult.Deleted
+                    val deletedByContract = runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }.getOrDefault(false)
+                    if (deletedByContract) return DeleteAttemptResult.Deleted
                 }
-                deletedByResolver
+                val deletedByResolver = try {
+                    context.contentResolver.delete(uri, null, null) > 0
+                } catch (e: SecurityException) {
+                    val sender = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        e is android.app.RecoverableSecurityException
+                    ) {
+                        e.userAction.actionIntent.intentSender
+                    } else null
+                    if (isMediaStore) {
+                        return DeleteAttemptResult.NeedsPermission(uri, sender)
+                    }
+                    throw e
+                }
+                if (deletedByResolver) return DeleteAttemptResult.Deleted
+                if (resolveValidLocalUri(path) == null) return DeleteAttemptResult.Deleted
+                if (isMediaStore) return DeleteAttemptResult.NeedsPermission(uri, null)
+                ObsidianLog.w("DownloadRepository", "Failed to delete SAF document: $path")
+                DeleteAttemptResult.Failed
             } else {
-                val f = if (path.startsWith("file:")) File(Uri.parse(path).path ?: return false) else File(path)
-                !f.exists() || f.delete()
+                val f = if (path.startsWith("file:")) File(Uri.parse(path).path ?: return DeleteAttemptResult.Failed) else File(path)
+                if (!f.exists() || f.delete()) DeleteAttemptResult.Deleted else DeleteAttemptResult.Failed
             }
         } catch (e: Exception) {
             ObsidianLog.w("DownloadRepository", "Delete failed for $path: ${e.message}")
-            false
+            if (resolveValidLocalUri(path) == null) DeleteAttemptResult.Deleted else DeleteAttemptResult.Failed
         }
     }
+
+    private fun deleteLocalTarget(path: String?): Boolean =
+        deleteLocalTargetDetailed(path) is DeleteAttemptResult.Deleted
 
     fun getAllDownloads(): Flow<List<DownloadEntity>> {
         return downloadDao.getAllDownloads()

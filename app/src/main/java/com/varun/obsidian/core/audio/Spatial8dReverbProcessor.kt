@@ -38,6 +38,40 @@ enum class ReverbPreset(
 }
 
 /**
+ * Spatial placement profile for connected Bluetooth speakers.
+ * [DEFAULT_8D_REVERB] keeps the user's normal rotating 8D orbit and reverb settings.
+ * Directional/distance profiles apply psychoacoustic ITD, equal-power panning,
+ * head-shadow darkening, and distance-balanced reverb on the active audio stream.
+ */
+enum class SpeakerPlacement(
+    val label: String,
+    val description: String,
+    val pan: Float = 0f,
+    val frontBack: Float = 1f,
+    val distance: Float = 0f,
+) {
+    DEFAULT_8D_REVERB("Default (8D & Reverb)", "Full rotating 8D + reverb", pan = 0f, frontBack = 1f, distance = 0f),
+    FRONT("Front", "Centered ahead, clear focus", pan = 0f, frontBack = 1f, distance = 0.20f),
+    FRONT_LEFT("Front Left", "Angled ahead-left", pan = -0.58f, frontBack = 0.78f, distance = 0.28f),
+    FRONT_RIGHT("Front Right", "Angled ahead-right", pan = 0.58f, frontBack = 0.78f, distance = 0.28f),
+    LEFT("Left", "Wide left stage", pan = -0.94f, frontBack = 0f, distance = 0.30f),
+    RIGHT("Right", "Wide right stage", pan = 0.94f, frontBack = 0f, distance = 0.30f),
+    BEHIND("Behind", "Rear surround depth", pan = 0f, frontBack = -1f, distance = 0.45f),
+    REAR_LEFT("Rear Left", "Surround behind-left", pan = -0.68f, frontBack = -0.78f, distance = 0.48f),
+    REAR_RIGHT("Rear Right", "Surround behind-right", pan = 0.68f, frontBack = -0.78f, distance = 0.48f),
+    NEAR("Near", "Close, intimate, dry", pan = 0f, frontBack = 0.90f, distance = 0f),
+    FAR("Far Distance", "Distant, airy, spacious", pan = 0f, frontBack = -0.35f, distance = 0.88f),
+    AMBIENT("Ambient Surround", "Wide diffused hall field", pan = 0f, frontBack = -0.25f, distance = 0.70f);
+
+    val isDirectional: Boolean get() = this != DEFAULT_8D_REVERB
+
+    companion object {
+        fun fromName(raw: String?): SpeakerPlacement =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: DEFAULT_8D_REVERB
+    }
+}
+
+/**
  * Immutable snapshot of 8D spatial rotation + customizable stereo reverb parameters.
  * Shared cleanly across full music playback, Discover preview, and Story/Reel MP4 export.
  */
@@ -50,8 +84,9 @@ data class Spatial8dReverbConfig(
     val reverbRoomSize: Float = ReverbPreset.ROOM.roomSize,
     val reverbDamping: Float = ReverbPreset.ROOM.damping,
     val reverbMix: Float = ReverbPreset.ROOM.mix,
+    val speakerPlacement: SpeakerPlacement = SpeakerPlacement.DEFAULT_8D_REVERB,
 ) {
-    val isActive: Boolean get() = enabled8d || reverbEnabled
+    val isActive: Boolean get() = enabled8d || reverbEnabled || speakerPlacement.isDirectional
 
     val is8dModified: Boolean
         get() = abs(speedHz - DEFAULT_8D_SPEED_HZ) > 0.001f ||
@@ -120,6 +155,10 @@ class Spatial8dReverbProcessor : BaseAudioProcessor() {
     private var curRevWet: Float = 0f
     private var curRevRoom: Float = ReverbPreset.ROOM.roomSize
     private var curRevDamp: Float = ReverbPreset.ROOM.damping
+    private var curStaticMix: Float = 0f
+    private var curStaticPan: Float = 0f
+    private var curStaticFrontBack: Float = 1f
+    private var curStaticDistance: Float = 0f
 
     // ITD circular delay buffers (left & right), sized for ~1.4 ms max delay.
     private var itdBufL = FloatArray(0)
@@ -155,6 +194,7 @@ class Spatial8dReverbProcessor : BaseAudioProcessor() {
     val isProcessing: Boolean
         get() = targetConfig.isActive ||
             curMix8d > ACTIVE_EPS ||
+            curStaticMix > ACTIVE_EPS ||
             curRevWet > ACTIVE_EPS ||
             tailFramesRemaining > 0
 
@@ -173,6 +213,17 @@ class Spatial8dReverbProcessor : BaseAudioProcessor() {
         curRevWet = if (cfg.reverbEnabled) cfg.reverbMix else 0f
         curRevRoom = cfg.reverbRoomSize
         curRevDamp = cfg.reverbDamping
+        if (cfg.speakerPlacement.isDirectional) {
+            curStaticMix = 1f
+            curStaticPan = cfg.speakerPlacement.pan
+            curStaticFrontBack = cfg.speakerPlacement.frontBack
+            curStaticDistance = cfg.speakerPlacement.distance
+        } else {
+            curStaticMix = 0f
+            curStaticPan = 0f
+            curStaticFrontBack = 1f
+            curStaticDistance = 0f
+        }
     }
 
     fun resetPhase() {
@@ -286,39 +337,66 @@ class Spatial8dReverbProcessor : BaseAudioProcessor() {
         val cfg = targetConfig
         val sc = smoothCoeff
 
-        val targetMix8d = if (cfg.enabled8d) 1f else 0f
-        val targetRevWet = if (cfg.reverbEnabled) cfg.reverbMix else 0f
+        val placement = cfg.speakerPlacement
+        val targetStaticMix = if (placement.isDirectional) 1f else 0f
+        val targetMix8d = if (cfg.enabled8d && !placement.isDirectional) 1f else 0f
+        val targetRevBase = if (cfg.reverbEnabled) cfg.reverbMix else 0f
+        val targetRevFromDistance = if (placement.isDirectional && placement.distance > 0.15f) {
+            (placement.distance * 0.42f).coerceIn(0f, 0.48f)
+        } else 0f
+        val targetRevWet = maxOf(targetRevBase, targetRevFromDistance)
+        val targetRevRoom = if (placement.isDirectional && placement.distance > 0.35f) {
+            maxOf(cfg.reverbRoomSize, 0.50f + placement.distance * 0.38f).coerceIn(0.10f, 0.96f)
+        } else cfg.reverbRoomSize
 
         curMix8d += sc * (targetMix8d - curMix8d)
         curSpeedHz += sc * (cfg.speedHz - curSpeedHz)
         curDepth8d += sc * (cfg.depth8d - curDepth8d)
+        curStaticMix += sc * (targetStaticMix - curStaticMix)
+        if (placement.isDirectional) {
+            curStaticPan += sc * (placement.pan - curStaticPan)
+            curStaticFrontBack += sc * (placement.frontBack - curStaticFrontBack)
+            curStaticDistance += sc * (placement.distance - curStaticDistance)
+        }
         curRevWet += sc * (targetRevWet - curRevWet)
-        curRevRoom += sc * (cfg.reverbRoomSize - curRevRoom)
+        curRevRoom += sc * (targetRevRoom - curRevRoom)
         curRevDamp += sc * (cfg.reverbDamping - curRevDamp)
 
-        if (!cfg.enabled8d && curMix8d < 0.0002f) curMix8d = 0f
-        if (!cfg.reverbEnabled && curRevWet < 0.0002f) {
+        if (targetMix8d == 0f && curMix8d < 0.0002f) curMix8d = 0f
+        if (targetStaticMix == 0f && curStaticMix < 0.0002f) curStaticMix = 0f
+        if (targetRevWet == 0f && curRevWet < 0.0002f) {
             curRevWet = 0f
         }
-        if (cfg.reverbEnabled && cfg.reverbMix > 0.001f) {
+        if (targetRevWet > 0.001f) {
             // Keep tail window alive while reverb is engaged (~2.2 s decay headroom after turning off).
             tailFramesRemaining = (sampleRate * (0.8f + curRevRoom * 2.0f)).roundToInt()
         } else if (tailFramesRemaining > 0) {
             tailFramesRemaining--
         }
 
-        // ── Stage 1: Psychoacoustic 8D rotation (equal-power pan + Woodworth ITD + head shadow) ──
+        // ── Stage 1: Psychoacoustic 8D rotation or static speaker placement (ITD + pan + head shadow) ──
         var stageL = inL
         var stageR = inR
 
-        if (curMix8d > ACTIVE_EPS) {
-            val sinPhase = sin(phaseRad).toFloat()
-            val cosPhase = cos(phaseRad).toFloat()
-            phaseRad += (2.0 * PI * curSpeedHz.toDouble()) / sampleRate.toDouble()
-            if (phaseRad >= TWO_PI) phaseRad -= TWO_PI
-
-            val pan = (sinPhase * curDepth8d).coerceIn(-1f, 1f) // -1 left .. +1 right
-            val frontBack = cosPhase // +1 front .. -1 behind head
+        val useStatic = curStaticMix > ACTIVE_EPS
+        val stageMix = if (useStatic) curStaticMix else curMix8d
+        if (stageMix > ACTIVE_EPS) {
+            val pan: Float
+            val frontBack: Float
+            val distanceAtten: Float
+            if (useStatic) {
+                pan = curStaticPan.coerceIn(-1f, 1f)
+                frontBack = curStaticFrontBack.coerceIn(-1f, 1f)
+                distanceAtten = (1f - curStaticDistance.coerceIn(0f, 1f) * 0.34f).coerceIn(0.62f, 1f)
+            } else {
+                val sinPhase = sin(phaseRad).toFloat()
+                val cosPhase = cos(phaseRad).toFloat()
+                phaseRad += (2.0 * PI * curSpeedHz.toDouble()) / sampleRate.toDouble()
+                if (phaseRad >= TWO_PI) phaseRad -= TWO_PI
+                pan = (sinPhase * curDepth8d).coerceIn(-1f, 1f) // -1 left .. +1 right
+                frontBack = cosPhase // +1 front .. -1 behind head
+                distanceAtten = 1f
+            }
 
             // Slightly cohere stereo image so the whole track orbits cleanly while keeping lush width.
             val mid = (inL + inR) * 0.5f
@@ -346,8 +424,9 @@ class Spatial8dReverbProcessor : BaseAudioProcessor() {
             val behindFactor = ((1f - frontBack) * 0.5f).coerceIn(0f, 1f) // 0 front, 1 rear
             val farRight = pan.coerceAtLeast(0f)
             val farLeft = (-pan).coerceAtLeast(0f)
-            val cutoffL = (18_500f - farRight * 12_800f - behindFactor * 3_200f).coerceIn(3_600f, 19_000f)
-            val cutoffR = (18_500f - farLeft * 12_800f - behindFactor * 3_200f).coerceIn(3_600f, 19_000f)
+            val distDarken = if (useStatic) curStaticDistance.coerceIn(0f, 1f) * 2_400f else 0f
+            val cutoffL = (18_500f - farRight * 12_800f - behindFactor * 4_200f - distDarken).coerceIn(2_800f, 19_000f)
+            val cutoffR = (18_500f - farLeft * 12_800f - behindFactor * 4_200f - distDarken).coerceIn(2_800f, 19_000f)
             val alphaL = onePoleAlpha(cutoffL)
             val alphaR = onePoleAlpha(cutoffR)
             shadowStateL = killDenormal(shadowStateL + alphaL * (delayedL - shadowStateL))
@@ -357,15 +436,16 @@ class Spatial8dReverbProcessor : BaseAudioProcessor() {
             val panAngle = (pan + 1f) * QUARTER_PI
             val nearL = cos(panAngle)
             val nearR = sin(panAngle)
-            val gainL = nearL * 0.84f + 0.16f
-            val gainR = nearR * 0.84f + 0.16f
+            val bleed = if (useStatic) 0.08f else 0.16f
+            val gainL = (nearL * (1f - bleed) + bleed) * distanceAtten
+            val gainR = (nearR * (1f - bleed) + bleed) * distanceAtten
 
-            val wet8dL = shadowStateL * gainL + shadowStateR * (0.14f * farLeft)
-            val wet8dR = shadowStateR * gainR + shadowStateL * (0.14f * farRight)
+            val cross = if (useStatic) 0.06f else 0.14f
+            val wet8dL = shadowStateL * gainL + shadowStateR * (cross * farLeft)
+            val wet8dR = shadowStateR * gainR + shadowStateL * (cross * farRight)
 
-            val m = curMix8d
-            stageL = inL + (wet8dL - inL) * m
-            stageR = inR + (wet8dR - inR) * m
+            stageL = inL + (wet8dL - inL) * stageMix
+            stageR = inR + (wet8dR - inR) * stageMix
         }
 
         // ── Stage 2: Canonical Freeverb stereo reverb (8 parallel combs + 4 series allpasses) ──
@@ -511,6 +591,7 @@ class Spatial8dReverbProcessor : BaseAudioProcessor() {
         shadowStateR = 0f
         tailFramesRemaining = 0
         curMix8d = 0f
+        curStaticMix = 0f
         curRevWet = 0f
     }
 

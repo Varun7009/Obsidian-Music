@@ -30,9 +30,9 @@ class AddonClient(
         const val TIER_LOW = "low"
         const val QUALITY_KEY = "quality"
         const val ATMOS_KEY = "atmos"
-        private const val AUTH_BLOCK_COOLDOWN_MS = 5 * 60_000L
-        private const val AUTH_BACKOFF_STEP2_MS = 15 * 60_000L
-        private const val AUTH_BACKOFF_MAX_MS = 30 * 60_000L
+        private const val AUTH_BLOCK_COOLDOWN_MS = 60_000L
+        private const val AUTH_BACKOFF_STEP2_MS = 3 * 60_000L
+        private const val AUTH_BACKOFF_MAX_MS = 10 * 60_000L
         private const val RATE_LIMIT_COOLDOWN_MS = 60_000L
         private const val SERVICE_UNAVAILABLE_COOLDOWN_MS = 60_000L
         private const val TRANSIENT_COOLDOWN_MS = 45_000L
@@ -394,9 +394,11 @@ class AddonClient(
     }
 
     private val httpClient = com.varun.obsidian.core.network.NetworkModule.sharedClient.newBuilder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        // Keep readTimeout > callTimeout so silent cold-caching
+        // addons are bounded by callTimeout (45s) rather than timing out early.
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .addInterceptor { chain ->
@@ -422,6 +424,8 @@ class AddonClient(
     @Volatile
     private var cooldownUntilMs: Long = 0L
     @Volatile
+    private var cooldownNetworkKey: String = com.varun.obsidian.core.network.AndroidNetworkKey.UNKNOWN
+    @Volatile
     private var consecutiveFailures: Int = 0
     @Volatile
     private var consecutiveAuthFailures: Int = 0
@@ -436,8 +440,25 @@ class AddonClient(
 
     internal fun latestManifest(): AddonManifest? = cachedManifest
 
-    internal fun isCoolingDown(nowMs: Long = System.currentTimeMillis()): Boolean =
-        nowMs < cooldownUntilMs
+    private fun clearCooldown() {
+        consecutiveFailures = 0
+        consecutiveAuthFailures = 0
+        lastAuthHttpCode = null
+        cooldownUntilMs = 0L
+        cooldownNetworkKey = com.varun.obsidian.core.network.AndroidNetworkKey.UNKNOWN
+    }
+
+    internal fun isCoolingDown(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val currentKey = com.varun.obsidian.core.network.AndroidNetworkKey.current()
+        if (currentKey != com.varun.obsidian.core.network.AndroidNetworkKey.UNKNOWN &&
+            cooldownNetworkKey != com.varun.obsidian.core.network.AndroidNetworkKey.UNKNOWN &&
+            cooldownNetworkKey != currentKey
+        ) {
+            clearCooldown()
+            return false
+        }
+        return nowMs < cooldownUntilMs
+    }
 
     internal fun authRejectionCode(nowMs: Long = System.currentTimeMillis()): Int? =
         if (nowMs < cooldownUntilMs) lastAuthHttpCode else null
@@ -465,6 +486,7 @@ class AddonClient(
             onStatusChanged?.invoke()
         }
         val code = (error as? HttpStatusException)?.code
+        val routeKey = com.varun.obsidian.core.network.AndroidNetworkKey.current()
         when {
             code == 401 || code == 403 -> {
                 consecutiveAuthFailures++
@@ -474,17 +496,20 @@ class AddonClient(
                     consecutiveAuthFailures == 2 -> AUTH_BACKOFF_STEP2_MS
                     else -> AUTH_BACKOFF_MAX_MS
                 }
+                cooldownNetworkKey = routeKey
                 cooldownUntilMs = nowMs + backoffMs
             }
             code == 429 -> {
-                val waitMs = retryAfterSeconds?.coerceIn(5L, 600L)?.times(1000L) ?: RATE_LIMIT_COOLDOWN_MS
+                val waitMs = retryAfterSeconds?.coerceIn(5L, 120L)?.times(1000L) ?: RATE_LIMIT_COOLDOWN_MS
+                cooldownNetworkKey = routeKey
                 cooldownUntilMs = nowMs + waitMs
             }
             code == 502 || code == 503 || code == 504 -> {
                 // Single-track /stream 502/503/504 frequently reflects one unavailable upstream ID;
                 // AddonSource caches that trackId in unavailableTracks without freezing the whole addon.
                 if (!isPerTrackStreamFailure) {
-                    val waitMs = retryAfterSeconds?.coerceIn(5L, 600L)?.times(1000L) ?: SERVICE_UNAVAILABLE_COOLDOWN_MS
+                    val waitMs = retryAfterSeconds?.coerceIn(5L, 120L)?.times(1000L) ?: SERVICE_UNAVAILABLE_COOLDOWN_MS
+                    cooldownNetworkKey = routeKey
                     cooldownUntilMs = nowMs + waitMs
                 }
             }
@@ -492,6 +517,7 @@ class AddonClient(
                 if (!isPerTrackStreamFailure || isSystemicPerTrackFailure(error)) {
                     consecutiveFailures++
                     if (consecutiveFailures >= TRANSIENT_FAILURE_THRESHOLD) {
+                        cooldownNetworkKey = routeKey
                         cooldownUntilMs = nowMs + TRANSIENT_COOLDOWN_MS
                         consecutiveFailures = 0
                     }
@@ -834,61 +860,96 @@ class AddonClient(
             }
             httpClient.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
+                    if (resp.code == 416) {
+                        // Some CDNs reject Range: bytes=0-63 with 416; retry with a normal GET and read only 64 bytes.
+                        val noRangeReq = builder.removeHeader("Range").build()
+                        return@runCatching httpClient.newCall(noRangeReq).execute().use { retryResp ->
+                            if (!retryResp.isSuccessful) {
+                                return@use describeError(HttpStatusException(retryResp.code, "HTTP ${retryResp.code} reading audio stream"))
+                            }
+                            validateAudioStreamResponse(streamUrl, retryResp, claimedCodec, claimedIsLossless)
+                        }
+                    }
                     return@runCatching describeError(HttpStatusException(resp.code, "HTTP ${resp.code} reading audio stream"))
                 }
-                val contentType = resp.header("Content-Type").orEmpty().lowercase(java.util.Locale.ROOT)
-                if (contentType.contains("text/html") || contentType.contains("application/json")) {
-                    return@runCatching ErrorSummary(true, "Stream URL returned $contentType instead of audio")
-                }
-                val buf = ByteArray(64)
-                var total = 0
-                val bodyStream = resp.body?.byteStream()
-                while (bodyStream != null && total < buf.size) {
-                    val read = bodyStream.read(buf, total, buf.size - total)
-                    if (read <= 0) break
-                    total += read
-                }
-                if (total <= 0) {
-                    return@runCatching ErrorSummary(true, "Stream URL returned empty audio payload")
-                }
-                val asciiHead = String(buf, 0, total, Charsets.US_ASCII).trimStart().lowercase(java.util.Locale.ROOT)
-                if (asciiHead.startsWith("<!doctype") || asciiHead.startsWith("<html") || asciiHead.startsWith("{")) {
-                    return@runCatching ErrorSummary(true, "Stream URL returned non-audio text/HTML")
-                }
-                val isManifest = com.varun.obsidian.core.playback.StreamContainer.isManifest(streamUrl) ||
-                    contentType.contains("mpegurl") ||
-                    contentType.contains("dash+xml")
-                if (isManifest) {
-                    return@runCatching if (asciiHead.startsWith("#extm3u") || asciiHead.contains("<mpd")) {
-                        null
-                    } else {
-                        ErrorSummary(true, "Invalid HLS/DASH manifest stream ($contentType)")
-                    }
-                }
-                if (contentType.startsWith("video/")) {
-                    return@runCatching ErrorSummary(true, "Fake audio stream: server returned $contentType video, not audio")
-                }
-                val isFlacMagic = total >= 4 && buf[0] == 0x66.toByte() && buf[1] == 0x4C.toByte() && buf[2] == 0x61.toByte() && buf[3] == 0x43.toByte()
-                val isId3Magic = total >= 3 && buf[0] == 0x49.toByte() && buf[1] == 0x44.toByte() && buf[2] == 0x33.toByte()
-                val isMp4Ftyp = total >= 8 && buf[4] == 0x66.toByte() && buf[5] == 0x74.toByte() && buf[6] == 0x79.toByte() && buf[7] == 0x70.toByte()
-                val isOggMagic = total >= 4 && buf[0] == 0x4F.toByte() && buf[1] == 0x67.toByte() && buf[2] == 0x67.toByte() && buf[3] == 0x53.toByte()
-                val codecLower = claimedCodec.orEmpty().lowercase(java.util.Locale.ROOT)
-                if (codecLower.contains("flac")) {
-                    if (isMp4Ftyp || isOggMagic || (!isFlacMagic && !(isId3Magic && contentType.contains("flac")))) {
-                        val actual = when {
-                            isMp4Ftyp -> "MP4"
-                            isOggMagic -> "OGG"
-                            else -> contentType.ifBlank { "non-FLAC" }
-                        }
-                        return@runCatching ErrorSummary(true, "Fake lossless stream: claimed FLAC but served $actual")
-                    }
-                } else if (claimedIsLossless && isOggMagic) {
-                    return@runCatching ErrorSummary(true, "Fake lossless stream: server served lossy OGG")
-                }
-                null
+                validateAudioStreamResponse(streamUrl, resp, claimedCodec, claimedIsLossless)
             }
         }.getOrElse { err ->
             describeError(err, context = "Stream check failed")
         }
+    }
+
+    private fun validateAudioStreamResponse(
+        streamUrl: String,
+        resp: okhttp3.Response,
+        claimedCodec: String?,
+        claimedIsLossless: Boolean,
+    ): ErrorSummary? {
+        val contentType = resp.header("Content-Type").orEmpty().lowercase(java.util.Locale.ROOT)
+        if (contentType.contains("text/html") || contentType.contains("application/json")) {
+            return ErrorSummary(true, "Stream URL returned $contentType instead of audio")
+        }
+        val buf = ByteArray(64)
+        var total = 0
+        val bodyStream = resp.body?.byteStream()
+        while (bodyStream != null && total < buf.size) {
+            val read = bodyStream.read(buf, total, buf.size - total)
+            if (read <= 0) break
+            total += read
+        }
+        if (total <= 0) {
+            return ErrorSummary(true, "Stream URL returned empty audio payload")
+        }
+        val asciiHead = String(buf, 0, total, Charsets.US_ASCII).trimStart().lowercase(java.util.Locale.ROOT)
+        if (asciiHead.startsWith("<!doctype") || asciiHead.startsWith("<html") || asciiHead.startsWith("{")) {
+            return ErrorSummary(true, "Stream URL returned non-audio text/HTML")
+        }
+        val isManifest = com.varun.obsidian.core.playback.StreamContainer.isManifest(streamUrl) ||
+            contentType.contains("mpegurl") ||
+            contentType.contains("dash+xml")
+        if (isManifest) {
+            return if (asciiHead.startsWith("#extm3u") || asciiHead.contains("<mpd")) {
+                null
+            } else {
+                ErrorSummary(true, "Invalid HLS/DASH manifest stream ($contentType)")
+            }
+        }
+        if (contentType.startsWith("video/")) {
+            return ErrorSummary(true, "Fake audio stream: server returned $contentType video, not audio")
+        }
+        val isFlacMagic = total >= 4 && buf[0] == 0x66.toByte() && buf[1] == 0x4C.toByte() && buf[2] == 0x61.toByte() && buf[3] == 0x43.toByte()
+        val isId3Magic = total >= 3 && buf[0] == 0x49.toByte() && buf[1] == 0x44.toByte() && buf[2] == 0x33.toByte()
+        val isWavMagic = total >= 4 && buf[0] == 0x52.toByte() && buf[1] == 0x49.toByte() && buf[2] == 0x46.toByte() && buf[3] == 0x46.toByte()
+        val isMp4Ftyp = total >= 8 && buf[4] == 0x66.toByte() && buf[5] == 0x74.toByte() && buf[6] == 0x79.toByte() && buf[7] == 0x70.toByte()
+        val isOggMagic = total >= 4 && buf[0] == 0x4F.toByte() && buf[1] == 0x67.toByte() && buf[2] == 0x67.toByte() && buf[3] == 0x53.toByte()
+        val codecLower = claimedCodec.orEmpty().lowercase(java.util.Locale.ROOT)
+        // Lossless streams served inside fMP4/MP4 containers (e.g. FLAC/ALAC-in-MP4 with audio/mp4 or
+        // octet-stream) are genuine on many providers; reject only video/*, OGG, or non-audio garbage.
+        val isAudioOrBinaryMp4 = isMp4Ftyp && (
+            contentType.startsWith("audio/") ||
+                contentType.contains("octet-stream") ||
+                contentType.isBlank() ||
+                codecLower.contains("alac") ||
+                codecLower.contains("m4a") ||
+                codecLower.contains("mp4") ||
+                codecLower.contains("flac")
+            )
+        if (codecLower.contains("flac")) {
+            if (isOggMagic || (!isFlacMagic && !isAudioOrBinaryMp4 && !(isId3Magic && contentType.contains("flac")))) {
+                val actual = when {
+                    isMp4Ftyp -> "MP4"
+                    isOggMagic -> "OGG"
+                    else -> contentType.ifBlank { "non-FLAC" }
+                }
+                return ErrorSummary(true, "Fake lossless stream: claimed FLAC but served $actual")
+            }
+        } else if (claimedIsLossless && isOggMagic) {
+            return ErrorSummary(true, "Fake lossless stream: server served lossy OGG")
+        }
+        // If the server explicitly declared a lossless codec or returned real audio magic bytes, accept it.
+        if (isFlacMagic || isWavMagic || isAudioOrBinaryMp4 || contentType.startsWith("audio/")) {
+            return null
+        }
+        return null
     }
 }

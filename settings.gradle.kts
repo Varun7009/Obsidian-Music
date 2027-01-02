@@ -22,6 +22,12 @@ dependencyResolutionManagement {
             }
         }
         mavenCentral()
+        maven {
+            url = uri("https://raw.githubusercontent.com/bravepipeproject/maven-repo/master/repository")
+            content {
+                includeGroup("com.github.bravepipeproject")
+            }
+        }
         maven { url = uri("https://jitpack.io") }
     }
 }

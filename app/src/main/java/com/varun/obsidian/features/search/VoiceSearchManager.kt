@@ -150,6 +150,16 @@ class VoiceSearchManager(private val context: Context) {
         }
     }
 
+    fun resetIfTerminal() {
+        runOnMain {
+            if (_state.value is VoiceSearchState.Success || _state.value is VoiceSearchState.Error) {
+                cleanupInternal()
+                _state.value = VoiceSearchState.Idle
+                _voiceAmplitude.value = 0f
+            }
+        }
+    }
+
     fun cleanup() {
         runOnMain {
             cleanupInternal()

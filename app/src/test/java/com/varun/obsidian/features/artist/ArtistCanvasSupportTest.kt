@@ -55,13 +55,14 @@ class ArtistCanvasSupportTest {
     }
 
     @Test
-    fun noMemoryCodecExceptionInCauseChainMarksUrlPermanentlyBlocked() {
-        assertTrue(
-            ArtistCanvasSupport.isPermanentCodecOrFormatError(
-                PlaybackException.ERROR_CODE_UNSPECIFIED,
-                "MediaCodec\$CodecException | Codec reported err 0xfffffff4/NO_MEMORY"
-            )
-        )
+    fun decoderMemoryPressureIsTransientButUnsupportedDecoderIsPermanent() {
+        for (reason in listOf("NO_MEMORY", "0xfffffff4", "0xfffffff4/NO_MEMORY")) {
+            val chain = "Decoder init failed: MediaCodec\$CodecException | Codec reported err $reason"
+            for (code in listOf(PlaybackException.ERROR_CODE_UNSPECIFIED, PlaybackException.ERROR_CODE_DECODER_INIT_FAILED)) {
+                assertTrue(ArtistCanvasSupport.isTransientMemoryError(code, chain))
+                assertFalse(ArtistCanvasSupport.isPermanentCodecOrFormatError(code, chain))
+            }
+        }
         assertTrue(
             ArtistCanvasSupport.isPermanentCodecOrFormatError(
                 PlaybackException.ERROR_CODE_UNSPECIFIED,

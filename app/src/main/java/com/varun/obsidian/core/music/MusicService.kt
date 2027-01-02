@@ -43,8 +43,6 @@ open class MusicService @Inject constructor(
         .retryOnConnectionFailure(true)
         .build()
 
-    private val authCallSeq = java.util.concurrent.atomic.AtomicInteger(0)
-
     // YouTube session headers must never follow a redirect or travel to an artwork provider.
     private val client = publicClient.newBuilder()
         .followRedirects(false)
@@ -66,7 +64,7 @@ open class MusicService @Inject constructor(
             val region = normalizeMusicRegionCode(userPreferencesManager.region)
             val activeCookie = userAccountManager.getActiveCookie()
             val authHeader = if (!forceAnonymous && !activeCookie.isNullOrBlank()) {
-                userAccountManager.getAuthHeader(MUSIC_ORIGIN)
+                userAccountManager.getAuthHeaderForRawCookie(activeCookie, MUSIC_ORIGIN)
             } else {
                 null
             }
@@ -127,8 +125,8 @@ open class MusicService @Inject constructor(
 
         // Circuit breaker for repeated HTTP 400 from music.youtube.com (unsupported region / block).
         internal const val CATALOG_400_WINDOW_MS = 2 * 60_000L
-        internal const val CATALOG_400_PAUSE_THRESHOLD = 2
-        internal const val CATALOG_400_PAUSE_MS = 5 * 60_000L
+        internal const val CATALOG_400_PAUSE_THRESHOLD = 4
+        internal const val CATALOG_400_PAUSE_MS = 30_000L
         @Volatile private var catalog400Count: Int = 0
         @Volatile private var catalog400WindowStartMs: Long = 0L
         @Volatile private var catalogPausedUntilMs: Long = 0L
@@ -171,13 +169,17 @@ open class MusicService @Inject constructor(
                 ObsidianLog.w(
                     "Obsidian",
                     "YouTube Music is not supported in your region right now ($operationName HTTP 400). " +
-                        "Pausing catalog requests for ${CATALOG_400_PAUSE_MS / 60_000} minutes."
+                        "Pausing catalog requests for ${CATALOG_400_PAUSE_MS / 1_000} seconds."
                 )
             }
         }
 
         internal fun catalogUnsupportedMessage(): String? =
-            if (catalogRegionBlocked) "YouTube Music is not supported in your region right now. Try again later." else null
+            if (catalogRegionBlocked && isCatalogPaused()) {
+                "YouTube Music is not supported in your region right now. Try again later."
+            } else {
+                null
+            }
 
         internal fun resolveEffectiveCookie(userCookie: String?, forceAnonymous: Boolean = false): String {
             if (forceAnonymous || userCookie.isNullOrBlank()) return DEFAULT_CONSENT_COOKIE
@@ -409,18 +411,15 @@ open class MusicService @Inject constructor(
             cachedAnonVisitorData: String? = com.varun.obsidian.core.sources.YouTubeInnertubeResolver.peekCachedVisitorData(),
             fetchAnonVisitorData: ((String) -> String?)? = { gl ->
                 if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-                    com.varun.obsidian.core.sources.YouTubeInnertubeResolver.ensureVisitorData(gl)
+                    com.varun.obsidian.core.sources.YouTubeInnertubeResolver.fetchOrReuseVisitorData(gl)
                 } else null
             },
         ): String? {
             if (authenticated) {
                 return sanitizeVisitorData(accountVisitorData)
-                    ?: sanitizeVisitorData(cachedAnonVisitorData)
-                    ?: sanitizeVisitorData(fetchAnonVisitorData?.invoke(region))
             }
             return sanitizeVisitorData(cachedAnonVisitorData)
                 ?: sanitizeVisitorData(fetchAnonVisitorData?.invoke(region))
-                ?: sanitizeVisitorData(accountVisitorData)
         }
 
         internal fun shouldRetryAnonymously(
@@ -439,6 +438,153 @@ open class MusicService @Inject constructor(
                 org.json.JSONObject(trimmed)
             } catch (_: Exception) {
                 null
+            }
+        }
+
+        private fun org.json.JSONObject.optNonBlank(key: String): String? =
+            optString(key).takeIf { it.isNotBlank() && it != "null" }
+
+        private fun org.json.JSONArray.joinRunText(): String =
+            (0 until length()).joinToString("") { optJSONObject(it)?.optString("text").orEmpty() }.trim()
+
+        private fun detectTitleScriptLanguage(title: String): String = when {
+            title.any { it in '\u0900'..'\u097F' } -> "hi"
+            title.any { it in '\u0B80'..'\u0BFF' } -> "ta"
+            title.any { it in '\u0C00'..'\u0C7F' } -> "te"
+            title.any { it in '\u0A80'..'\u0AFF' } -> "gu"
+            title.any { it in '\u0A00'..'\u0A7F' } -> "pa"
+            title.any { it in '\u0980'..'\u09FF' } -> "bn"
+            else -> "en"
+        }
+
+        internal fun parseSearchSuggestionsJson(jsonResponse: org.json.JSONObject): SearchSuggestionsData {
+            val queries = mutableListOf<String>()
+            val entities = mutableListOf<SearchResult>()
+
+            val contents = jsonResponse.optJSONArray("contents") ?: return SearchSuggestionsData()
+            for (i in 0 until contents.length()) {
+                val section = contents.optJSONObject(i)?.optJSONObject("searchSuggestionsSectionRenderer") ?: continue
+                val itemsArray = section.optJSONArray("contents") ?: continue
+
+                for (j in 0 until itemsArray.length()) {
+                    val item = itemsArray.optJSONObject(j) ?: continue
+
+                    // 1. Query suggestion (regular or signed-in history suggestion)
+                    val suggestionRenderer = item.optJSONObject("searchSuggestionRenderer")
+                        ?: item.optJSONObject("historySuggestionRenderer")
+                    if (suggestionRenderer != null) {
+                        val text = suggestionRenderer.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("searchEndpoint")
+                            ?.optNonBlank("query")
+                            ?: suggestionRenderer.optJSONObject("suggestion")?.optJSONArray("runs")?.joinRunText()
+
+                        if (!text.isNullOrBlank()) {
+                            queries.add(text)
+                        }
+                        continue
+                    }
+
+                    // 2. Live media entity (artist, track, album, playlist)
+                    val m = item.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                    val flexColumns = m.optJSONArray("flexColumns") ?: continue
+                    val titleRuns = flexColumns.optJSONObject(0)
+                        ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                        ?.optJSONObject("text")
+                        ?.optJSONArray("runs")
+
+                    val title = titleRuns?.joinRunText()?.takeIf { it.isNotBlank() } ?: "Unknown"
+
+                    val subtitleRuns = flexColumns.optJSONObject(1)
+                        ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                        ?.optJSONObject("text")
+                        ?.optJSONArray("runs")
+
+                    val subtitle = subtitleRuns?.joinRunText().orEmpty()
+
+                    val thumbRenderer = m.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")
+                    val isCircle = thumbRenderer?.optString("thumbnailCrop") == "MUSIC_THUMBNAIL_CROP_CIRCLE"
+                    val thumbArray = thumbRenderer?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                    val thumbUrl = if (thumbArray != null && thumbArray.length() > 0) {
+                        thumbArray.optJSONObject(thumbArray.length() - 1)?.optString("url") ?: ""
+                    } else {
+                        ""
+                    }
+
+                    val navEndpoint = m.optJSONObject("navigationEndpoint")
+                    val browseEndpoint = navEndpoint?.optJSONObject("browseEndpoint")
+                    val browseId = browseEndpoint?.optNonBlank("browseId")
+                    val pageType = browseEndpoint?.optJSONObject("browseEndpointContextSupportedConfigs")
+                        ?.optJSONObject("browseEndpointContextMusicConfig")?.optString("pageType")
+
+                    val watchEndpoint = navEndpoint?.optJSONObject("watchEndpoint")
+                    val watchVideoId = watchEndpoint?.optNonBlank("videoId")
+                    val playVideoId = m.optJSONObject("overlay")
+                        ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                        ?.optJSONObject("content")
+                        ?.optJSONObject("musicPlayButtonRenderer")
+                        ?.optJSONObject("playNavigationEndpoint")
+                        ?.optJSONObject("watchEndpoint")
+                        ?.optNonBlank("videoId")
+
+                    val resolvedVideoId = watchVideoId ?: playVideoId ?: browseId ?: continue
+
+                    val subtitleLower = subtitle.lowercase(java.util.Locale.ROOT)
+                    val resolvedType = when {
+                        isCircle || pageType == "MUSIC_PAGE_TYPE_ARTIST" || resolvedVideoId.startsWith("UC") || resolvedVideoId.startsWith("FEmusic_artist") -> "artist"
+                        resolvedVideoId.startsWith("MPRE") || resolvedVideoId.startsWith("OLAK") -> "album"
+                        resolvedVideoId.startsWith("VL") || resolvedVideoId.startsWith("PL") || resolvedVideoId.startsWith("RD") || resolvedVideoId.startsWith("UU") -> "playlist"
+                        subtitleLower.startsWith("video") || subtitleLower.contains("• video") || subtitleLower.contains("video •") -> "video"
+                        else -> "song"
+                    }
+
+                    val (cleanArtist, parsedViews) = TrackNormalizer.parseSubtitleArtistAndViews(subtitle)
+                    val finalArtist = if (cleanArtist.isNotBlank() && !TrackNormalizer.isMetadataNoiseToken(cleanArtist)) {
+                        cleanArtist
+                    } else {
+                        if (resolvedType == "artist") title else ""
+                    }
+
+                    entities.add(
+                        SearchResult(
+                            videoId = resolvedVideoId,
+                            title = title,
+                            uploader = finalArtist,
+                            thumbnailUrl = thumbUrl,
+                            views = parsedViews,
+                            type = resolvedType,
+                            playableId = watchVideoId ?: playVideoId,
+                            canonicalId = generateCanonicalId(title, finalArtist),
+                            language = detectTitleScriptLanguage(title),
+                            qualityScore = 0,
+                            durationSeconds = 0,
+                            recencyScore = 0f,
+                            trendingScore = 0f,
+                            subtitle = null
+                        )
+                    )
+                }
+            }
+
+            return SearchSuggestionsData(
+                queries = queries.distinctBy { it.trim().lowercase(java.util.Locale.ROOT) },
+                entities = entities.distinctBy { it.videoId }
+            )
+        }
+
+        internal fun parseGoogleSuggestJson(body: String?): List<String> {
+            val trimmed = body?.trimStart() ?: return emptyList()
+            if (!trimmed.startsWith("[")) return emptyList()
+            return try {
+                val root = org.json.JSONArray(trimmed)
+                val suggestions = root.optJSONArray(1) ?: return emptyList()
+                buildList {
+                    for (i in 0 until suggestions.length()) {
+                        val value = suggestions.optString(i).trim()
+                        if (value.isNotEmpty()) add(value)
+                    }
+                }.distinctBy { it.lowercase(java.util.Locale.ROOT) }
+            } catch (_: Exception) {
+                emptyList()
             }
         }
     }
@@ -462,32 +608,27 @@ open class MusicService @Inject constructor(
     private fun buildWebRemixContext(catalog: CatalogAttempt, hlOverride: String? = null): org.json.JSONObject {
         val gl = catalog.region
         val hl = hlOverride?.takeIf { it.isNotBlank() } ?: catalog.language
-        val authenticated = userAccountManager.hasValidSessionCookie()
-        val visitor = resolveVisitorDataForRequest(
-            authenticated = authenticated,
-            region = gl,
-            accountVisitorData = userAccountManager.getVisitorData(),
-        )
         return org.json.JSONObject().apply {
             put("client", org.json.JSONObject().apply {
                 put("clientName", "WEB_REMIX")
                 put("clientVersion", WEB_REMIX_CLIENT_VERSION)
                 put("gl", gl)
                 put("hl", hl)
-                if (visitor != null) {
-                    put("visitorData", visitor)
-                }
             })
         }
     }
 
     private suspend fun <T> withGlobalRegionFallback(
         isEmpty: (T) -> Boolean,
+        fallbackOnHttp400Only: Boolean = false,
         block: suspend (CatalogAttempt) -> T,
     ): T {
         val local = localCatalog()
         val primary = block(local)
-        if (!local.canFallback || !shouldFallbackToGlobalRegion(local.region, isEmpty(primary), local.language)) return primary
+        if (!local.canFallback ||
+            (fallbackOnHttp400Only && local.lastHttpStatus != 400) ||
+            !shouldFallbackToGlobalRegion(local.region, isEmpty(primary), local.language)
+        ) return primary
         // Repeating a rejected locale with only the country changed can fail identically.
         val fallbackAttempt = CatalogAttempt("US", "en")
         val fallback = block(fallbackAttempt)
@@ -503,8 +644,10 @@ open class MusicService @Inject constructor(
         request: okhttp3.Request,
         operationName: String,
         allowAnonymousRetry: Boolean = true,
+        recordCatalog400: Boolean = true,
     ): org.json.JSONObject? {
         var lastHttpStatus: Int? = null
+        val startAnon = request.header(HEADER_ANONYMOUS) != null
         val activeCookieAtStart = userAccountManager.getActiveCookie()
         val hasValidAuthAtStart = !activeCookieAtStart.isNullOrBlank() &&
             userAccountManager.getAuthHeader(MUSIC_ORIGIN) != null
@@ -540,14 +683,16 @@ open class MusicService @Inject constructor(
             }
             lastHttpStatus = code
             this@executeJsonObject.lastHttpStatus = code
-            MusicService.noteCatalogHttpStatus(code, operationName)
+            if (code in 200..299 || (recordCatalog400 && (!isAnonAttempt || startAnon))) {
+                MusicService.noteCatalogHttpStatus(code, operationName)
+            }
             if (sentUserAuth) {
                 activeCookieAtStart?.let { authCookie ->
                     if (code in 200..299) {
                         userAccountManager.recordCookieAccepted(authCookie)
                     } else if (code == 401 || code == 403) {
                         userAccountManager.recordCookieRejected(
-                            "MusicService:$operationName:${authCallSeq.incrementAndGet()}",
+                            "MusicService:$operationName",
                             authCookie,
                         )
                     }
@@ -565,7 +710,6 @@ open class MusicService @Inject constructor(
             return parsed
         }
 
-        val startAnon = request.header(HEADER_ANONYMOUS) != null
         val primary = executeOnce(request, isAnonAttempt = startAnon)
         if (primary != null) return primary
         if (!startAnon && shouldRetryAnonymously(lastHttpStatus, allowAnonymousRetry, hasValidAuthAtStart)) {
@@ -597,9 +741,18 @@ open class MusicService @Inject constructor(
         val unavailable: Boolean = false
     )
 
-    suspend fun searchYouTubeMusic(query: String, continuationToken: String? = null, filterParams: String? = null): SearchResponse =
-        withGlobalRegionFallback(isEmpty = { it.results.isEmpty() && it.topMatch == null }) { catalog ->
-            searchYouTubeMusicInternal(query, continuationToken, filterParams, catalog)
+    suspend fun searchYouTubeMusic(
+        query: String,
+        continuationToken: String? = null,
+        filterParams: String? = null,
+        rank: Boolean = true,
+    ): SearchResponse =
+        if (continuationToken != null) {
+            searchYouTubeMusicInternal(query, continuationToken, filterParams, localCatalog(), rank)
+        } else {
+            withGlobalRegionFallback(isEmpty = { it.results.isEmpty() && it.topMatch == null }) { catalog ->
+                searchYouTubeMusicInternal(query, continuationToken, filterParams, catalog, rank)
+            }
         }
 
     private suspend fun searchYouTubeMusicInternal(
@@ -607,6 +760,7 @@ open class MusicService @Inject constructor(
         continuationToken: String?,
         filterParams: String?,
         catalog: CatalogAttempt,
+        rank: Boolean = true,
     ): SearchResponse = withContext(Dispatchers.IO) {
         val startedAtMs = System.currentTimeMillis()
         try {
@@ -647,7 +801,7 @@ open class MusicService @Inject constructor(
                         for (i in 0 until arr.length()) allItemsArray.put(arr.optJSONObject(i))
                     }
                     nextToken = shelf?.optJSONArray("continuations")?.optJSONObject(0)
-                        ?.optJSONObject("nextContinuationData")?.optString("continuation")
+                        ?.optJSONObject("nextContinuationData")?.optNonBlank("continuation")
                 }
             } else {
                 // Initial response format
@@ -670,9 +824,9 @@ open class MusicService @Inject constructor(
                             if (contents != null && contents.length() > 0) {
                                 val firstItem = contents.optJSONObject(0)
                                 if (firstItem?.has("didYouMeanRenderer") == true) {
-                                    spellCorrection = firstItem.optJSONObject("didYouMeanRenderer")?.optJSONObject("correctedQuery")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                                    spellCorrection = firstItem.optJSONObject("didYouMeanRenderer")?.optJSONObject("correctedQuery")?.optJSONArray("runs")?.joinRunText()?.takeIf { it.isNotBlank() }
                                 } else if (firstItem?.has("showingResultsForRenderer") == true) {
-                                    spellCorrection = firstItem.optJSONObject("showingResultsForRenderer")?.optJSONObject("correctedQuery")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                                    spellCorrection = firstItem.optJSONObject("showingResultsForRenderer")?.optJSONObject("correctedQuery")?.optJSONArray("runs")?.joinRunText()?.takeIf { it.isNotBlank() }
                                 } else if (firstItem?.has("musicResponsiveListItemRenderer") == true) {
                                     for (j in 0 until contents.length()) allItemsArray.put(contents.optJSONObject(j))
                                 }
@@ -683,7 +837,7 @@ open class MusicService @Inject constructor(
                         val cardShelf = section.optJSONObject("musicCardShelfRenderer")
                         if (cardShelf != null) {
                             val cardTitleRuns = cardShelf.optJSONObject("title")?.optJSONArray("runs")
-                            val cardTitle = cardTitleRuns?.optJSONObject(0)?.optString("text").orEmpty()
+                            val cardTitle = cardTitleRuns?.joinRunText().orEmpty()
 
                             val cardSubtitleRuns = cardShelf.optJSONObject("subtitle")?.optJSONArray("runs")
                             val cardSubtitle = cardSubtitleRuns?.let { runs ->
@@ -696,12 +850,12 @@ open class MusicService @Inject constructor(
                                 if (thumbs.length() > 0) thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty() else ""
                             }.orEmpty()
 
-                            val songVideoId = cardShelf.optJSONObject("onTap")?.optJSONObject("watchEndpoint")?.optString("videoId")
-                                ?: cardTitleRuns?.optJSONObject(0)?.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId")
-                                ?: cardShelf.optJSONArray("buttons")?.optJSONObject(0)?.optJSONObject("musicPlayButtonRenderer")?.optJSONObject("playNavigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId")
+                            val songVideoId = cardShelf.optJSONObject("onTap")?.optJSONObject("watchEndpoint")?.optNonBlank("videoId")
+                                ?: cardTitleRuns?.optJSONObject(0)?.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optNonBlank("videoId")
+                                ?: cardShelf.optJSONArray("buttons")?.optJSONObject(0)?.optJSONObject("musicPlayButtonRenderer")?.optJSONObject("playNavigationEndpoint")?.optJSONObject("watchEndpoint")?.optNonBlank("videoId")
 
-                            val browseId = cardShelf.optJSONObject("onTap")?.optJSONObject("browseEndpoint")?.optString("browseId")
-                                ?: cardTitleRuns?.optJSONObject(0)?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId")
+                            val browseId = cardShelf.optJSONObject("onTap")?.optJSONObject("browseEndpoint")?.optNonBlank("browseId")
+                                ?: cardTitleRuns?.optJSONObject(0)?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optNonBlank("browseId")
                             val pageType = cardShelf.optJSONObject("onTap")?.optJSONObject("browseEndpoint")
                                 ?.optJSONObject("browseEndpointContextSupportedConfigs")
                                 ?.optJSONObject("browseEndpointContextMusicConfig")?.optString("pageType").orEmpty()
@@ -714,37 +868,43 @@ open class MusicService @Inject constructor(
 
                             if (!songVideoId.isNullOrBlank() || isCardExplicitSong || isCardExplicitVideo) {
                                 val finalSongId = songVideoId?.takeIf { it.isNotBlank() } ?: browseId.orEmpty()
-                                parsedTopMatch = SearchResult(
-                                    videoId = finalSongId,
-                                    title = cardTitle,
-                                    uploader = cleanArtist.ifBlank { "Song" },
-                                    views = parsedViews,
-                                    thumbnailUrl = ArtworkUtils.getFastThumbnailUrl(cardThumb) ?: cardThumb,
-                                    type = if (isCardExplicitVideo) "video" else "song"
-                                )
+                                if (AudioStreamRepository.isValidYouTubeVideoId(finalSongId)) {
+                                    parsedTopMatch = SearchResult(
+                                        videoId = finalSongId,
+                                        title = cardTitle,
+                                        uploader = cleanArtist.ifBlank { "Song" },
+                                        views = parsedViews,
+                                        thumbnailUrl = ArtworkUtils.stripFastTier(cardThumb),
+                                        type = if (isCardExplicitVideo) "video" else "song"
+                                    )
+                                }
                             } else if (!browseId.isNullOrBlank()) {
                                 val isRealArtist = (browseId.startsWith("UC") || browseId.startsWith("FE")) && ("ARTIST" in pageType || cardSubtitleLower.contains("artist"))
-                                val isRealAlbum = (browseId.startsWith("MPRE") || browseId.startsWith("OLAK5uy_")) && ("ALBUM" in pageType || cardSubtitleLower.contains("album") || cardSubtitleLower.contains("single") || cardSubtitleLower.contains("ep"))
-                                val isRealPlaylist = (browseId.startsWith("VL") || browseId.startsWith("PL"))
+                                val isRealAlbum = (browseId.startsWith("MPRE") || browseId.startsWith("OLAK")) && ("ALBUM" in pageType || cardSubtitleLower.contains("album") || cardSubtitleLower.contains("single") || cardSubtitleLower.contains("ep"))
+                                val isRealPlaylist = browseId.startsWith("VL") || browseId.startsWith("PL") ||
+                                    browseId.startsWith("RD") || browseId.startsWith("UU")
 
                                 val entityType = when {
                                     isRealArtist -> "artist"
                                     isRealAlbum -> "album"
                                     isRealPlaylist -> "playlist"
-                                    else -> "song" // Fallback to playable song if not a real browse ID!
+                                    AudioStreamRepository.isValidYouTubeVideoId(browseId) -> "song"
+                                    else -> null
                                 }
-                                parsedTopMatch = SearchResult(
-                                    videoId = browseId,
-                                    title = cardTitle,
-                                    uploader = if (isRealArtist) {
-                                        if (cleanArtist.isNotBlank() && !cleanArtist.equals("artist", ignoreCase = true)) cleanArtist else cardTitle
-                                    } else {
-                                        cleanArtist.ifBlank { entityType.replaceFirstChar { it.uppercase() } }
-                                    },
-                                    views = parsedViews,
-                                    thumbnailUrl = ArtworkUtils.getFastThumbnailUrl(cardThumb) ?: cardThumb,
-                                    type = entityType
-                                )
+                                if (entityType != null) {
+                                    parsedTopMatch = SearchResult(
+                                        videoId = browseId,
+                                        title = cardTitle,
+                                        uploader = if (isRealArtist) {
+                                            if (cleanArtist.isNotBlank() && !cleanArtist.equals("artist", ignoreCase = true)) cleanArtist else cardTitle
+                                        } else {
+                                            cleanArtist.ifBlank { entityType.replaceFirstChar { it.uppercase() } }
+                                        },
+                                        views = parsedViews,
+                                        thumbnailUrl = ArtworkUtils.stripFastTier(cardThumb),
+                                        type = entityType
+                                    )
+                                }
                             }
 
                             // parsedTopMatch already holds full metadata (id, artwork, artist, views, type)
@@ -760,7 +920,7 @@ open class MusicService @Inject constructor(
                             
                             val continuations = shelf.optJSONArray("continuations")
                             if (continuations != null && continuations.length() > 0) {
-                                nextToken = continuations.optJSONObject(0)?.optJSONObject("nextContinuationData")?.optString("continuation")
+                                nextToken = continuations.optJSONObject(0)?.optJSONObject("nextContinuationData")?.optNonBlank("continuation")
                             }
                         }
                     }
@@ -860,12 +1020,7 @@ open class MusicService @Inject constructor(
                     qualityScore += 5
                 }
                 
-                if (title.any { it in '\u0900'..'\u097F' }) language = "hi"
-                else if (title.any { it in '\u0B80'..'\u0BFF' }) language = "ta"
-                else if (title.any { it in '\u0C00'..'\u0C7F' }) language = "te"
-                else if (title.any { it in '\u0A80'..'\u0AFF' }) language = "gu"
-                else if (title.any { it in '\u0A00'..'\u0A7F' }) language = "pa"
-                else if (title.any { it in '\u0980'..'\u09FF' }) language = "bn"
+                language = detectTitleScriptLanguage(title)
                 
                 val artistRuns = flexColumns?.optJSONObject(1)
                     ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
@@ -1028,7 +1183,7 @@ open class MusicService @Inject constructor(
                         }
                     }
                     
-                    if (uploader.endsWith(" - Topic") || item.optJSONObject("badges") != null) {
+                    if (uploader.endsWith(" - Topic") || item.optJSONArray("badges")?.let { it.length() > 0 } == true) {
                         qualityScore += 3
                     }
                     
@@ -1044,22 +1199,27 @@ open class MusicService @Inject constructor(
                     ?.optJSONObject("thumbnail")
                     ?.optJSONArray("thumbnails")
                 
+                val fallbackThumb = if (AudioStreamRepository.isValidYouTubeVideoId(videoId)) {
+                    "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                } else {
+                    ""
+                }
                 if (thumbnails != null && thumbnails.length() > 0) {
                     val rawUrl = thumbnails.optJSONObject(thumbnails.length() - 1)?.optString("url") ?: ""
                     thumbnailUrl = when {
                         rawUrl.contains("=w") || rawUrl.contains("=s") -> {
                             qualityScore += 2
-                            ArtworkUtils.getFastThumbnailUrl(rawUrl) ?: rawUrl
+                            ArtworkUtils.stripFastTier(rawUrl)
                         }
-                        rawUrl.isNotEmpty() -> ArtworkUtils.getFastThumbnailUrl(rawUrl) ?: rawUrl
+                        rawUrl.isNotEmpty() -> ArtworkUtils.stripFastTier(rawUrl)
                         else -> {
                             qualityScore -= 2
-                            "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                            fallbackThumb
                         }
                     }
                 } else {
                     qualityScore -= 2
-                    thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                    thumbnailUrl = fallbackThumb
                 }
                 results.add(
                     SearchResult(
@@ -1088,10 +1248,10 @@ open class MusicService @Inject constructor(
                 )
             }
             
-            val rankedResults = if (results.size > 1 && (filterParams == SearchFilter.SONGS.params || filterParams == SearchFilter.VIDEOS.params)) {
+            val rankedResults = if (rank && continuationToken == null && results.size > 1 && (filterParams == SearchFilter.SONGS.params || filterParams == SearchFilter.VIDEOS.params)) {
                 SearchRanking.rankResults(results, query)
             } else {
-                results
+                results.distinctBy { it.videoId }
             }
             
             ObsidianLog.d(
@@ -1118,13 +1278,15 @@ open class MusicService @Inject constructor(
         // Downloads or while offline.
         val isVideo = result.isVideo
         val isLocalSourceId = AudioStreamRepository.isLocalMediaId(result.videoId)
-        // Always play a verified downloaded copy directly from disk (even when online),
-        // so flaky/captive-portal/zero-data networks never break downloaded playback.
-        val downloaded = downloadRepository.getCompletedLocalAudioUri(result.videoId)
+        // Only play a downloaded local copy when explicitly launched from a Download folder
+        // (preferLocalDownload = true) or for device-local files. Home/Search taps always stream online.
+        val downloaded = if (preferLocalDownload) {
+            downloadRepository.getCompletedLocalAudioUri(result.videoId)
+        } else null
         val localAudioUri = downloaded ?: if (isLocalSourceId) {
             AudioStreamRepository.toLocalMediaUri(result.videoId).toString()
         } else null
-        val localArtworkUri = if (localAudioUri != null || preferLocalDownload || !downloadRepository.isNetworkConnected()) {
+        val localArtworkUri = if (localAudioUri != null || preferLocalDownload) {
             downloadRepository.getCompletedLocalArtworkUri(result.videoId)
         } else {
             null
@@ -2183,20 +2345,86 @@ data class SearchSuggestionsData(
     @Volatile
     private var searchSuggestionsCooldownUntilMs: Long = 0L
 
-    suspend fun getSearchSuggestions(query: String): SearchSuggestionsData {
-        if (query.isBlank() || System.currentTimeMillis() < searchSuggestionsCooldownUntilMs) {
-            return SearchSuggestionsData()
-        }
-        return withGlobalRegionFallback(isEmpty = { it.queries.isEmpty() && it.entities.isEmpty() }) { catalog ->
-            if (System.currentTimeMillis() < searchSuggestionsCooldownUntilMs) {
-                SearchSuggestionsData()
-            } else {
-                getSearchSuggestionsInternal(query, catalog)
-            }
-        }
+    private val suggestFallbackClient by lazy {
+        publicClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
+            .build()
     }
 
-    private suspend fun getSearchSuggestionsInternal(query: String, catalog: CatalogAttempt): SearchSuggestionsData = withContext(Dispatchers.IO) {
+    private data class CachedSuggestions(
+        val data: SearchSuggestionsData,
+        val cachedAtMs: Long,
+        val ttlMs: Long = 60_000L,
+    )
+    private val suggestionsCache = object : LinkedHashMap<String, CachedSuggestions>(33, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSuggestions>?): Boolean = size > 32
+    }
+
+    suspend fun getSearchSuggestions(query: String): SearchSuggestionsData {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return SearchSuggestionsData()
+        val local = localCatalog()
+        val isSignedIn = userAccountManager.hasValidSessionCookie()
+        val authFlag = if (isSignedIn) "1" else "0"
+        val cacheKey = "${local.region}/${local.language}/$authFlag/${trimmed.lowercase(java.util.Locale.ROOT)}"
+        val now = System.currentTimeMillis()
+        synchronized(suggestionsCache) {
+            val cached = suggestionsCache[cacheKey]
+            if (cached != null && now - cached.cachedAtMs < cached.ttlMs) {
+                return cached.data
+            }
+        }
+        var fetched = if (now < searchSuggestionsCooldownUntilMs) {
+            SearchSuggestionsData()
+        } else {
+            withGlobalRegionFallback(
+                isEmpty = { it.queries.isEmpty() && it.entities.isEmpty() },
+                fallbackOnHttp400Only = true,
+            ) { catalog ->
+                if (System.currentTimeMillis() < searchSuggestionsCooldownUntilMs) {
+                    SearchSuggestionsData()
+                } else {
+                    getSearchSuggestionsInternal(trimmed, catalog, forceAnonymous = false)
+                }
+            }
+        }
+        // Signed-in cookies or stale account visitorData can make get_search_suggestions return empty/400/403.
+        if (fetched.queries.isEmpty() && fetched.entities.isEmpty() && isSignedIn &&
+            System.currentTimeMillis() >= searchSuggestionsCooldownUntilMs
+        ) {
+            fetched = getSearchSuggestionsInternal(trimmed, CatalogAttempt(local.region, local.language), forceAnonymous = true)
+            if (fetched.queries.isEmpty() && fetched.entities.isEmpty() &&
+                shouldFallbackToGlobalRegion(local.region, isEmptyResult = true, currentLanguage = local.language)
+            ) {
+                fetched = getSearchSuggestionsInternal(trimmed, CatalogAttempt("US", "en"), forceAnonymous = true)
+            }
+        }
+        val usedFallback = fetched.queries.isEmpty()
+        if (usedFallback) {
+            val fallbackQueries = fetchGoogleSearchSuggestions(trimmed, local)
+            if (fallbackQueries.isNotEmpty()) {
+                fetched = fetched.copy(queries = fallbackQueries)
+            }
+        }
+        if (fetched.queries.isNotEmpty() || fetched.entities.isNotEmpty()) {
+            synchronized(suggestionsCache) {
+                suggestionsCache[cacheKey] = CachedSuggestions(
+                    data = fetched,
+                    cachedAtMs = System.currentTimeMillis(),
+                    ttlMs = if (usedFallback) 15_000L else 60_000L,
+                )
+            }
+        }
+        return fetched
+    }
+
+    private suspend fun getSearchSuggestionsInternal(
+        query: String,
+        catalog: CatalogAttempt,
+        forceAnonymous: Boolean = false,
+    ): SearchSuggestionsData = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext SearchSuggestionsData()
         try {
             val jsonBody = org.json.JSONObject().apply {
@@ -2205,146 +2433,69 @@ data class SearchSuggestionsData(
             }
 
             @Suppress("DEPRECATION")
-            val request = okhttp3.Request.Builder()
+            val requestBuilder = okhttp3.Request.Builder()
                 .url("https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false")
                 .post(jsonBody.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-
-            val jsonResponse = catalog.executeJsonObject(request, "getSearchSuggestions")
-                ?: return@withContext SearchSuggestionsData()
-            val queries = mutableListOf<String>()
-            val entities = mutableListOf<SearchResult>()
-
-            val contents = jsonResponse.optJSONArray("contents") ?: return@withContext SearchSuggestionsData()
-            for (i in 0 until contents.length()) {
-                val section = contents.optJSONObject(i)?.optJSONObject("searchSuggestionsSectionRenderer") ?: continue
-                val itemsArray = section.optJSONArray("contents") ?: continue
-
-                for (j in 0 until itemsArray.length()) {
-                    val item = itemsArray.optJSONObject(j) ?: continue
-
-                    // 1. Query suggestion
-                    val suggestionRenderer = item.optJSONObject("searchSuggestionRenderer")
-                    if (suggestionRenderer != null) {
-                        val text = suggestionRenderer.optJSONObject("navigationEndpoint")
-                            ?.optJSONObject("searchEndpoint")
-                            ?.optString("query")
-                            ?: suggestionRenderer.optJSONObject("suggestion")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
-
-                        if (!text.isNullOrBlank()) {
-                            queries.add(text)
-                        }
-                        continue
-                    }
-
-                    // 2. Live media entity (artist, track, album, playlist)
-                    val m = item.optJSONObject("musicResponsiveListItemRenderer")
-                    if (m != null) {
-                        val flexColumns = m.optJSONArray("flexColumns") ?: continue
-                        val titleRuns = flexColumns.optJSONObject(0)
-                            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                            ?.optJSONObject("text")
-                            ?.optJSONArray("runs")
-
-                        val title = if (titleRuns != null && titleRuns.length() > 0) {
-                            val sb = StringBuilder()
-                            for (r in 0 until titleRuns.length()) {
-                                sb.append(titleRuns.optJSONObject(r)?.optString("text", "") ?: "")
-                            }
-                            sb.toString().trim()
-                        } else {
-                            "Unknown"
-                        }
-
-                        val subtitleRuns = flexColumns.optJSONObject(1)
-                            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                            ?.optJSONObject("text")
-                            ?.optJSONArray("runs")
-
-                        val subtitle = if (subtitleRuns != null && subtitleRuns.length() > 0) {
-                            val sb = StringBuilder()
-                            for (r in 0 until subtitleRuns.length()) {
-                                sb.append(subtitleRuns.optJSONObject(r)?.optString("text", "") ?: "")
-                            }
-                            sb.toString().trim()
-                        } else {
-                            ""
-                        }
-
-                        val thumbRenderer = m.optJSONObject("thumbnail")?.optJSONObject("musicThumbnailRenderer")
-                        val isCircle = thumbRenderer?.optString("thumbnailCrop") == "MUSIC_THUMBNAIL_CROP_CIRCLE"
-                        val thumbArray = thumbRenderer?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                        val thumbUrl = if (thumbArray != null && thumbArray.length() > 0) {
-                            thumbArray.optJSONObject(thumbArray.length() - 1)?.optString("url") ?: ""
-                        } else {
-                            ""
-                        }
-
-                        val navEndpoint = m.optJSONObject("navigationEndpoint")
-                        val browseEndpoint = navEndpoint?.optJSONObject("browseEndpoint")
-                        val browseId = browseEndpoint?.optString("browseId")
-                        val pageType = browseEndpoint?.optJSONObject("browseEndpointContextSupportedConfigs")
-                            ?.optJSONObject("browseEndpointContextMusicConfig")?.optString("pageType")
-
-                        val watchEndpoint = navEndpoint?.optJSONObject("watchEndpoint")
-                        val watchVideoId = watchEndpoint?.optString("videoId")
-                        val playVideoId = m.optJSONObject("overlay")
-                            ?.optJSONObject("musicItemThumbnailOverlayRenderer")
-                            ?.optJSONObject("content")
-                            ?.optJSONObject("musicPlayButtonRenderer")
-                            ?.optJSONObject("playNavigationEndpoint")
-                            ?.optJSONObject("watchEndpoint")
-                            ?.optString("videoId")
-
-                        val resolvedVideoId = watchVideoId ?: playVideoId ?: browseId ?: continue
-
-                        val resolvedType = when {
-                            isCircle || pageType == "MUSIC_PAGE_TYPE_ARTIST" || resolvedVideoId.startsWith("UC") || resolvedVideoId.startsWith("FEmusic_artist") -> "artist"
-                            resolvedVideoId.startsWith("MPRE") || resolvedVideoId.startsWith("OLAK") -> "album"
-                            resolvedVideoId.startsWith("VL") || resolvedVideoId.startsWith("PL") -> "playlist"
-                            else -> "song"
-                        }
-
-                        val (cleanArtist, parsedViews) = TrackNormalizer.parseSubtitleArtistAndViews(subtitle)
-                        val finalArtist = if (cleanArtist.isNotBlank() && !TrackNormalizer.isMetadataNoiseToken(cleanArtist)) {
-                            cleanArtist
-                        } else {
-                            if (resolvedType == "artist") title else ""
-                        }
-
-                        entities.add(
-                            SearchResult(
-                                videoId = resolvedVideoId,
-                                title = title,
-                                uploader = finalArtist,
-                                thumbnailUrl = thumbUrl,
-                                views = parsedViews,
-                                type = resolvedType,
-                                playableId = watchVideoId ?: playVideoId,
-                                canonicalId = generateCanonicalId(title, finalArtist),
-                                language = "en",
-                                qualityScore = 0,
-                                durationSeconds = 0,
-                                recencyScore = 0f,
-                                trendingScore = 0f,
-                                subtitle = null
-                            )
-                        )
-                    }
-                }
+            if (forceAnonymous) {
+                requestBuilder.header(HEADER_ANONYMOUS, "1")
             }
 
-            SearchSuggestionsData(
-                queries = queries.distinct(),
-                entities = entities.distinctBy { it.videoId }
+            val jsonResponse = catalog.executeJsonObject(
+                requestBuilder.build(),
+                "getSearchSuggestions",
+                recordCatalog400 = false,
+            ) ?: return@withContext SearchSuggestionsData()
+
+            searchSuggestionsCooldownUntilMs = 0L
+            val parsed = parseSearchSuggestionsJson(jsonResponse)
+            com.varun.obsidian.core.utils.ObsidianLog.d(
+                "MusicService",
+                "getSearchSuggestions: anon=$forceAnonymous region=${catalog.region} q=${parsed.queries.size} e=${parsed.entities.size}"
             )
+            parsed
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            if (e is java.io.IOException) {
-                searchSuggestionsCooldownUntilMs = System.currentTimeMillis() + 15_000L
+            if (e is java.io.IOException && !e.message.equals("Canceled", ignoreCase = true)) {
+                searchSuggestionsCooldownUntilMs = System.currentTimeMillis() + 2_500L
             }
             com.varun.obsidian.core.utils.ObsidianLog.w("MusicService", "Failed to getSearchSuggestions: ${e.javaClass.simpleName}: ${e.message}")
             SearchSuggestionsData()
+        }
+    }
+
+    private suspend fun fetchGoogleSearchSuggestions(query: String, catalog: CatalogAttempt): List<String> = withContext(Dispatchers.IO) {
+        try {
+            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+            val url = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=${catalog.language}&gl=${catalog.region}&q=$encoded"
+            val request = okhttp3.Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .build()
+            val body = suspendCancellableCoroutine<String?> { continuation ->
+                val call = suggestFallbackClient.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                        continuation.resumeWith(Result.failure(e))
+                    }
+
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                        continuation.resumeWith(runCatching {
+                            response.use { if (it.isSuccessful) it.body?.string() else null }
+                        })
+                    }
+                })
+            }
+            val parsed = parseGoogleSuggestJson(body)
+            com.varun.obsidian.core.utils.ObsidianLog.d(
+                "MusicService",
+                "getSearchSuggestions fallback: region=${catalog.region} q=${parsed.size}"
+            )
+            parsed
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            com.varun.obsidian.core.utils.ObsidianLog.w("MusicService", "Failed fallback search suggestions: ${e.javaClass.simpleName}: ${e.message}")
+            emptyList()
         }
     }
     suspend fun getMotionArtistPoster(artistName: String): String? = withContext(Dispatchers.IO) {
@@ -3185,7 +3336,7 @@ data class SearchSuggestionsData(
             if (artistName.isNotBlank()) {
                 val query = "$artistName latest song"
                 val response = try {
-                    searchYouTubeMusic(query, null, "EgWKAQIIAWoKEAkQBRAKEAMQBA==")
+                    searchYouTubeMusic(query, null, SearchFilter.SONGS.params)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     searchYouTubeMusic(query)
@@ -3193,7 +3344,7 @@ data class SearchSuggestionsData(
                 val match = response.results.firstOrNull { song ->
                     song.type == "song" && (
                         song.uploader.contains(artistName, ignoreCase = true) ||
-                        artistName.contains(song.uploader, ignoreCase = true) ||
+                        (song.uploader.isNotBlank() && artistName.contains(song.uploader, ignoreCase = true)) ||
                         song.title.contains(artistName, ignoreCase = true)
                     )
                 }
@@ -3212,22 +3363,22 @@ data class SearchSuggestionsData(
             val songsQuery = "$artistName songs"
             
             val hitsResponse = try {
-                searchYouTubeMusic(hitsQuery, null, "EgWKAQIIAWoKEAkQBRAKEAMQBA==")
+                searchYouTubeMusic(hitsQuery, null, SearchFilter.SONGS.params)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 searchYouTubeMusic(hitsQuery)
             }
             
             val songsResponse = try {
-                searchYouTubeMusic(songsQuery, null, "EgWKAQIIAWoKEAkQBRAKEAMQBA==")
+                searchYouTubeMusic(songsQuery, null, SearchFilter.SONGS.params)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 searchYouTubeMusic(songsQuery)
             }
             
             val allSongs = mutableListOf<SearchResult>()
-            allSongs.addAll(hitsResponse.results.filter { it.type == "song" || it.durationSeconds > 0 })
-            allSongs.addAll(songsResponse.results.filter { it.type == "song" || it.durationSeconds > 0 })
+            allSongs.addAll(hitsResponse.results.filter { (it.type == "song" || it.type == "video") && AudioStreamRepository.isValidYouTubeVideoId(it.videoId) })
+            allSongs.addAll(songsResponse.results.filter { (it.type == "song" || it.type == "video") && AudioStreamRepository.isValidYouTubeVideoId(it.videoId) })
             
             // Remove duplicates by videoId
             allSongs.distinctBy { it.videoId }

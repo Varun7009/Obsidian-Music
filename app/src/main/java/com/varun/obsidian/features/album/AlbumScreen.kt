@@ -191,12 +191,17 @@ fun AlbumScreen(
                             state.subtitle.takeIf { it.isNotBlank() && it != "Unknown" }
                                 ?: allTracks.firstOrNull()?.uploader.orEmpty()
                         }
-                        val metaLine = remember(allTracks) {
+                        val trackCountLabel = androidx.compose.ui.res.pluralStringResource(
+                            com.varun.obsidian.R.plurals.refactor_tracks_count,
+                            allTracks.size,
+                            allTracks.size
+                        )
+                        val metaLine = remember(allTracks, trackCountLabel) {
                             if (allTracks.isNotEmpty()) {
                                 val totalSeconds = allTracks.sumOf { it.durationSeconds }
                                 val mins = totalSeconds / 60
-                                if (mins > 0) "Album • ${com.varun.obsidian.core.utils.countLabel(allTracks.size, "track")}, ${mins} min"
-                                else "Album • ${com.varun.obsidian.core.utils.countLabel(allTracks.size, "track")}"
+                                if (mins > 0) "Album • $trackCountLabel, ${mins} min"
+                                else "Album • $trackCountLabel"
                             } else "Album"
                         }
 

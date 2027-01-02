@@ -57,6 +57,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -181,17 +183,22 @@ fun PlaylistReorderDialog(
             }
 
             val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     // One gesture handler for the whole list. A drag lives here, not in a row,
                     // so it always ends cleanly, even if its row scrolls away and is recycled.
-                    .pointerInput(dragState) {
+                    .pointerInput(dragState, isRtl) {
                         val handleWidthPx = HandleWidth.toPx()
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            val onHandle = down.position.x >= size.width - handleWidthPx
+                            val onHandle = if (isRtl) {
+                                down.position.x <= handleWidthPx
+                            } else {
+                                down.position.x >= size.width - handleWidthPx
+                            }
                             val pointer: PointerId = if (onHandle) {
                                 down.id
                             } else {

@@ -49,20 +49,29 @@ object LyricsRepository {
         val searchArtist = artist.artistForLyricsSearch()
 
         val known = isrc?.takeIf { it.isNotBlank() } ?: isrcs[videoId]
-        val hit = if (known == null) {
-            identify(videoId, searchTitle, searchArtist, durationMs, album, sequence)
+        val needsIsrc = sequence.any {
+            it == LyricsSource.BINI_LYRICS || it == LyricsSource.LRC_RED || it == LyricsSource.LYRICS_PLUS
+        }
+        // Run ISRC identification in parallel so independent providers never stall behind a 2.5 s lookup.
+        val hitDeferred: Deferred<BiniLyrics.Hit?>? = if (known == null && needsIsrc) {
+            async(Dispatchers.IO) {
+                identify(videoId, searchTitle, searchArtist, durationMs, album, sequence)
+            }
         } else {
             null
         }
-        val recording = known ?: hit?.isrc?.takeIf { it.isNotBlank() }
         val documents = SharedDocuments(this)
 
-        val firstFoundRef = java.util.concurrent.atomic.AtomicReference<Result?>(null)
         val racing: List<Pair<LyricsSource, Deferred<Result?>>> = sequence.map { source ->
             val startMode = if (source == LyricsSource.GENIUS) kotlinx.coroutines.CoroutineStart.LAZY else kotlinx.coroutines.CoroutineStart.DEFAULT
             source to async(Dispatchers.IO, start = startMode) {
                 onSourceStarted?.invoke(source)
                 try {
+                    val srcNeedsIsrc = source == LyricsSource.BINI_LYRICS ||
+                        source == LyricsSource.LRC_RED ||
+                        source == LyricsSource.LYRICS_PLUS
+                    val hit = if (srcNeedsIsrc) hitDeferred?.await() else null
+                    val recording = known ?: hit?.isrc?.takeIf { it.isNotBlank() }
                     val found = fetch(
                         source,
                         videoId,
@@ -74,9 +83,6 @@ object LyricsRepository {
                         hit,
                         documents::get,
                     )?.let { result(source, it) }
-                    if (found != null) {
-                        firstFoundRef.compareAndSet(null, found)
-                    }
                     onSourceResult?.invoke(source, found)
                     found
                 } catch (cancelled: CancellationException) {
@@ -91,13 +97,19 @@ object LyricsRepository {
 
         try {
             if (onSourceResult != null) {
-                // When progress callback is supplied, allow all parallel providers to complete
-                // and stream their states/results to the caller rather than cancelling them early.
+                // Stream all parallel provider states while honoring user order & syllable-sync priority.
+                var firstInOrder: Result? = null
+                var bestWordSynced: Result? = null
                 for ((source, job) in racing) {
-                    if (firstFoundRef.get() != null && source == LyricsSource.GENIUS) continue
-                    runCatching { job.await() }
+                    if ((bestWordSynced != null || firstInOrder != null) && source == LyricsSource.GENIUS) continue
+                    val found = runCatching { job.await() }.getOrNull() ?: continue
+                    if (firstInOrder == null) firstInOrder = found
+                    if (bestWordSynced == null && found.lines.any { it.isWordSynced }) {
+                        bestWordSynced = found
+                    }
                 }
-                firstFoundRef.get()
+                if (prioritizeSyllableSync) bestWordSynced ?: firstInOrder
+                else firstInOrder
             } else {
                 var lineSynced: Result? = null
                 for ((source, job) in racing) {
@@ -113,6 +125,7 @@ object LyricsRepository {
                 lineSynced
             }
         } finally {
+            hitDeferred?.cancel()
             racing.forEach { it.second.cancel() }
             documents.cancel()
         }

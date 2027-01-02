@@ -15,9 +15,9 @@ internal const val DISCOVER_FADE_IN_MS = 380L
 
 internal fun discoveryFadeDurationMs(clipDurationMs: Long): Long = when {
     clipDurationMs <= 0L -> 0L
-    clipDurationMs <= 5_000L -> 1_200L
-    clipDurationMs <= 10_000L -> 2_000L
-    clipDurationMs <= 15_000L -> 2_500L
+    clipDurationMs <= 5_000L -> 750L
+    clipDurationMs <= 10_000L -> 1_600L
+    clipDurationMs <= 15_000L -> 2_200L
     else -> AutomixPlanner.MIN_FADE_MS
 }
 

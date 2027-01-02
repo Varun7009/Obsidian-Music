@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import com.varun.obsidian.BuildConfig
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Precision audio sink intercepting decoder PCM buffers before Media3's internal
@@ -99,12 +100,48 @@ class PrecisionAudioSink(
     /** End of the last block the DSP chain processed, in the renderer's timebase. */
     private var processedEndUs: Long = C.TIME_UNSET
 
+    private val configureCounter = AtomicLong(0L)
+    private val buffersReceivedCounter = AtomicLong(0L)
+    private val lastBufferElapsedMs = AtomicLong(0L)
+
+    @Volatile
+    private var configuredMimeType: String? = null
+
+    @Volatile
+    private var configuredSampleRateSnapshot: Int = 0
+
+    @Volatile
+    private var configuredChannelCountSnapshot: Int = 0
+
+    data class AudioOutputSnapshot(
+        val configureCount: Long,
+        val buffersReceived: Long,
+        val lastBufferElapsedMs: Long,
+        val configuredMimeType: String?,
+        val configuredSampleRateHz: Int,
+        val configuredChannelCount: Int,
+    )
+
+    /** Thread-safe monotonic telemetry snapshot used to verify real decoded PCM output. */
+    fun audioOutputSnapshot(): AudioOutputSnapshot = AudioOutputSnapshot(
+        configureCount = configureCounter.get(),
+        buffersReceived = buffersReceivedCounter.get(),
+        lastBufferElapsedMs = lastBufferElapsedMs.get(),
+        configuredMimeType = configuredMimeType,
+        configuredSampleRateHz = configuredSampleRateSnapshot,
+        configuredChannelCount = configuredChannelCountSnapshot,
+    )
+
     override fun configure(
         inputFormat: Format,
         specifiedBufferSize: Int,
         outputChannels: IntArray?,
     ) {
         activeFormat = inputFormat
+        configuredMimeType = inputFormat.sampleMimeType
+        configuredSampleRateSnapshot = inputFormat.sampleRate
+        configuredChannelCountSnapshot = inputFormat.channelCount
+        configureCounter.incrementAndGet()
         processedEndUs = C.TIME_UNSET
         pendingPresentationTimeUs = C.TIME_UNSET
         pendingAccessUnitCount = 0
@@ -204,6 +241,15 @@ class PrecisionAudioSink(
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int,
     ): Boolean {
+        if (inputBuffer.hasRemaining()) {
+            buffersReceivedCounter.incrementAndGet()
+            val nowMs = try {
+                android.os.SystemClock.elapsedRealtime()
+            } catch (_: RuntimeException) {
+                0L
+            }
+            if (nowMs > 0L) lastBufferElapsedMs.set(nowMs)
+        }
         if (!isPrecisionActive) {
             return delegate.handleBuffer(inputBuffer, presentationTimeUs, encodedAccessUnitCount)
         }
@@ -421,6 +467,9 @@ class PrecisionAudioSink(
         inputPcmEncoding = null
         targetOutputEncoding = null
         activeFormat = null
+        configuredMimeType = null
+        configuredSampleRateSnapshot = 0
+        configuredChannelCountSnapshot = 0
         configuredSampleRate = 0
         if (isAudible()) {
             AudioOutputStatus.publishOutputExactness(exact = false, detail = null)

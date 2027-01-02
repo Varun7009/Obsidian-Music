@@ -35,6 +35,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,12 +67,14 @@ class AudioStreamRepository @Inject constructor(
         INVALID_ID(false, false, "This item is a playlist/browse entry and cannot be played directly."),
         PRIVATE(false, false, "This track is private or unavailable on YouTube."),
         REGIONAL(true, false, "The provider has restricted this recording in your region."),
-        LOGIN_REQUIRED(false, false, "Sign in to the audio provider to play this track."),
+        LOGIN_REQUIRED(true, false, "Sign in to the audio provider to play this track."),
         RATE_LIMITED(true, true, "The provider has temporarily limited requests. Please wait before retrying."),
         AGE_RESTRICTED(true, false, "This age-restricted video cannot play anonymously."),
         MUSIC_PREMIUM(true, false, "This track requires YouTube Music Premium."),
-        BOT_VERIFICATION(true, true, "YouTube temporarily paused playback. Try again shortly."),
-        SESSION_EXPIRED(false, false, "Your YouTube session expired. Sign in to YouTube again."),
+        BOT_VERIFICATION(true, true, "YouTube needs verification for this track. Try again shortly."),
+        SESSION_EXPIRED(true, false, "Your YouTube session expired. Sign in to YouTube again."),
+        OFFLINE(false, true, "No internet connection. Check your network and try again."),
+        NETWORK_TIMEOUT(false, true, "Connection is slow or timed out. Tap Play to retry."),
         EXTRACT_COOLDOWN(true, true, "Stream temporarily unavailable from source. Try again shortly."),
         LOCAL_UNAVAILABLE(false, false, "Local audio file is unreadable or permission expired."),
     }
@@ -84,15 +89,29 @@ class AudioStreamRepository @Inject constructor(
         internal const val SYNC_RESOLVE_TIMEOUT_MS = 2_500L
         internal const val DOWNLOAD_RESOLVE_TIMEOUT_MS = 7_500L
         private const val PREWARM_TIMEOUT_MS = 20_000L
+        // Keep slow user resolves alive long enough for client and fallback retries to finish
+        // instead of cutting them off early with PREWARM_TIMEOUT_MS.
+        internal const val USER_RESOLVE_TIMEOUT_MS = 120_000L
         internal const val BOT_COOLDOWN_MS = 30_000L
-        internal const val PERMANENT_BLOCK_TTL_MS = 5 * 60_000L
+        internal const val NETWORK_COOLDOWN_MS = 3_000L
+        internal const val NETWORK_FAILURE_PREWARM_PAUSE_MS = 15_000L
+        // Fallback extraction retry count and base linear backoff delay.
+        internal const val MAX_NEWPIPE_FALLBACK_ATTEMPTS = 3
+        internal const val NEWPIPE_RETRY_DELAY_MS = 1_000L
+        // Cache TTL for permanently unplayable tracks (10 minutes).
+        internal const val PERMANENT_BLOCK_TTL_MS = 10 * 60_000L
 
         internal fun failureBlockTtlMs(reason: StreamFailureReason): Long = when (reason) {
-            StreamFailureReason.EXTRACT_COOLDOWN,
+            StreamFailureReason.OFFLINE,
+            StreamFailureReason.NETWORK_TIMEOUT -> NETWORK_COOLDOWN_MS
+            StreamFailureReason.EXTRACT_COOLDOWN -> NETWORK_COOLDOWN_MS
             StreamFailureReason.BOT_VERIFICATION,
             StreamFailureReason.RATE_LIMITED -> BOT_COOLDOWN_MS
             else -> PERMANENT_BLOCK_TTL_MS
         }
+
+        internal fun isNetworkFailure(reason: StreamFailureReason?): Boolean =
+            reason == StreamFailureReason.OFFLINE || reason == StreamFailureReason.NETWORK_TIMEOUT
         private const val MAX_STREAM_URL_CACHE = 48
         private const val MAX_FAILURE_TRACK_CACHE = 64
         private const val MAX_TARGET_CACHE = 128
@@ -241,10 +260,31 @@ class AudioStreamRepository @Inject constructor(
 
         internal fun classifyYouTubeError(error: Throwable?): StreamFailureReason? {
             if (error == null) return null
-            for (cause in generateSequence(error) { it.cause }.take(8)) {
+            val causes = generateSequence(error) { it.cause }.take(8).toList()
+            if (causes.any { it is BasicDownloader.RateLimitedException }) return StreamFailureReason.RATE_LIMITED
+            for (cause in causes) {
                 val name = cause.javaClass.simpleName
                 val msg = cause.message.orEmpty()
                 when {
+                    cause is java.net.UnknownHostException ->
+                        return StreamFailureReason.OFFLINE
+                    cause is java.net.SocketTimeoutException ||
+                        cause is java.net.ConnectException ||
+                        cause is java.net.SocketException ||
+                        cause is javax.net.ssl.SSLException ||
+                        cause is java.io.InterruptedIOException ->
+                        return StreamFailureReason.NETWORK_TIMEOUT
+                    cause is java.io.IOException && (
+                        msg.contains("timed out", ignoreCase = true) ||
+                            msg.contains("timeout", ignoreCase = true) ||
+                            msg.contains("connection reset", ignoreCase = true) ||
+                            msg.contains("connection refused", ignoreCase = true) ||
+                            msg.contains("connection abort", ignoreCase = true) ||
+                            msg.contains("failed to connect", ignoreCase = true) ||
+                            msg.contains("unreachable", ignoreCase = true) ||
+                            msg.contains("broken pipe", ignoreCase = true)
+                        ) ->
+                        return StreamFailureReason.NETWORK_TIMEOUT
                     name.contains("SignInConfirmNotBot", ignoreCase = true) ||
                         name.contains("ReCaptcha", ignoreCase = true) ||
                         msg.contains("not a bot", ignoreCase = true) ->
@@ -255,21 +295,25 @@ class AudioStreamRepository @Inject constructor(
                     name.contains("AgeRestricted", ignoreCase = true) ||
                         msg.contains("age-restricted", ignoreCase = true) ->
                         return StreamFailureReason.AGE_RESTRICTED
-                    name.contains("PrivateContent", ignoreCase = true) ||
-                        name.contains("ContentNotAvailable", ignoreCase = true) ||
-                        ((name.contains("Parsing", ignoreCase = true) ||
-                            cause is org.schabi.newpipe.extractor.exceptions.ParsingException) &&
-                            (msg.contains("reel_item_watch", ignoreCase = true) ||
-                                msg.contains("/reel/", ignoreCase = true))) ||
-                        msg.contains("video is private", ignoreCase = true) ||
-                        msg.contains("video is not available", ignoreCase = true) ||
-                        msg.contains("video is unavailable", ignoreCase = true) ||
-                        msg.contains("this video has been removed", ignoreCase = true) ->
+                    cause is org.schabi.newpipe.extractor.exceptions.PaidContentException ->
+                        return StreamFailureReason.MUSIC_PREMIUM
+                    name.contains("GeographicRestriction", true) || name.contains("UnsupportedContentInCountry", true) ->
+                        return StreamFailureReason.REGIONAL
+                    name.contains("PrivateContent", true) || name.contains("AccountTerminated", true) ->
                         return StreamFailureReason.PRIVATE
                     else -> classifyPlayability(null, msg)?.let { return it }
                 }
             }
             return null
+        }
+
+        internal fun formatRemainingWait(remainingMs: Long): String {
+            if (remainingMs <= 0L) return "shortly"
+            val totalSeconds = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+            if (totalSeconds < 60L) return "${totalSeconds}s"
+            val minutes = totalSeconds / 60L
+            val seconds = totalSeconds % 60L
+            return if (seconds == 0L) "${minutes}m" else "${minutes}m ${seconds}s"
         }
 
         internal fun formatUserMessageFor(
@@ -285,21 +329,21 @@ class AudioStreamRepository @Inject constructor(
             }
             return when (reason) {
                 StreamFailureReason.BOT_VERIFICATION -> {
-                    val wait = GlobalBotBreaker.formatRemainingWait(remainingWaitMs)
+                    val wait = formatRemainingWait(remainingWaitMs)
                     when {
                         !isSignedIn && remainingWaitMs > 0L ->
                             "Sign in to YouTube to play this track, or try again in $wait."
                         !isSignedIn ->
                             "Sign in to YouTube to play this track."
                         remainingWaitMs > 0L ->
-                            "YouTube temporarily paused playback. Try again in $wait."
+                            "YouTube needs verification for this track. Try again in $wait."
                         else ->
-                            "YouTube temporarily paused playback. Try again shortly."
+                            reason.userMessage
                     }
                 }
                 StreamFailureReason.RATE_LIMITED -> {
                     if (remainingWaitMs > 0L) {
-                        "The provider temporarily limited requests. Try again in ${GlobalBotBreaker.formatRemainingWait(remainingWaitMs)}."
+                        "The provider temporarily limited requests. Try again in ${formatRemainingWait(remainingWaitMs)}."
                     } else {
                         reason.userMessage
                     }
@@ -314,20 +358,20 @@ class AudioStreamRepository @Inject constructor(
             return when {
                 s.equals(YouTubeInnertubeResolver.STATUS_SESSION_EXPIRED, true) ->
                     StreamFailureReason.SESSION_EXPIRED
-                r.contains("not a bot", ignoreCase = true) ||
-                    YouTubeInnertubeResolver.isBotCheckMessage(r) ->
+                s.equals("RATE_LIMITED", true) -> StreamFailureReason.RATE_LIMITED
+                YouTubeInnertubeResolver.isBotCheckMessage(r) ->
                     StreamFailureReason.BOT_VERIFICATION
                 r.contains("Music Premium", ignoreCase = true) -> StreamFailureReason.MUSIC_PREMIUM
                 r.contains("age-restricted", true) || r.contains("confirm your age", true) ->
                     StreamFailureReason.AGE_RESTRICTED
+                r.contains("not available in your country", true) || r.contains("not available in your region", true) ||
+                    r.contains("unavailable in your country", true) ||
+                    r.contains("not made this video available in your country", true) ||
+                    r.contains("not made this video available in your region", true) -> StreamFailureReason.REGIONAL
                 r.contains("private", true) ||
                     r.contains("video is not available", true) ||
                     r.contains("video is unavailable", true) ||
                     r.contains("this video has been removed", true) -> StreamFailureReason.PRIVATE
-                s.equals("UNPLAYABLE", true) && r.isBlank() -> StreamFailureReason.PRIVATE
-                r.contains("not available in your country", true) || r.contains("not available in your region", true) ||
-                    r.contains("unavailable in your country", true) -> StreamFailureReason.REGIONAL
-                s.equals("RATE_LIMITED", true) -> StreamFailureReason.RATE_LIMITED
                 s.equals("LOGIN_REQUIRED", true) || r.contains("LOGIN_REQUIRED", true) -> StreamFailureReason.LOGIN_REQUIRED
                 else -> null
             }
@@ -434,9 +478,8 @@ class AudioStreamRepository @Inject constructor(
     private val targetCache = com.varun.obsidian.core.playback.boundedLruMap<String, TrackMatcher.Target>(MAX_TARGET_CACHE)
     private val lastUpgradeServeLogs = com.varun.obsidian.core.playback.boundedLruMap<String, Pair<String, Long>>(MAX_FAILURE_TRACK_CACHE)
     private val inFlight = ConcurrentHashMap<String, Deferred<List<ResolvedYouTubeStream>>>()
-    private val pendingPrewarms = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val prewarmGate = Mutex()
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val botBreaker = GlobalBotBreaker()
 
     internal object SelectionHelper {
         internal const val STREAM_URL_MAX_AGE_MS = 4 * 3600 * 1000L
@@ -540,100 +583,101 @@ class AudioStreamRepository @Inject constructor(
     @Volatile
     private var lastObservedNetworkHandle: Long? = null
 
+    /**
+     * Clears route-scoped playback cooldowns and IP-bound cached stream URLs
+     * when the active network or VPN route changes.
+     */
+    fun onNetworkRouteChanged() {
+        val currentHandle = currentActiveNetworkHandle()
+        if (currentHandle != null) {
+            lastObservedNetworkHandle = currentHandle
+            lastBlockedNetworkHandle = currentHandle
+        }
+        lastNetworkFailureAtMs = 0L
+        blockedTracks.entries.removeIf { (_, entry) ->
+            val r = entry.first
+            r == StreamFailureReason.BOT_VERIFICATION ||
+                r == StreamFailureReason.RATE_LIMITED ||
+                r == StreamFailureReason.EXTRACT_COOLDOWN ||
+                r == StreamFailureReason.OFFLINE ||
+                r == StreamFailureReason.NETWORK_TIMEOUT
+        }
+        streamUrlCache.clear()
+        synchronized(failedStreamUrls) { failedStreamUrls.clear() }
+        demotedFormats.clear()
+        demotedClients.clear()
+        StreamChoice.clear()
+    }
+
     private fun clearTemporaryCooldownsIfNetworkChanged() {
         val currentHandle = currentActiveNetworkHandle() ?: return
         val prevObserved = lastObservedNetworkHandle
-        var routeSwitched = false
-        if (prevObserved != null && prevObserved != currentHandle) {
-            lastObservedNetworkHandle = currentHandle
-            routeSwitched = true
-            com.varun.obsidian.core.network.ObsidianDns.clearCache()
-            YouTubeInnertubeResolver.onNetworkChanged()
-        } else if (prevObserved == null) {
-            lastObservedNetworkHandle = currentHandle
-        }
         val previousHandle = lastBlockedNetworkHandle
-        if (routeSwitched || (previousHandle != null && previousHandle != currentHandle)) {
-            lastBlockedNetworkHandle = currentHandle
-            botBreaker.reset()
-            blockedTracks.entries.removeIf { (_, entry) ->
-                val r = entry.first
-                r == StreamFailureReason.BOT_VERIFICATION ||
-                    r == StreamFailureReason.RATE_LIMITED ||
-                    r == StreamFailureReason.EXTRACT_COOLDOWN
-            }
+        if (prevObserved == null) {
+            lastObservedNetworkHandle = currentHandle
         }
+        val routeSwitched = (prevObserved != null && prevObserved != currentHandle) ||
+            (previousHandle != null && previousHandle != currentHandle)
+        if (!routeSwitched) return
+        lastObservedNetworkHandle = currentHandle
+        lastBlockedNetworkHandle = currentHandle
+        if (!com.varun.obsidian.core.network.AndroidNetworkKey.dispatchRouteChanged()) {
+            com.varun.obsidian.core.network.ObsidianDns.clearCache()
+            com.varun.obsidian.core.network.NetworkModule.evictAllConnectionPools()
+            YouTubeInnertubeResolver.onNetworkChanged()
+            onNetworkRouteChanged()
+        }
+    }
+
+    @Volatile
+    private var lastNetworkFailureAtMs: Long = 0L
+
+    fun isNetworkFailureCooldownActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = lastNetworkFailureAtMs
+        return last > 0L && nowMs - last in 0 until NETWORK_FAILURE_PREWARM_PAUSE_MS
     }
 
     fun isBackgroundResolvePaused(): Boolean {
         clearTemporaryCooldownsIfNetworkChanged()
-        return botBreaker.isBackgroundPaused() || (userAccountManager?.needsRelogin?.value == true)
+        return isNetworkFailureCooldownActive() || YouTubeInnertubeResolver.isPlaybackRequestRateLimited()
     }
 
-    fun remainingBreakerWaitMs(): Long {
-        clearTemporaryCooldownsIfNetworkChanged()
-        return botBreaker.remainingWaitMs()
-    }
-
-    fun userMessageFor(reason: StreamFailureReason): String =
-        formatUserMessageFor(
+    fun userMessageFor(reason: StreamFailureReason, videoId: String? = null): String {
+        val waitMs = when (reason) {
+            StreamFailureReason.RATE_LIMITED -> YouTubeInnertubeResolver.remainingPlaybackRateLimitMs()
+            StreamFailureReason.BOT_VERIFICATION -> videoId?.let { blockedTracks[it] }
+                ?.takeIf { it.first == reason }
+                ?.let { (it.second + failureBlockTtlMs(reason) - System.currentTimeMillis()).coerceAtLeast(0L) } ?: 0L
+            else -> 0L
+        }
+        return formatUserMessageFor(
             reason = reason,
-            isSignedIn = userAccountManager?.hasValidSessionCookie() == true,
+            isSignedIn = userAccountManager?.isLoggedIn == true,
             needsRelogin = userAccountManager?.needsRelogin?.value == true,
-            remainingWaitMs = remainingBreakerWaitMs(),
+            remainingWaitMs = waitMs,
         )
-
-    fun failureReasonAfterEmptyStream(videoId: String, isStandby: Boolean = false): StreamFailureReason? {
-        activeFailureReason(videoId)?.let { return it }
-        if (userAccountManager?.needsRelogin?.value == true) {
-            return StreamFailureReason.SESSION_EXPIRED
-        }
-        if (isStandby && botBreaker.isBackgroundPaused()) {
-            return StreamFailureReason.BOT_VERIFICATION
-        }
-        return null
     }
 
     fun activeFailureReason(videoId: String): StreamFailureReason? {
-        if (!isLocalMediaId(videoId) && !isValidYouTubeVideoId(videoId)) {
-            return StreamFailureReason.INVALID_ID
-        }
-        clearTemporaryCooldownsIfNetworkChanged()
+        val local = isLocalMediaId(videoId)
+        if (!local && !isValidYouTubeVideoId(videoId)) return StreamFailureReason.INVALID_ID
+        if (!local) clearTemporaryCooldownsIfNetworkChanged()
         val entry = blockedTracks[videoId]
-        if (entry != null && !entry.first.isCooldownOnly) {
+        if (entry != null) {
             val (reason, recordedAtMs) = entry
-            val ttl = failureBlockTtlMs(reason)
-            if (System.currentTimeMillis() - recordedAtMs !in 0 until ttl) {
-                blockedTracks.remove(videoId, entry)
-            } else {
+            if (System.currentTimeMillis() - recordedAtMs in 0 until failureBlockTtlMs(reason)) {
                 return reason
             }
-        }
-        if (isValidYouTubeVideoId(videoId) && YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) {
-            return StreamFailureReason.RATE_LIMITED
-        }
-        if (entry == null) return null
-        val (reason, recordedAtMs) = entry
-        val ttl = failureBlockTtlMs(reason)
-        if (System.currentTimeMillis() - recordedAtMs !in 0 until ttl) {
             blockedTracks.remove(videoId, entry)
-            return null
         }
-        return reason
+        return if (!local && YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) {
+            StreamFailureReason.RATE_LIMITED
+        } else null
     }
 
-    private fun recordTrackBlocked(
-        videoId: String,
-        reason: StreamFailureReason,
-        fromHalfOpenProbe: Boolean = false,
-    ) {
-        val now = System.currentTimeMillis()
+    private fun recordTrackBlocked(videoId: String, reason: StreamFailureReason) {
         lastBlockedNetworkHandle = currentActiveNetworkHandle() ?: lastBlockedNetworkHandle
-        if (blockedTracks.size >= 128 && !blockedTracks.containsKey(videoId)) {
-            blockedTracks.clear()
-        }
-        blockedTracks[videoId] = reason to now
-        botBreaker.recordFailure(videoId, reason, fromHalfOpenProbe)
+        blockedTracks[videoId] = reason to System.currentTimeMillis()
     }
 
     fun prewarm(videoId: String, target: TrackMatcher.Target? = null) {
@@ -653,16 +697,16 @@ class AudioStreamRepository @Inject constructor(
             return
         }
 
-        if (pendingPrewarms.size >= 1 || !pendingPrewarms.add(videoId)) return
+        if (!prewarmGate.tryLock()) return
         cleanupScope.launch {
             try {
                 if (!isNetworkConnected()) return@launch
-                withTimeoutOrNull(PREWARM_TIMEOUT_MS) { resolveStreamUrl(videoId) }
+                resolveStreamUrl(videoId, isUserInitiated = false)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 ObsidianLog.w(TAG, "Prewarm failed for track: ${ObsidianLog.describe(e)}")
             } finally {
-                pendingPrewarms.remove(videoId)
+                prewarmGate.unlock()
             }
         }
     }
@@ -686,9 +730,9 @@ class AudioStreamRepository @Inject constructor(
         val localId = isLocalMediaId(videoId)
         val networkConnected = !localId && isNetworkConnected()
 
-        // 1. Local downloaded file — always prefer a verified completed download during playback
-        // (unless we are actively fetching a fresh copy for DownloadManager or forceLossless upgrade).
-        if (downloadQuality == null && !forceLossless && !localId) {
+        // 1. Local downloaded file — only when explicitly launched from a Download folder
+        // (preferLocalDownload = true). Home/Search taps always fetch and stream online.
+        if (preferLocalDownload && downloadQuality == null && !forceLossless && !localId) {
             try {
                 val download = downloadRepository.getDownloadSync(videoId)
                 if (download != null && download.status == DownloadState.COMPLETED.name && !download.localFilePath.isNullOrBlank()) {
@@ -713,10 +757,14 @@ class AudioStreamRepository @Inject constructor(
             return@withContext buildLocalSourceStream(videoId, uri)
         }
 
-        // Fast-fail if device is offline and track is not downloaded
+        // Fast-fail if device is offline and track is not downloaded, allowing a brief grace wait
+        // for momentary VPN / Wi-Fi↔cellular handovers on user-initiated playback.
         if (!networkConnected) {
-            ObsidianLog.d(TAG, "Device is offline and track $videoId is not downloaded. Skipping remote extraction.")
-            return@withContext null
+            val recovered = isUserInitiated && downloadQuality == null && awaitNetworkDuringHandover()
+            if (!recovered) {
+                ObsidianLog.d(TAG, "Device is offline and track $videoId is not downloaded. Skipping remote extraction.")
+                return@withContext null
+            }
         }
 
         if (!isValidYouTubeVideoId(videoId)) return@withContext null
@@ -814,61 +862,22 @@ class AudioStreamRepository @Inject constructor(
             }
         }
 
-        // 3. Direct Source Gate (shared deduplicated lookup for live Lossless/Atmos playback)
-        //    so healthy higher-quality sources start directly at 0:00 with no mid-song swap seam.
-        var pendingDirectLookup: Deferred<SourceStream?>? = null
-        if (downloadQuality == null &&
-            isUserInitiated &&
-            canUpgrade &&
-            syncRequest == null &&
-            !heldByYouTubeCache
-        ) {
-            val resolvedTarget = target?.copy(durationSec = target.durationSec ?: targetCache[videoId]?.durationSec)
-                ?: targetCache[videoId] ?: resolveTarget(videoId)
-            if (resolvedTarget != null && resolvedTarget.title.isNotBlank() && !resolvedTarget.isVideo) {
-                val directWinner = DirectSourceGate.lookup(
-                    videoId = videoId,
-                    target = resolvedTarget,
-                    resolver = { t ->
-                        SourceResolver.substituteForYouTube(
-                            t,
-                            request = substituteRequest,
-                            forDownload = false,
-                            rejectManifests = false,
-                        )
-                    },
-                )
-                if (directWinner != null && directWinner.url !in failedStreamUrls[videoId].orEmpty()) {
-                    val sourceName = directWinner.sourceConfigId?.let { SourceRegistry.config(it)?.displayName } ?: "Source"
-                    NerdStats.onSourceStream(videoId, directWinner.format, sourceName)
-                    NerdStats.recordSource(videoId, sourceName)
-                    StreamContainer.recordAlternative(videoId, true)
-                    StreamChoice.remember(videoId, directWinner, substituted = true)
-                    if (directWinner.format.isLossless == true) {
-                        audioQualityStore.publish(
-                            videoId,
-                            AudioQuality.flac(
-                                directWinner.format.bitDepth ?: 16,
-                                directWinner.format.sampleRateHz ?: 44100,
-                                directWinner.format.channels ?: 2,
-                                sourceName,
-                            ),
-                        )
-                    } else {
-                        audioQualityStore.clear(videoId)
-                        QualityUpgrade.settledForLess(videoId, resolvedTarget, directWinner.format, directWinner.sourceConfigId)
-                    }
-                    return@withContext directWinner
-                } else {
-                    pendingDirectLookup = DirectSourceGate.stillLooking(videoId)
-                }
-            }
-        }
+        // 3. Start YouTube playback first on live playback (do NOT block active start on a parallel
+        //    Lossless/addon lookup). ObsidianPlaybackService triggers the Lossless upgrade cleanly
+        //    in the background once isPlaying && !isBuffering.
 
-        // 3b. Synchronous substitution for HIGH/LOSSLESS downloads or explicit forceLossless requests.
-        if (target?.isDirectYouTube != true && syncRequest != null && SourceResolver.canSubstituteForYouTube(forDownload = isForDownload)) {
+        // Metadata and playback share one resolution, including a failed attempt.
+        // Live playback always starts YouTube first and lets ObsidianPlaybackService upgrade
+        // cleanly after playback starts; only downloads substitute synchronously up front.
+        var metadataStream: ResolvedYouTubeStream? = null
+        var resolvedForMetadata = false
+        if (isForDownload && target?.isDirectYouTube != true && syncRequest != null && SourceResolver.canSubstituteForYouTube(forDownload = true)) {
+            if (target == null && targetCache[videoId] == null) {
+                resolvedForMetadata = true
+                metadataStream = resolveStreamUrl(videoId, downloadQuality, previewCap, isUserInitiated)
+            }
             val resolvedTarget = target?.copy(durationSec = target.durationSec ?: targetCache[videoId]?.durationSec)
-                ?: targetCache[videoId] ?: resolveTarget(videoId)
+                ?: targetCache[videoId]
             if (resolvedTarget != null) {
                 var substituted = withTimeoutOrNull(resolveTimeoutMs) {
                     SourceResolver.substituteForYouTube(
@@ -959,13 +968,6 @@ class AudioStreamRepository @Inject constructor(
                     )
                     StreamChoice.remember(videoId, ytStream, substituted = false)
                     audioQualityStore.clear(videoId)
-                    if (canUpgrade) {
-                        val resolvedTarget = target?.copy(durationSec = target.durationSec ?: targetCache[videoId]?.durationSec)
-                            ?: targetCache[videoId] ?: resolveTarget(videoId)
-                        if (resolvedTarget != null) {
-                            QualityUpgrade.settledForLess(videoId, resolvedTarget, pendingDirectLookup, cachedFormat, "youtube")
-                        }
-                    }
                     return@withContext ytStream
                 } else {
                     streamUrlCache.remove(videoId, cached)
@@ -973,46 +975,8 @@ class AudioStreamRepository @Inject constructor(
             }
         }
 
-        val blockedReason = activeFailureReason(videoId)
-        val resolved = if (blockedReason != null) {
-            null
-        } else {
-            // Only gate background prewarms/standby during breaker windows.
-            // User-initiated track taps always get a real attempt instead of failing with a lockout timer.
-            val permission = if (!isUserInitiated && !inFlight.containsKey(videoId)) {
-                botBreaker.acquirePermission(videoId, isUserInitiated = false)
-            } else {
-                GlobalBotBreaker.Permission.Allowed(isHalfOpenProbe = false)
-            }
-            when (permission) {
-                is GlobalBotBreaker.Permission.Blocked -> null
-                is GlobalBotBreaker.Permission.Allowed -> {
-                    var completedProbe = false
-                    try {
-                        resolveStreamUrl(
-                            videoId = videoId,
-                            downloadQuality = downloadQuality,
-                            fromHalfOpenProbe = permission.isHalfOpenProbe,
-                            previewCap = previewCap,
-                            isUserInitiated = isUserInitiated,
-                        ).also { res ->
-                            if (res != null) {
-                                botBreaker.recordSuccess()
-                                completedProbe = true
-                            } else if (permission.isHalfOpenProbe &&
-                                botBreaker.state() != GlobalBotBreaker.State.HALF_OPEN
-                            ) {
-                                completedProbe = true
-                            }
-                        }
-                    } finally {
-                        if (permission.isHalfOpenProbe && !completedProbe) {
-                            botBreaker.releaseHalfOpenProbeIfUnresolved()
-                        }
-                    }
-                }
-            }
-        }
+        val resolved = if (resolvedForMetadata) metadataStream
+            else resolveStreamUrl(videoId, downloadQuality, previewCap, isUserInitiated)
         if (resolved == null) {
             // If YouTube rejected playback (e.g. Music Premium / private / bot / unavailable) and a non-YouTube
             // catalog (JioSaavn / addon) is configured, attempt metadata-based fallback when target is known.
@@ -1071,50 +1035,9 @@ class AudioStreamRepository @Inject constructor(
             StreamChoice.remember(videoId, ytStream, substituted = false)
         }
         audioQualityStore.clear(videoId)
-
-        if (canUpgrade) {
-            val resolvedTarget = target?.copy(durationSec = target.durationSec ?: targetCache[videoId]?.durationSec)
-                ?: targetCache[videoId] ?: resolveTarget(videoId)
-            if (resolvedTarget != null) {
-                QualityUpgrade.settledForLess(videoId, resolvedTarget, pendingDirectLookup, resolved.format, "youtube")
-            }
-        }
+        lastNetworkFailureAtMs = 0L
 
         ytStream
-    }
-
-    private fun resolveTarget(videoId: String): TrackMatcher.Target? {
-        if (!isValidYouTubeVideoId(videoId)) return null
-        targetCache[videoId]?.let { return it }
-        if (YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) return null
-        YouTubeInnertubeResolver.resolve(videoId, region = userPreferencesManager.region)?.let { res ->
-            if (res.title.isNotBlank()) {
-                val t = TrackMatcher.Target(
-                    title = res.title,
-                    artist = res.artist,
-                    durationSec = res.durationSec
-                )
-                targetCache[videoId] = t
-                return t
-            }
-        }
-        if (YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) return null
-        return try {
-            BasicDownloader.ensureInitialized(context.cacheDir.resolve("newpipe_cache"))
-            val extractor = ServiceList.YouTube.getStreamExtractor(
-                "https://www.youtube.com/watch?v=$videoId"
-            )
-            extractor.fetchPage()
-            val t = TrackMatcher.Target(
-                title = extractor.name.orEmpty(),
-                artist = extractor.uploaderName.orEmpty(),
-                durationSec = runCatching { extractor.length.toInt() }.getOrNull()?.takeIf { it > 0 }
-            )
-            targetCache[videoId] = t
-            t
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun logQualitySource(videoId: String, source: String, codec: String?, extra: String?) {
@@ -1132,23 +1055,41 @@ class AudioStreamRepository @Inject constructor(
         else -> "stream"
     }
 
+    private val userInFlightIds = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /** Cancels in-flight user-initiated stream resolves for tracks superseded by [activeVideoId]. */
+    fun cancelSupersededUserResolves(activeVideoId: String?) {
+        val staleIds = userInFlightIds.filter { it != activeVideoId }
+        for (id in staleIds) {
+            userInFlightIds.remove(id)
+            inFlight.remove(id)?.cancel()
+            YouTubeInnertubeResolver.cancelResolve(id)
+        }
+    }
+
     private suspend fun resolveStreamUrl(
         videoId: String,
         downloadQuality: DownloadQuality? = null,
-        fromHalfOpenProbe: Boolean = false,
         previewCap: Int? = null,
-        isUserInitiated: Boolean = true,
+        isUserInitiated: Boolean,
     ): ResolvedYouTubeStream? {
-        if (!isValidYouTubeVideoId(videoId)) return null
+        if (activeFailureReason(videoId) != null) return null
+        if (!isUserInitiated && isNetworkFailureCooldownActive() && !inFlight.containsKey(videoId)) return null
         val candidates = if (downloadQuality != null) {
-            resolveOnceWithRetry(videoId, downloadQuality, fromHalfOpenProbe, isUserInitiated)
+            resolveOnceWithRetry(videoId, downloadQuality, isUserInitiated)
         } else {
             val created = cleanupScope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 val route = currentActiveNetworkHandle()
                 val quality = userPreferencesManager.effectiveAudioQuality
-                val result = withTimeoutOrNull(PREWARM_TIMEOUT_MS) {
-                    resolveOnceWithRetry(videoId, null, fromHalfOpenProbe, isUserInitiated)
-                }.orEmpty()
+                val timeoutMs = if (isUserInitiated) USER_RESOLVE_TIMEOUT_MS else PREWARM_TIMEOUT_MS
+                val timedOutOrResult = withTimeoutOrNull(timeoutMs) {
+                    resolveOnceWithRetry(videoId, null, isUserInitiated)
+                }
+                if (timedOutOrResult == null && isUserInitiated) {
+                    lastNetworkFailureAtMs = System.currentTimeMillis()
+                    recordTrackBlocked(videoId, StreamFailureReason.NETWORK_TIMEOUT)
+                }
+                val result = timedOutOrResult.orEmpty()
                 if (SelectionHelper.hasNetworkChanged(route, currentActiveNetworkHandle())) return@async emptyList()
                 if (result.isNotEmpty()) {
                     streamUrlCache[videoId] = CachedStream(result, quality, System.currentTimeMillis(), route)
@@ -1157,8 +1098,13 @@ class AudioStreamRepository @Inject constructor(
             }
             val existing = inFlight.putIfAbsent(videoId, created)
             if (existing == null) {
+                if (isUserInitiated) {
+                    userInFlightIds.add(videoId)
+                }
                 // A canceled prewarm waiter must not evict a resolution still needed by playback.
-                created.invokeOnCompletion { inFlight.remove(videoId, created) }
+                created.invokeOnCompletion {
+                    if (inFlight.remove(videoId, created) && isUserInitiated) userInFlightIds.remove(videoId)
+                }
                 created.await()
             } else {
                 created.cancel()
@@ -1176,22 +1122,20 @@ class AudioStreamRepository @Inject constructor(
 
     private suspend fun resolveOnceWithRetry(
         videoId: String,
-        downloadQuality: DownloadQuality? = null,
-        fromHalfOpenProbe: Boolean = false,
-        isUserInitiated: Boolean = true,
+        downloadQuality: DownloadQuality?,
+        isUserInitiated: Boolean,
     ): List<ResolvedYouTubeStream> {
         var lastError: Exception? = null
+        var innertubeBlockReason: StreamFailureReason? = null
         BasicDownloader.ensureInitialized(context.cacheDir.resolve("newpipe_cache"))
         val failedForTrack = failedStreamUrls[videoId] ?: emptySet()
-        val demotedForTrack = demotedFormats[videoId] ?: emptySet()
-        val demotedClientForTrack = demotedClients[videoId] ?: emptySet()
-        var innertubeFallback: List<ResolvedYouTubeStream>? = null
-        var innertubeBlockReason: StreamFailureReason? = null
-        var allowNewPipeOnBotCheck = true
-
-        // 1. Primary extraction via Innertube client rotation (direct audio URLs + HLS backup, zero PoToken/cipher cutoff)
         val preferMusicContainer = downloadQuality == DownloadQuality.STANDARD
-        val innertube = YouTubeInnertubeResolver.resolve(videoId, preferMusicContainer = preferMusicContainer, region = userPreferencesManager.region)
+        val resolveContext = currentCoroutineContext()
+        val innertube = YouTubeInnertubeResolver.resolve(
+            videoId, preferMusicContainer, userPreferencesManager.region,
+            isActive = { resolveContext.isActive },
+        )
+        resolveContext.ensureActive()
         if (innertube != null) {
             if (innertube.title.isNotBlank()) {
                 targetCache[videoId] = TrackMatcher.Target(
@@ -1201,28 +1145,18 @@ class AudioStreamRepository @Inject constructor(
                 )
             }
             if (innertube.candidates.isEmpty()) {
-                if (innertube.blockedStatus == YouTubeInnertubeResolver.STATUS_SESSION_EXPIRED) {
-                    recordTrackBlocked(videoId, StreamFailureReason.SESSION_EXPIRED, fromHalfOpenProbe)
-                    return emptyList()
-                }
-                val playabilityReason = classifyPlayability(innertube.blockedStatus, innertube.blockedReason)
-                if (playabilityReason != null) {
-                    // Rate limiting applies to this provider, not just this extractor.
-                    // Do not spend a bot-check fallback token or extend the wait for each queued skip.
-                    if (playabilityReason == StreamFailureReason.RATE_LIMITED) return emptyList()
-                    if (playabilityReason != StreamFailureReason.BOT_VERIFICATION) {
-                        recordTrackBlocked(videoId, playabilityReason, fromHalfOpenProbe)
-                        return emptyList()
-                    }
-                    innertubeBlockReason = playabilityReason
-                    lastError = NonRetryableStreamException(
-                        reason = playabilityReason,
-                        message = innertube.blockedReason ?: userMessageFor(playabilityReason),
-                    )
-                    // Always allow fallback extraction for user-initiated taps; keep background prewarms polite.
-                    allowNewPipeOnBotCheck = isUserInitiated || botBreaker.tryConsumeNewPipeBotFallback()
-                    if (!allowNewPipeOnBotCheck) {
-                        recordTrackBlocked(videoId, playabilityReason, fromHalfOpenProbe)
+                val reason = classifyPlayability(innertube.blockedStatus, innertube.blockedReason)
+                if (reason != null) {
+                    if (reason == StreamFailureReason.BOT_VERIFICATION && isUserInitiated) {
+                        // Allow the BravePipe/NewPipe watch-page fallback to try once before reporting bot-verification.
+                        innertubeBlockReason = reason
+                        lastError = NonRetryableStreamException(
+                            reason = reason,
+                            message = innertube.blockedReason ?: userMessageFor(reason),
+                        )
+                    } else {
+                        // 429 already has a provider deadline. A second timer would prolong it.
+                        if (reason != StreamFailureReason.RATE_LIMITED) recordTrackBlocked(videoId, reason)
                         return emptyList()
                     }
                 }
@@ -1306,27 +1240,21 @@ class AudioStreamRepository @Inject constructor(
                     }
                 }
             }
-            val hasPreferredNonDemoted = orderedInnertube.any {
-                it.url !in failedForTrack &&
-                    SelectionHelper.formatKey(it) !in demotedForTrack &&
-                    !SelectionHelper.isClientDemoted(SelectionHelper.extractClientTag(it.url), demotedClientForTrack)
-            }
-            if (hasPreferredNonDemoted) {
-                botBreaker.recordSuccess()
-                return orderedInnertube
-            }
-            if (orderedInnertube.any { it.url !in failedForTrack }) {
-                innertubeFallback = orderedInnertube
-            }
+            if (orderedInnertube.any { it.url !in failedForTrack }) return orderedInnertube
         }
 
-        // 2. Fallback extraction (one attempt per breaker window after an Innertube bot check).
-        val maxNewPipeAttempts = if (innertubeBlockReason != null) 1 else 2
+        // Only an inconclusive player response can reach the watch-page fallback.
+        val maxNewPipeAttempts = if (isUserInitiated) MAX_NEWPIPE_FALLBACK_ATTEMPTS else 1
         for (attempt in 0 until maxNewPipeAttempts) {
-            if (YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) return innertubeFallback.orEmpty()
+            resolveContext.ensureActive()
+            if (YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) {
+                return emptyList()
+            }
             try {
                 val extractedData = extractionGate.withLock {
-                    if (YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) return innertubeFallback.orEmpty()
+                    if (YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) {
+                        return emptyList()
+                    }
                     val extractor = ServiceList.YouTube.getStreamExtractor(
                         "https://www.youtube.com/watch?v=$videoId"
                     )
@@ -1348,7 +1276,7 @@ class AudioStreamRepository @Inject constructor(
                     val uploader = extractor.uploaderName.orEmpty()
                     ExtractionSnapshot(name, uploader, dur, audioOnly, muxedOnly, hls)
                 }
-
+                resolveContext.ensureActive()
                 val durationSec = extractedData.durationSec
                 targetCache[videoId] = TrackMatcher.Target(
                     title = extractedData.title,
@@ -1475,59 +1403,72 @@ class AudioStreamRepository @Inject constructor(
                 }
 
                 if (candidates.isNotEmpty()) {
-                    val verified = filterAndPrioritizeProbedCandidates(candidates.values.toList())
+                    val verified = filterAndPrioritizeProbedCandidates(
+                        videoId = videoId,
+                        candidates = candidates.values.filter { it.url !in failedForTrack },
+                    )
+                    resolveContext.ensureActive()
+                    if (YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) return emptyList()
                     if (verified.isNotEmpty()) {
-                        botBreaker.recordSuccess()
                         return verified
                     }
                 }
                 lastError = lastError ?: IllegalStateException("No usable audio stream in response for $videoId")
+            } catch (e: LinkageError) {
+                // Convert third-party extractor/Rhino linkage errors
+                // into IOException so ExoPlayer's loader thread fails the track instead of crashing.
+                val wrapped = java.io.IOException("Extractor cannot run on this device: $e", e)
+                lastError = wrapped
+                ObsidianLog.w(TAG, "Extractor linkage failure for $videoId: ${e.javaClass.name}: ${e.message}")
+                break
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                resolveContext.ensureActive()
                 lastError = e
-                val classified = classifyYouTubeError(e)
-                if (classified == StreamFailureReason.RATE_LIMITED) {
-                    YouTubeInnertubeResolver.recordPlaybackRateLimit(null)
-                    return innertubeFallback.orEmpty()
-                }
-                if (classified != null) {
-                    // Keep the more precise failure reported by InnerTube; the fallback extractor
-                    // often collapses every anonymous denial into a generic error.
-                    if (innertubeBlockReason == null ||
-                        (innertubeBlockReason != StreamFailureReason.BOT_VERIFICATION &&
-                            innertubeBlockReason != StreamFailureReason.RATE_LIMITED)
-                    ) {
-                        innertubeBlockReason = classified
+                val reason = classifyYouTubeError(e)
+                if (reason == StreamFailureReason.RATE_LIMITED) {
+                    if (!YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) {
+                        val rejection = generateSequence<Throwable>(e) { it.cause }.take(8)
+                            .filterIsInstance<BasicDownloader.RateLimitedException>().firstOrNull()
+                        YouTubeInnertubeResolver.recordPlaybackRateLimit(rejection?.retryAfter)
                     }
-                    recordTrackBlocked(videoId, innertubeBlockReason ?: classified, fromHalfOpenProbe)
+                    return emptyList()
                 }
-                if (isPermanentYouTubeError(e)) break
+                if (reason != null && (reason != StreamFailureReason.NETWORK_TIMEOUT || attempt + 1 == maxNewPipeAttempts)) {
+                    if (isNetworkFailure(reason)) lastNetworkFailureAtMs = System.currentTimeMillis()
+                    if (isPermanentYouTubeError(e) || attempt + 1 == maxNewPipeAttempts) {
+                        recordTrackBlocked(videoId, innertubeBlockReason ?: reason)
+                        return emptyList()
+                    }
+                }
             }
             if (attempt + 1 < maxNewPipeAttempts) {
-                kotlinx.coroutines.delay(350L)
+                // Linear backoff: 1s, 2s.
+                kotlinx.coroutines.delay(NEWPIPE_RETRY_DELAY_MS * (attempt + 1))
             }
         }
-        val terminalReason = activeFailureReason(videoId)
-        if (terminalReason != null && !terminalReason.isCooldownOnly) {
-            lastError?.let { ObsidianLog.w(TAG, "Stream resolve blocked (${terminalReason.name}): ${ObsidianLog.describe(it)}") }
-            return emptyList()
+        lastError?.let { ObsidianLog.w(TAG, "Stream extraction failed: ${ObsidianLog.describe(it)}") }
+        if (!YouTubeInnertubeResolver.isPlaybackRequestRateLimited()) {
+            recordTrackBlocked(videoId, innertubeBlockReason ?: StreamFailureReason.EXTRACT_COOLDOWN)
         }
-        lastError?.let { ObsidianLog.w(TAG, "Stream resolve failed after retry: ${ObsidianLog.describe(it)}") }
-        val finalError = lastError
-        if (innertubeFallback == null && finalError != null) {
-            val fallbackReason = innertubeBlockReason
-                ?: (finalError as? NonRetryableStreamException)?.reason
-                ?: StreamFailureReason.EXTRACT_COOLDOWN
-            recordTrackBlocked(videoId, fallbackReason, fromHalfOpenProbe)
-        }
-        return innertubeFallback ?: emptyList()
+        return emptyList()
     }
 
-    private fun isPermanentYouTubeError(e: Exception): Boolean =
-        e is org.schabi.newpipe.extractor.exceptions.ParsingException ||
+    private fun isPermanentYouTubeError(e: Exception): Boolean {
+        if (e is org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException ||
+            e is org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException ||
+            e is org.schabi.newpipe.extractor.exceptions.UnsupportedContentInCountryException ||
+            e is org.schabi.newpipe.extractor.exceptions.PaidContentException ||
+            e is org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException ||
+            e is org.schabi.newpipe.extractor.exceptions.PrivateContentException ||
+            e is org.schabi.newpipe.extractor.exceptions.AccountTerminatedException ||
+            e is org.schabi.newpipe.extractor.exceptions.SoundCloudGoPlusContentException ||
             e is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException ||
-            e is org.schabi.newpipe.extractor.exceptions.ReCaptchaException ||
-            classifyYouTubeError(e) != null
+            e is org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+        ) return true
+        val classified = classifyYouTubeError(e)
+        return classified != null && classified != StreamFailureReason.NETWORK_TIMEOUT
+    }
 
     private fun buildLocalSourceStream(videoId: String, resolvedLocalUri: String): SourceStream? {
         val isContentUri = resolvedLocalUri.startsWith("content://")
@@ -1634,7 +1575,6 @@ class AudioStreamRepository @Inject constructor(
         if (videoId.isBlank()) return
         if (!failedUrl.isNullOrBlank()) {
             QualityUpgrade.clearUnappliedUpgrade(videoId, failedUrl)
-            SourceResolver.reportHostHttpFailure(failedUrl, null)
             synchronized(failedStreamUrls) {
                 val urls = failedStreamUrls.getOrPut(videoId) {
                     java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -1681,10 +1621,12 @@ class AudioStreamRepository @Inject constructor(
     )
 
     private fun filterAndPrioritizeProbedCandidates(
+        videoId: String,
         candidates: List<ResolvedYouTubeStream>,
     ): List<ResolvedYouTubeStream> {
         if (!StreamHealthProber.enabled || candidates.isEmpty()) return candidates
-        val rejected = HashSet<String>()
+        val refused = HashSet<String>()
+        var sawUnreachable = false
         var working: ResolvedYouTubeStream? = null
         // Probe up to 3 diverse candidates (primary, alternate codec, HLS) before rejecting.
         val toProbe = buildList {
@@ -1699,22 +1641,39 @@ class AudioStreamRepository @Inject constructor(
         }
         for (cand in toProbe) {
             when (StreamHealthProber.probe(cand.url, cand.headers, isHls = cand.isHls, allowVideoMime = true)) {
+                StreamHealthProber.Verdict.RATE_LIMITED -> return emptyList()
                 StreamHealthProber.Verdict.OK -> {
                     working = cand
                     break
                 }
-                StreamHealthProber.Verdict.REFUSED,
+                StreamHealthProber.Verdict.REFUSED -> {
+                    refused += cand.url
+                    YouTubeInnertubeResolver.clientTagOfStreamUrl(cand.url)?.let { clientTag ->
+                        YouTubeInnertubeResolver.excludeClientForTrack(videoId, clientTag)
+                    }
+                    markStreamFailed(
+                        videoId = videoId,
+                        failedUrl = cand.url,
+                        demoteCodec = true,
+                        demoteClient = true,
+                    )
+                }
                 StreamHealthProber.Verdict.UNREACHABLE -> {
-                    rejected += cand.url
+                    sawUnreachable = true
+                    break
                 }
             }
         }
-        val winner = working ?: return emptyList()
-        val dropUnprobedProgressive = winner.isHls && rejected.isNotEmpty()
+        val winner = working ?: return if (sawUnreachable) {
+            candidates.filter { it.url !in refused }
+        } else {
+            emptyList()
+        }
+        val dropUnprobedProgressive = winner.isHls && refused.isNotEmpty()
         return buildList {
             add(winner)
             candidates.forEach {
-                if (it !== winner && it.url !in rejected && (!dropUnprobedProgressive || it.isHls)) {
+                if (it !== winner && it.url !in refused && (!dropUnprobedProgressive || it.isHls)) {
                     add(it)
                 }
             }
@@ -1769,15 +1728,7 @@ class AudioStreamRepository @Inject constructor(
         demotedFormats.clear()
         demotedClients.clear()
         blockedTracks.clear()
-        botBreaker.reset()
-        YouTubeInnertubeResolver.onSessionChanged()
-    }
-
-    fun clearFailures(videoId: String) {
-        failedStreamUrls.remove(videoId)?.clear()
-        demotedFormats.remove(videoId)?.clear()
-        demotedClients.remove(videoId)?.clear()
-        blockedTracks.remove(videoId)
+        StreamChoice.clear()
     }
 
     fun markLocalFileUnplayable(videoId: String) {
@@ -1807,7 +1758,6 @@ class AudioStreamRepository @Inject constructor(
         demotedFormats.clear()
         demotedClients.clear()
         blockedTracks.clear()
-        botBreaker.reset()
         targetCache.clear()
         lastUpgradeServeLogs.clear()
         StreamChoice.clear()
@@ -1827,6 +1777,15 @@ class AudioStreamRepository @Inject constructor(
         cm?.activeNetwork?.networkHandle
     } catch (_: Exception) {
         null
+    }
+
+    private suspend fun awaitNetworkDuringHandover(maxWaitMs: Long = 500L, stepMs: Long = 100L): Boolean {
+        val deadlineMs = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadlineMs) {
+            kotlinx.coroutines.delay(stepMs)
+            if (isNetworkConnected()) return true
+        }
+        return isNetworkConnected()
     }
 
     private fun isNetworkConnected(): Boolean {

@@ -277,8 +277,14 @@ class AutomixBulletproofTransitionTest {
     }
 
     @Test
-    fun testStandbyHoldTimeoutScalesForNetworkBufferingAndReleasesOnRetryOrExhaustion() {
-        assertTrue(CrossfadeEngine.STANDBY_END_HOLD_TIMEOUT_MS >= 4_000L)
+    fun standbyHoldIsBriefAndReleasesOnRetryOrExhaustion() {
+        // The long preparation window runs before the track ends. The hold caps silence after it ends.
+        assertEquals(1_200L, CrossfadeEngine.STANDBY_END_HOLD_TIMEOUT_MS)
+        assertFalse(CrossfadeEngine.shouldHoldActiveAtEndForStandby(
+            isTimingReady = true, isStandbyReady = false, nextMediaId = "next_123",
+            failedStandbyRetryId = null, failedStandbyRetryCount = 0,
+            failedStandbyExhaustedId = null, hasStandbyError = true,
+        ))
         assertTrue(
             "Must hold active at track end while fresh standby buffers",
             CrossfadeEngine.shouldHoldActiveAtEndForStandby(
@@ -318,55 +324,81 @@ class AutomixBulletproofTransitionTest {
     }
 
     @Test
-    fun testHotSwapWaitAbortsDeadStallsAt10sAndExtendsActiveProgressUpTo26s() {
-        // Dead socket with zero buffered bytes aborts early at 10s instead of spinning for 18s
+    fun testHotSwapWaitAbortsDeadStallsAt22sAndExtendsActiveProgressUpTo40s() {
+        // Slow-starting 900-2900 kbps FLAC/ALAC stream with zero buffered bytes stays alive past 10s up to 22s
         assertTrue(
             CrossfadeEngine.shouldContinueHotSwapWait(
-                elapsedMs = 9_500L,
-                baseBudgetMs = 18_000L,
-                maxExtendedBudgetMs = 26_000L,
-                sinceLastProgressMs = 9_500L,
+                elapsedMs = 15_000L,
+                baseBudgetMs = 28_000L,
+                maxExtendedBudgetMs = 40_000L,
+                sinceLastProgressMs = 15_000L,
                 hasBufferedProgress = false,
             )
         )
+        assertTrue(
+            CrossfadeEngine.shouldContinueHotSwapWait(
+                elapsedMs = 21_500L,
+                baseBudgetMs = 28_000L,
+                maxExtendedBudgetMs = 40_000L,
+                sinceLastProgressMs = 21_500L,
+                hasBufferedProgress = false,
+            )
+        )
+        // Truly dead socket with zero buffered bytes aborts at 22s instead of spinning for 28s
         assertFalse(
             CrossfadeEngine.shouldContinueHotSwapWait(
-                elapsedMs = 10_000L,
-                baseBudgetMs = 18_000L,
-                maxExtendedBudgetMs = 26_000L,
-                sinceLastProgressMs = 10_000L,
+                elapsedMs = 22_000L,
+                baseBudgetMs = 28_000L,
+                maxExtendedBudgetMs = 40_000L,
+                sinceLastProgressMs = 22_000L,
                 hasBufferedProgress = false,
             )
         )
 
-        // Actively buffering slow Hi-Res FLAC extends past 18s up to 26s while progress keeps advancing
+        // Actively buffering slow Hi-Res FLAC extends past 28s up to 40s while progress keeps advancing
         assertTrue(
             CrossfadeEngine.shouldContinueHotSwapWait(
-                elapsedMs = 20_000L,
-                baseBudgetMs = 18_000L,
-                maxExtendedBudgetMs = 26_000L,
-                sinceLastProgressMs = 1_500L,
+                elapsedMs = 32_000L,
+                baseBudgetMs = 28_000L,
+                maxExtendedBudgetMs = 40_000L,
+                sinceLastProgressMs = 6_000L,
                 hasBufferedProgress = true,
             )
         )
-        // Stops if progress stalls past 18s or exceeds 26s hard cap
+        // Stops if progress stalls past 8s tolerance or exceeds 40s hard cap
         assertFalse(
             CrossfadeEngine.shouldContinueHotSwapWait(
-                elapsedMs = 20_000L,
-                baseBudgetMs = 18_000L,
-                maxExtendedBudgetMs = 26_000L,
-                sinceLastProgressMs = 4_500L,
+                elapsedMs = 32_000L,
+                baseBudgetMs = 28_000L,
+                maxExtendedBudgetMs = 40_000L,
+                sinceLastProgressMs = 8_500L,
                 hasBufferedProgress = true,
             )
         )
         assertFalse(
             CrossfadeEngine.shouldContinueHotSwapWait(
-                elapsedMs = 26_000L,
-                baseBudgetMs = 18_000L,
-                maxExtendedBudgetMs = 26_000L,
+                elapsedMs = 40_000L,
+                baseBudgetMs = 28_000L,
+                maxExtendedBudgetMs = 40_000L,
                 sinceLastProgressMs = 200L,
                 hasBufferedProgress = true,
             )
+        )
+    }
+
+    @Test
+    fun testHotSwapAuditionOutcomeDistinguishesTimeoutFromRealError() {
+        assertEquals(
+            CrossfadeEngine.HotSwapOutcome.ABORTED_NO_ERROR,
+            CrossfadeEngine.resolveHotSwapAuditionOutcome(trackChangedOrYielded = true, hadStandbyError = false),
+        )
+        assertEquals(
+            CrossfadeEngine.HotSwapOutcome.FAILED_STREAM,
+            CrossfadeEngine.resolveHotSwapAuditionOutcome(trackChangedOrYielded = false, hadStandbyError = true),
+        )
+        assertEquals(
+            CrossfadeEngine.HotSwapOutcome.AUDITION_TIMEOUT,
+            CrossfadeEngine.resolveHotSwapAuditionOutcome(trackChangedOrYielded = false, hadStandbyError = false),
         )
     }
 

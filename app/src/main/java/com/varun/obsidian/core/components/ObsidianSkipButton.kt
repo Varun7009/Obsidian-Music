@@ -89,7 +89,10 @@ fun ObsidianSkipButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        // Inner Box has width = iconSize. Zero clipToBounds so arrows scale cleanly without cutout edge.
+        // Inner Box keeps physical LTR coordinates so conveyor triangles align identically in RTL locales.
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+        ) {
         Box(
             modifier = Modifier.size(width = iconSize, height = triangleHeight),
             contentAlignment = Alignment.CenterStart
@@ -261,6 +264,7 @@ fun ObsidianSkipButton(
                     }
                 }
             }
+        }
         }
     }
 }

@@ -65,3 +65,23 @@ target_link_options(obsidian_flac PRIVATE
     -Wl,-z,max-page-size=16384
     -Wl,-z,common-page-size=16384
 )
+
+
+# Optional official Discord Social SDK. Android's AAR exports all four ABIs
+# through Prefab and is built for Android NDK 27. The original FLAC target
+# above remains unchanged; only the presence bridge needs C++20.
+option(OBSIDIAN_DISCORD_SDK_INCLUDED "Build the official Discord presence bridge" OFF)
+if(OBSIDIAN_DISCORD_SDK_INCLUDED)
+    enable_language(CXX)
+    find_package(discord_partner_sdk REQUIRED CONFIG)
+    add_library(obsidian_discord SHARED discord_bridge.cpp)
+    target_compile_features(obsidian_discord PRIVATE cxx_std_20)
+    target_link_libraries(obsidian_discord PRIVATE
+        discord_partner_sdk::discord_partner_sdk
+        log
+    )
+    target_link_options(obsidian_discord PRIVATE
+        -Wl,-z,max-page-size=16384
+        -Wl,-z,common-page-size=16384
+    )
+endif()

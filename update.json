@@ -1,36 +1,52 @@
 {
-  "versionCode": 18,
-  "versionName": "3.5.4",
-  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/V3.5.4/ObsidianMusic-v3.5.4.apk",
-  "sha256": "3eb72de85ca6626ff8292c1b1d13ad3fa57719dc21fb89f40664bd680bde3b39",
-  "size": "79.1 MB",
-  "releaseDate": "23 December 2026",
+  "versionCode": 19,
+  "versionName": "3.5.5",
+  "downloadUrl": "https://github.com/Varun7009/Obsidian-Music/releases/download/v3.5.5/ObsidianMusic-3.5.5.apk",
+  "sha256": "74fdc2f39c5cae797b42bc9415cb1401b76fe9ad768bfb30bf315bfd09c8ee2c",
+  "size": "113.7 MB",
+  "releaseDate": "2 January 2027",
   "bannerUrl": "https://raw.githubusercontent.com/Varun7009/Obsidian-Music/main/Banner/Update.png",
   "changelog": [
     {
-      "title": "Android Auto Support",
-      "description": "Browse your library, search, resume playback, like tracks, and cycle repeat mode directly from your car display."
+      "title": "Discord & Listen Together",
+      "description": "Connect your Discord account for Rich Presence and listen in sync with friends using Listen Together rooms."
     },
     {
-      "title": "Instagram Stories & Reels Sharing",
-      "description": "Share song clips directly to Instagram Stories and Reels from the Discover page, with optional 8D and reverb audio effects."
+      "title": "Enhanced 8D & Reverb (Multi-Device Sync)",
+      "description": "Upgraded 8D audio and reverb controls with multi-device profile syncing across connected audio outputs."
     },
     {
-      "title": "8D Audio & Reverb Effects",
-      "description": "Added smooth 360° 8D audio rotation with speed control, customizable stereo Freeverb presets and sliders, mini Reset buttons, and full Android Auto support."
+      "title": "New Vinyl Player Style (PR #78)",
+      "description": "Added an optional spinning Vinyl Player mode for Now Playing artwork with visibility-aware animation and cached drawing. Thanks to @kevalGothi."
     },
     {
-      "title": "Light Mode & Mini-Player",
-      "description": "Introduced a fresh Light Mode across the app along with a refined, smoothly animated mini-player style."
+      "title": "Library Playlist Reordering (PR #77)",
+      "description": "Set and keep a custom song order inside your playlists. Thanks to @stbr99."
     },
     {
-      "title": "Playback & Download Fixes",
-      "description": "Improved offline-first download playback, stream fallback handling, online vs. local playlist separation, Audio Pipeline accuracy, and overall stability."
+      "title": "Real Equalizer State in Audio Pipeline (PR #80)",
+      "description": "The Audio Pipeline panel now reflects the real DSP and equalizer attach state, aligning DBFB, Analog Bass, and Bit-Exactness indicators. Thanks to @UrAvgEngineer."
     },
     {
-      "title": "Improved In-App Updater",
-      "description": "Hardened self-updates with trusted release URL, SHA-256 checksum, and signing certificate verification."
+      "title": "Local Folders, Quality Badge & UI Fixes (PR #89)",
+      "description": "Direct-only folder listing with subfolder SAF import and persistent permissions, accurate quality badges after auto-advance and swaps, live play/pause preservation on hot-swaps, RTL dock & morph fixes, lyrics Back button and portrait inset, non-squashed playlist Sync button, readable mood cards, missing queue cover placeholder, and singular/plural counts. Thanks to @tomerbasat10-debug."
+    },
+    {
+      "title": "Fixed Discover & Instagram Sharing",
+      "description": "Resolved issues affecting Discover playback and Instagram story/reel sharing."
+    },
+    {
+      "title": "Faster Playback Loading",
+      "description": "Streamlined stream resolution and handoff so tracks begin playing faster, with improved resilience and stability."
+    },
+    {
+      "title": "Animated Art & Full-Screen Player UI Fixes",
+      "description": "Polished animated artwork rendering, full-screen player transitions, and overall bug fixes and stability improvements."
+    },
+    {
+      "title": "Previous Release Credit — Android Auto (PR #73, v3.5.4)",
+      "description": "Added full Android Auto browsing, search, playback, likes, and repeat controls. Thanks to @prathamtagad."
     }
   ],
-  "additionalNotes": "If you run into any playback or app issues, please download your local logs and share them in our Telegram group (t.me/obsidianmusichelp) or open an issue on GitHub (github.com/Varun7009/Obsidian-Music/issues)."
+  "additionalNotes": "Contributors for v3.5.5 (and v3.5.4): @prathamtagad (#73), @stbr99 (#77), @kevalGothi (#78), @UrAvgEngineer (#80), and @tomerbasat10-debug (#89). If you run into any issues, share your local logs in our Telegram group (t.me/obsidianmusichelp) or open an issue on GitHub (github.com/Varun7009/Obsidian-Music/issues)."
 }

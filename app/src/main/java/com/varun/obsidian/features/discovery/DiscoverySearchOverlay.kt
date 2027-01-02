@@ -310,7 +310,7 @@ private fun SearchInput(
             return@LaunchedEffect
         }
         when (val current = state) {
-            is VoiceSearchState.Listening -> if (current.partialText.isNotBlank()) onQueryChange(current.partialText)
+            // Wait for final speech result before firing YouTube song searches (avoid spamming per partial word).
             is VoiceSearchState.Success -> { onSubmit(current.text); voice.reset() }
             is VoiceSearchState.Error -> { onNotice(current.message); voice.reset() }
             else -> Unit

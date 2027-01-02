@@ -215,7 +215,12 @@ object AudioCache {
      * Returns `false` if the cache entry already belongs to the opposite container origin
      * (and schedules a safe unlocked discard instead of overwriting the origin tag).
      */
-    fun recordServed(dataSpec: DataSpec, resolvedUrl: String, isAlternative: Boolean): Boolean {
+    fun recordServed(
+        dataSpec: DataSpec,
+        resolvedUrl: String,
+        isAlternative: Boolean,
+        markDirtyOnMismatch: Boolean = true,
+    ): Boolean {
         val activeCache = cache ?: return true
         if (StreamContainer.isManifest(resolvedUrl)) return true
         if (resolvedUrl.startsWith("file:") || resolvedUrl.startsWith("content:")) return true
@@ -224,8 +229,12 @@ object AudioCache {
         val incomingOrigin = if (isAlternative) Origin.ALT else Origin.YOUTUBE
         val existingOrigin = originOf(key)
         if (existingOrigin != null && existingOrigin != incomingOrigin) {
-            ObsidianLog.w(TAG, "Origin mismatch on cache key $key (existing=$existingOrigin, incoming=$incomingOrigin); scheduling discard")
-            requestDirtyDiscard(key)
+            if (markDirtyOnMismatch) {
+                ObsidianLog.w(TAG, "Origin mismatch on cache key $key (existing=$existingOrigin, incoming=$incomingOrigin); scheduling discard")
+                requestDirtyDiscard(key)
+            } else {
+                ObsidianLog.d(TAG, "Origin mismatch on cache key $key (existing=$existingOrigin, incoming=$incomingOrigin); routing to isolated bucket")
+            }
             return false
         }
         val originValue = if (isAlternative) ORIGIN_ALT else ORIGIN_YOUTUBE

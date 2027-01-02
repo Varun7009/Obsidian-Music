@@ -47,7 +47,7 @@ data class TrackLinks(
 )
 
 private val variantTags = Regex(
-    """(?i)\((?:feat\..*?|ft\..*?|remix|remastered|re-recorded|live|acoustic|instrumental|sped up|slowed(?: \+ reverb)?|radio edit|extended mix|karaoke|cover)\)|\[feat\..*?]|- topic|official video|official audio|lyrics|hq|4k"""
+    """(?i)\((?:feat\..*?|ft\..*?)\)|\[(?:feat\..*?|ft\..*?)]|- topic|\b(?:official video|official audio|lyrics|hq|4k)\b"""
 )
 private val nonRecordingCharacters = Regex("""[^\p{L}\p{M}\p{N}]""")
 private val topicSuffix = Regex("(?i) - topic$")

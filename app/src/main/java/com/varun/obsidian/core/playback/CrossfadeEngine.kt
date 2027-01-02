@@ -2,6 +2,7 @@ package com.varun.obsidian.core.playback
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -43,6 +44,7 @@ class CrossfadeEngine(
     private val onReplayManifest: ((player: Player, item: MediaItem, uri: android.net.Uri?, positionMs: Long, required: ManifestTypeRequired?) -> Boolean)? = null,
     private val onSessionPlayerSwitch: ((Player) -> Unit)? = null,
     private val onCacheOriginMismatch: ((player: Player, item: MediaItem, uri: android.net.Uri?, mismatch: CacheOriginMismatchReopen) -> Boolean)? = null,
+    private val audioOutputSnapshotProvider: ((ExoPlayer) -> StandbyAudioOutputSnapshot?)? = null,
 ) {
     private class Render(
         val style: TransitionStyle = TransitionStyle.EQUAL_POWER,
@@ -115,7 +117,7 @@ class CrossfadeEngine(
 
     val automixPlanner = AutomixPlanner()
     val isTransitionEnabled: Boolean
-        get() = userPreferencesManager.automixEnabled || userPreferencesManager.crossfadeEnabled
+        get() = !suppressedForListenTogether && (userPreferencesManager.automixEnabled || userPreferencesManager.crossfadeEnabled)
     private val dynamicMix: Boolean
         get() = userPreferencesManager.automixEnabled && userPreferencesManager.automixAnalysisEnabled
     private val timedFadeSeconds: Int
@@ -124,10 +126,80 @@ class CrossfadeEngine(
 
     private data class Cue(
         val outgoing: String?, val incoming: String, val duration: Long,
-        val dynamic: Boolean, val seconds: Int, val plan: AutomixPlan
+        val dynamic: Boolean, val seconds: Int, val plan: AutomixPlan,
+        val analyzed: Boolean = false,
     )
     private var cue: Cue? = null
+    private var cueAnalysisJob: Job? = null
+    private var cueAnalysisKey: String? = null
     private var nextCheckMs = 250L
+
+    private fun itemDurationMsOf(item: MediaItem): Long =
+        item.mediaMetadata.extras?.getLong("duration")?.takeIf { it > 0L }
+            ?: (item.localConfiguration?.uri?.getQueryParameter("d")?.toLongOrNull()?.times(1000L))
+            ?: 0L
+
+    private fun transitionWindowFor(plan: AutomixPlan, duration: Long): ClosedFloatingPointRange<Float>? =
+        if (!plan.blocked && duration > 0L && plan.transitionEndMs > plan.transitionStartMs) {
+            (plan.transitionStartMs.toFloat() / duration)..(plan.transitionEndMs.toFloat() / duration)
+        } else null
+
+    private fun ensureCueAnalyzed(
+        active: ExoPlayer,
+        nextIndex: Int,
+        currentId: String?,
+        nextMediaId: String,
+        duration: Long,
+        position: Long,
+        seconds: Int,
+    ) {
+        val analyzer = trackAnalyzer ?: return
+        if (currentId.isNullOrBlank() || duration <= 0L || nextIndex !in 0 until active.mediaItemCount) return
+        val existing = cue
+        if (existing != null && existing.analyzed && existing.dynamic &&
+            existing.outgoing == currentId && existing.incoming == nextMediaId &&
+            existing.duration == duration && existing.seconds == seconds
+        ) return
+        val key = "$currentId|$nextMediaId|$duration|$seconds"
+        if (cueAnalysisKey == key && cueAnalysisJob?.isActive == true) return
+        cueAnalysisJob?.cancel()
+        cueAnalysisKey = key
+        val nextDurationMs = itemDurationMsOf(active.getMediaItemAt(nextIndex))
+        cueAnalysisJob = scope.launch {
+            val analyzedPlan = withContext(automixPlanner.analysisDispatcher) {
+                val curAnalysis = analyzer.analysisFor(currentId, duration)
+                val nxtAnalysis = analyzer.analysisFor(nextMediaId, nextDurationMs)
+                automixPlanner.planTransition(
+                    durationMs = duration,
+                    positionMs = position,
+                    currentTrackId = currentId,
+                    nextTrackId = nextMediaId,
+                    analysisEnabled = true,
+                    customTransitionSec = seconds,
+                    currentAnalysis = curAnalysis,
+                    nextAnalysis = nxtAnalysis,
+                )
+            }
+            if (active !== activePlayer || !dynamicMix || isCrossfading || isHotSwapping) return@launch
+            if (active.currentMediaItem?.mediaId != currentId) return@launch
+            if (active.duration != duration || timedFadeSeconds != seconds) return@launch
+            val timeline = active.currentTimeline
+            val curNextIndex = if (!timeline.isEmpty) {
+                timeline.getNextWindowIndex(active.currentMediaItemIndex, active.repeatMode, active.shuffleModeEnabled)
+            } else {
+                androidx.media3.common.C.INDEX_UNSET
+            }
+            if (curNextIndex == androidx.media3.common.C.INDEX_UNSET || active.getMediaItemAt(curNextIndex).mediaId != nextMediaId) return@launch
+            val currentCue = cue
+            if (currentCue != null && currentCue.analyzed && currentCue.outgoing == currentId &&
+                currentCue.incoming == nextMediaId && currentCue.duration == duration &&
+                active.currentPosition >= currentCue.plan.transitionStartMs
+            ) return@launch
+            val updated = Cue(currentId, nextMediaId, duration, true, seconds, analyzedPlan, analyzed = true)
+            cue = updated
+            crossfadeCoordinator?.setTransitionWindow(transitionWindowFor(analyzedPlan, duration))
+        }
+    }
 
     val isCrossfadingState: Boolean
         get() = isCrossfading
@@ -157,6 +229,7 @@ class CrossfadeEngine(
     @Volatile private var activeResolveMediaId: String? = null
     private var standbyPreparedCueMs: Long = 0L
     private var standbyHoldStartedAtMs: Long = 0L
+    @Volatile private var standbyPrepareBaseline: StandbyAudioOutputSnapshot? = null
     @Volatile private var pausedAtEndBySentinel = false
     private var failedStandbyRetryId: String? = null
     private var failedStandbyRetryCount: Int = 0
@@ -281,10 +354,98 @@ class CrossfadeEngine(
         failedStandbyExhaustedId = null
     }
 
+    private fun rejectUnsupportedStandby(
+        failedId: String?,
+        reason: String,
+        tracks: List<AudioTrackSummary>,
+        fallbackEligible: Boolean = true,
+    ) {
+        val standby = standbyPlayer
+        val failedUri = standby?.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+        val lastServedUrl = failedId?.takeIf { it.isNotBlank() }?.let(StreamContainer::lastServedUrl)
+        val servedUrl = lastServedUrl ?: failedUri
+        Log.w(
+            TAG,
+            "Rejecting standby for $failedId (reason=$reason tracks=${formatAudioTrackSummaries(tracks)}); " +
+                "preventing transition into silent deck"
+        )
+        preparingMediaId = null
+        standbyPrepared = false
+        standbyPrepareBaseline = null
+        standby?.let { p ->
+            p.volume = 0f
+            p.stop()
+            p.clearMediaItems()
+        }
+
+        val canFallbackToOriginal = fallbackEligible &&
+            !failedId.isNullOrBlank() &&
+            failedStandbyFallbackToYouTubeId != failedId &&
+            !PlaybackFallback.shouldSkipFallback(failedId, servedUrl)
+
+        if (canFallbackToOriginal) {
+            val id = failedId!!
+            val priorCount = if (failedStandbyRetryId == id) failedStandbyRetryCount else 0
+            com.varun.obsidian.core.sources.SourceResolver.rejectCandidateStream(
+                mediaId = id,
+                streamUrl = lastServedUrl,
+                reason = reason,
+            )
+            audioStreamRepository?.markStreamFailed(
+                videoId = id,
+                failedUrl = lastServedUrl,
+                demoteCodec = true,
+            )
+            if (lastServedUrl != null) {
+                QualityUpgrade.clearUnappliedUpgrade(id, lastServedUrl)
+            }
+            QualityUpgrade.clear(id)
+            QualityUpgrade.refuseUpgrades(id)
+            QualityUpgrade.recordAuditionCooldown(id, STANDBY_UNSUPPORTED_COOLDOWN_MS)
+            StreamContainer.clear(id)
+            failedStandbyFallbackToYouTubeId = id
+            failedStandbyRetryId = id
+            failedStandbyRetryCount = priorCount + 1
+            standbyMediaId = null
+            if (isTransitionEnabled && !isCrossfading && !isHotSwapping) {
+                Log.i(TAG, "Re-preparing standby for $id using Original Audio fallback")
+                scheduleStandbyPrepare()
+            }
+            return
+        }
+
+        if (!failedId.isNullOrBlank()) {
+            failedStandbyExhaustedId = failedId
+        }
+        standbyMediaId = null
+        val active = activePlayer
+        if (!isCrossfading && active != null && active.pauseAtEndOfMediaItems) {
+            active.pauseAtEndOfMediaItems = false
+            standbyHoldStartedAtMs = 0L
+            if (pausedAtEndBySentinel ||
+                (active.playWhenReady && active.playbackState == Player.STATE_ENDED)
+            ) {
+                advancePastCurrentTrack()
+            }
+        }
+    }
+
     private val standbyPlayerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 if (isHotSwapping) return
+                val standby = standbyPlayer
+                if (standby != null) {
+                    val tracks = extractAudioTrackSummaries(standby)
+                    if (!hasSelectedSupportedAudioTrack(tracks)) {
+                        rejectUnsupportedStandby(
+                            failedId = standbyMediaId ?: standby.currentMediaItem?.mediaId,
+                            reason = "no_supported_audio_track_on_ready",
+                            tracks = tracks,
+                        )
+                        return
+                    }
+                }
                 preparingMediaId = null
                 standbyPrepared = true
                 standbyHoldStartedAtMs = 0L
@@ -349,23 +510,25 @@ class CrossfadeEngine(
                 p.stop()
                 p.clearMediaItems()
             }
+            val servedUrl = lastServedUrl ?: failedUriString
+            val servedIsNativeYouTube = servedUrl.contains("googlevideo.com", ignoreCase = true)
             val isAlternativeOrUpgraded = !failedId.isNullOrBlank() &&
+                !servedIsNativeYouTube &&
                 !PlaybackFallback.shouldSkipFallback(failedId, failedUriString) && (
-                    PlaybackFallback.isAlternative(failedUriString, failedId) ||
-                    failedUriString.contains("q=hifi") ||
-                    com.varun.obsidian.core.sources.NerdStats.isLosslessFileUri(failedUriString) ||
-                    QualityUpgrade.forcedStream(failedId) != null
-                )
+                    PlaybackFallback.isAlternative(servedUrl, failedId) ||
+                        StreamContainer.isAlternative(failedId, servedUrl) ||
+                        failedUriString.contains("q=hifi") ||
+                        com.varun.obsidian.core.sources.NerdStats.isLosslessFileUri(servedUrl) ||
+                        QualityUpgrade.forcedStream(failedId) != null
+                    )
             val priorCount = if (!failedId.isNullOrBlank() && failedStandbyRetryId == failedId) {
                 failedStandbyRetryCount
             } else {
                 0
             }
-            val isNonRetryableStreamError = generateSequence<Throwable>(error) { it.cause }
+            val isNonRetryableStreamError = httpStatus == 429 || generateSequence<Throwable>(error) { it.cause }
                 .take(12)
-                .any { it is AudioStreamRepository.NonRetryableStreamException } ||
-                (!failedId.isNullOrBlank() &&
-                    audioStreamRepository?.activeFailureReason(failedId) != null)
+                .any { it is AudioStreamRepository.NonRetryableStreamException }
             val policy = resolveStandbyErrorPolicy(
                 failedId = failedId,
                 priorRetryCount = priorCount,
@@ -376,23 +539,26 @@ class CrossfadeEngine(
             )
             if (policy.shouldMarkStreamFailed && !failedId.isNullOrBlank()) {
                 val isHttpReject = httpStatus == 401 || httpStatus == 403 || httpStatus == 404 || httpStatus == 410
+                val isContainerOrDecoderError =
+                    error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
                 if (isHttpReject) {
                     audioStreamRepository?.onStreamHttpRefused(
                         url = lastServedUrl ?: failedUriString,
                         statusCode = httpStatus!!,
                         videoIdHint = failedId,
                     )
-                } else {
-                    val isEofOrMalformed = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
-                        generateSequence<Throwable>(error) { it.cause }.take(12).any { it is java.io.EOFException }
+                    StreamContainer.clear(failedId)
+                } else if (isContainerOrDecoderError) {
                     audioStreamRepository?.markStreamFailed(
                         videoId = failedId,
                         failedUrl = lastServedUrl,
-                        demoteCodec = isEofOrMalformed,
+                        demoteCodec = true,
                     )
+                    StreamContainer.clear(failedId)
                 }
-                StreamContainer.clear(failedId)
                 if (policy.shouldFallbackToYouTube) {
                     QualityUpgrade.clear(failedId)
                     failedStandbyFallbackToYouTubeId = failedId
@@ -456,6 +622,9 @@ class CrossfadeEngine(
             player.removeListener(activePlayerListener)
             player.removeListener(standbyPlayerListener)
         }
+        cueAnalysisJob?.cancel()
+        cueAnalysisJob = null
+        cueAnalysisKey = null
         abortCrossfadeInPlace()
         cue = null
     }
@@ -479,13 +648,28 @@ class CrossfadeEngine(
         scheduleStandbyPrepare()
     }
 
+    fun pauseForAudioFocusLoss() {
+        val wasActive = activePlayer
+        val wasStandby = standbyPlayer
+        if (isCrossfading) {
+            cancelCrossfade()
+        }
+        wasActive?.playWhenReady = false
+        wasStandby?.playWhenReady = false
+        if (!isHotSwapping) {
+            stopAndClearStandby()
+        }
+    }
+
     fun onSeek(positionMs: Long) {
         skipPrepareJob?.cancel()
         skipPrepareJob = null
         // The player discontinuity already handled any interrupted transition.
         if (isCrossfading || !isTransitionEnabled) return
         val active = activePlayer ?: return
-        if (active.hasNextMediaItem()) {
+        val duration = active.duration
+        val nearEnd = duration > 0L && (duration - positionMs) <= STANDBY_PREPARE_LEAD_MS
+        if (active.hasNextMediaItem() && nearEnd && active.playbackState == Player.STATE_READY) {
             ensureStandbyPrepared(active)
         }
     }
@@ -568,7 +752,7 @@ class CrossfadeEngine(
 
         fun buildSkipPlan(): AutomixPlan? = if (isAutomix) {
             val curAnalysis = active.currentMediaItem?.mediaId?.let { trackAnalyzer?.analysisFor(it, active.duration) }
-            val nxtAnalysis = trackAnalyzer?.analysisFor(nextItem.mediaId, 0L)
+            val nxtAnalysis = trackAnalyzer?.analysisFor(nextItem.mediaId, itemDurationMsOf(nextItem))
             automixPlanner.planTransition(
                 durationMs = active.duration,
                 positionMs = active.currentPosition,
@@ -669,6 +853,9 @@ class CrossfadeEngine(
     }
 
     fun onCrossfadeSettingChanged() {
+        cueAnalysisJob?.cancel()
+        cueAnalysisJob = null
+        cueAnalysisKey = null
         cue = null
         crossfadeCoordinator?.setTransitionWindow(null)
         if (!isTransitionEnabled) {
@@ -746,9 +933,22 @@ class CrossfadeEngine(
         val standby = standbyPlayer
         val currentId = active.currentMediaItem?.mediaId
         val nextMediaId = active.getMediaItemAt(nextIndex).mediaId
+        val standbyTracks = standby?.let { extractAudioTrackSummaries(it) }.orEmpty()
+        val standbyHasSupportedAudio = hasSelectedSupportedAudioTrack(standbyTracks)
         val isStandbyReady = standbyPrepared && standbyMediaId == nextMediaId &&
             standby?.playbackState == Player.STATE_READY && standby.currentMediaItemIndex == nextIndex &&
-            standby.currentMediaItem?.queueEntryId() == active.getMediaItemAt(nextIndex).queueEntryId()
+            standby.currentMediaItem?.queueEntryId() == active.getMediaItemAt(nextIndex).queueEntryId() &&
+            standbyHasSupportedAudio
+        if (standbyPrepared && standbyMediaId == nextMediaId &&
+            standby?.playbackState == Player.STATE_READY && !standbyHasSupportedAudio
+        ) {
+            rejectUnsupportedStandby(
+                failedId = nextMediaId,
+                reason = "no_supported_audio_track_on_check",
+                tracks = standbyTracks,
+            )
+            return
+        }
 
         val hasStandbyError = standby?.playerError != null
         val isRetryingStandby = failedStandbyRetryId == nextMediaId &&
@@ -768,7 +968,9 @@ class CrossfadeEngine(
             )
             // Arm pauseAtEndOfMediaItems proactively inside the lead window so container-duration
             // overestimates or 50ms ticker gaps never let ExoPlayer auto-advance before AutoMix starts.
+            val standbyActivelyLoading = isStandbyReady || standby?.playbackState == Player.STATE_BUFFERING
             val canArmEndPause = inStandbyLead &&
+                standbyActivelyLoading &&
                 failedStandbyExhaustedId != nextMediaId &&
                 !(failedStandbyRetryId == nextMediaId && failedStandbyRetryCount > 0) &&
                 !(hasStandbyError && !isRetryingStandby)
@@ -800,13 +1002,13 @@ class CrossfadeEngine(
                 it.dynamic == isAutomix && it.seconds == seconds
         } ?: Cue(currentId, nextMediaId, duration, isAutomix, seconds, automixPlanner.planTransition(
             duration, position, currentId, nextMediaId, isAutomix, seconds
-        )).also { cue = it }
+        ), analyzed = false).also { cue = it }
+        if (isAutomix && !current.analyzed) {
+            ensureCueAnalyzed(active, nextIndex, currentId, nextMediaId, duration, position, seconds)
+        }
         val plan = current.plan
         val start = plan.transitionStartMs
-        val end = plan.transitionEndMs
-        val window = if (!plan.blocked && end > start) {
-            (start.toFloat() / duration)..(end.toFloat() / duration)
-        } else null
+        val window = transitionWindowFor(plan, duration)
         crossfadeCoordinator?.setTransitionWindow(window)
 
         val due = position >= start || isHoldingAtEnd
@@ -884,6 +1086,13 @@ class CrossfadeEngine(
     private fun scheduleStandbyPrepareIfEnabled() {
         if (!shouldManageStandbyDuringPlayback(isCrossfading = isCrossfading, isHotSwapping = isHotSwapping)) return
         if (!isTransitionEnabled || audioStreamRepository?.isBackgroundResolvePaused() == true) {
+            if (!isCrossfading && !isHotSwapping) {
+                activePlayer?.let { p ->
+                    if (p.volume < 0.99f) p.volume = 1f
+                }
+                transitionFilters?.open()
+                transitionFilters?.setHeadroomTrim(1.0f)
+            }
             stopAndClearStandby()
             return
         }
@@ -906,6 +1115,7 @@ class CrossfadeEngine(
         preparingMediaId = null
         standbyPrepared = false
         standbyMediaId = null
+        standbyPrepareBaseline = null
         standbyPreparedCueMs = 0L
         standbyHoldStartedAtMs = 0L
         pausedAtEndBySentinel = false
@@ -970,9 +1180,7 @@ class CrossfadeEngine(
                     val activeDuration = active.duration
                     val activePosition = active.currentPosition
                     automixPlanner.setPerformanceMode(userPreferencesManager.automixPerformanceMode)
-                    val itemDurationMs = item.mediaMetadata.extras?.getLong("duration")?.takeIf { it > 0L }
-                        ?: (item.localConfiguration?.uri?.getQueryParameter("d")?.toLongOrNull()?.times(1000L))
-                        ?: 0L
+                    val itemDurationMs = itemDurationMsOf(item)
                     val seconds = timedFadeSeconds
                     val analyzed = withContext(Dispatchers.IO) {
                         automixPlanner.planTransition(
@@ -984,13 +1192,14 @@ class CrossfadeEngine(
                     if (active !== activePlayer || currentTrackId != active.currentMediaItem?.mediaId ||
                         nextIndex !in 0 until active.mediaItemCount || active.getMediaItemAt(nextIndex).mediaId != nextId ||
                         !dynamicMix || isCrossfading || isHotSwapping) return@launch
-                    // Never move a visible cue after playback has already reached it.
+                    // Never move a visible *analyzed* cue after playback has already reached it.
                     val reached = cue?.takeIf {
-                        it.dynamic && it.outgoing == currentTrackId && it.incoming == nextId &&
+                        it.analyzed && it.dynamic && it.outgoing == currentTrackId && it.incoming == nextId &&
                             it.duration == activeDuration && active.currentPosition >= it.plan.transitionStartMs
                     }
-                    val selected = reached ?: Cue(currentTrackId, nextId, activeDuration, true, seconds, analyzed)
+                    val selected = reached ?: Cue(currentTrackId, nextId, activeDuration, true, seconds, analyzed, analyzed = true)
                     cue = selected
+                    crossfadeCoordinator?.setTransitionWindow(transitionWindowFor(selected.plan, activeDuration))
                     cueMs = selected.plan.incomingCueTimeMs
                     playbackSpeed = selected.plan.incomingPlaybackRate.toFloat()
                 } else {
@@ -1023,20 +1232,39 @@ class CrossfadeEngine(
                     items
                 }
                 val standbyTargetItem = standbyItemsBase[nextIndex]
-                val standbyItems = if (standbyTargetItem.localConfiguration?.mimeType == null &&
-                    audioStreamRepository?.isCachedHlsStream(nextId) == true
-                ) {
-                    val mime = androidx.media3.common.MimeTypes.APPLICATION_M3U8
-                    val currentUri = standbyTargetItem.localConfiguration?.uri
+                val targetUriString = standbyTargetItem.localConfiguration?.uri?.toString()
+                val isFallbackToYouTube = failedStandbyFallbackToYouTubeId == nextId
+                val forcedUpgradeUrl = if (isFallbackToYouTube) null else QualityUpgrade.forcedStream(nextId)?.url
+                val resolvedManifestMime = resolveStandbyManifestMime(
+                    itemMimeType = standbyTargetItem.localConfiguration?.mimeType,
+                    itemUri = targetUriString,
+                    isFallbackToYouTube = isFallbackToYouTube,
+                    forcedUpgradeUrl = forcedUpgradeUrl,
+                    isCachedHlsStream = audioStreamRepository?.isCachedHlsStream(nextId) == true,
+                )
+                val standbyItems = if (resolvedManifestMime != null) {
+                    val baseUri = targetUriString?.let(StreamContainer::withoutManifestReopen)
                     val hlsDeclared = standbyTargetItem.buildUpon()
                         .apply {
-                            if (currentUri?.scheme == "youtube") {
-                                setUri(android.net.Uri.parse(StreamContainer.markedForManifestReopen(currentUri.toString(), mime)))
+                            if (baseUri != null && standbyTargetItem.localConfiguration?.uri?.scheme == "youtube") {
+                                setUri(android.net.Uri.parse(StreamContainer.markedForManifestReopen(baseUri, resolvedManifestMime)))
                             }
                         }
-                        .setMimeType(mime)
+                        .setMimeType(resolvedManifestMime)
                         .build()
                     standbyItemsBase.toMutableList().apply { set(nextIndex, hlsDeclared) }
+                } else if (standbyTargetItem.localConfiguration?.mimeType != null ||
+                    targetUriString?.contains("manifest_reopen=") == true
+                ) {
+                    val cleaned = standbyTargetItem.buildUpon()
+                        .apply {
+                            if (targetUriString != null) {
+                                setUri(android.net.Uri.parse(StreamContainer.withoutManifestReopen(targetUriString)))
+                            }
+                        }
+                        .setMimeType(null)
+                        .build()
+                    standbyItemsBase.toMutableList().apply { set(nextIndex, cleaned) }
                 } else {
                     standbyItemsBase
                 }
@@ -1045,6 +1273,7 @@ class CrossfadeEngine(
                 standby.repeatMode = active.repeatMode
                 standby.shuffleModeEnabled = active.shuffleModeEnabled
                 standby.setPlaybackSpeed(playbackSpeed)
+                standbyPrepareBaseline = captureStandbyAudioOutputSnapshot(standby)
                 standby.setMediaItems(standbyItems, nextIndex, cueMs)
                 standby.prepare()
             } finally {
@@ -1076,6 +1305,25 @@ class CrossfadeEngine(
             isTransitionStarting.set(false)
             return
         }
+
+        val incomingIdCheck = if (expectedNextIndex in 0 until active.mediaItemCount) {
+            active.getMediaItemAt(expectedNextIndex).mediaId
+        } else {
+            standby.currentMediaItem?.mediaId
+        }
+        val preStartTracks = extractAudioTrackSummaries(standby)
+        if (!hasSelectedSupportedAudioTrack(preStartTracks)) {
+            rejectUnsupportedStandby(
+                failedId = incomingIdCheck,
+                reason = "no_supported_audio_track_before_crossfade",
+                tracks = preStartTracks,
+            )
+            isTransitionStarting.set(false)
+            return
+        }
+
+        val transitionPrepareBaseline = standbyPrepareBaseline
+        val enforceTransitionPipelineCounters = audioOutputSnapshotProvider != null && transitionPrepareBaseline != null
 
         try {
             // Lock in whether Player A is outgoing before starting transition
@@ -1215,6 +1463,12 @@ class CrossfadeEngine(
                 var pauseStartedTime = 0L
                 var standbyBufferingStartedTime = 0L
                 var standbyBufferingTotalMs = 0L
+                var standbyAudioConfirmed = false
+                var standbyAudioWaitStartedTime = 0L
+                var standbyAudioWaitTotalMs = 0L
+                var abortedForSilentIncoming = false
+                var silentAbortReason: String? = null
+                var silentAbortTracks: List<AudioTrackSummary> = emptyList()
 
                 fun silenceOutgoingOnce() {
                     if (!outgoingSilenced) {
@@ -1295,6 +1549,63 @@ class CrossfadeEngine(
                     } else if (standbyBufferingStartedTime > 0L) {
                         pausedDurationMs += SystemClock.elapsedRealtime() - standbyBufferingStartedTime
                         standbyBufferingStartedTime = 0L
+                    }
+
+                    // Mid-transition audio-output safety gate: do NOT fade active out until standby
+                    // proves it still has a selected supported audio track AND is pushing decoded PCM
+                    // buffers into PrecisionAudioSink.
+                    if (!handedOff && !activeEndedOrFinished && !standbyAudioConfirmed) {
+                        val curSnap = captureStandbyAudioOutputSnapshot(standby)
+                        val trackOk = hasSelectedSupportedAudioTrack(curSnap.selectedAudioTracks)
+                        val readiness = if (enforceTransitionPipelineCounters && transitionPrepareBaseline != null) {
+                            evaluateHotSwapStandbyReadiness(
+                                readyAndPlaying = standby.playbackState == Player.STATE_READY && standby.isPlaying,
+                                posDeltaMs = 25L, // Clock progress isn't required here; sink PCM proof is.
+                                baseline = transitionPrepareBaseline,
+                                current = curSnap,
+                                enforcePipelineCounters = true,
+                            )
+                        } else if (trackOk) {
+                            StandbyReadiness.READY
+                        } else {
+                            StandbyReadiness.NO_SUPPORTED_AUDIO_TRACK
+                        }
+                        if (readiness == StandbyReadiness.READY) {
+                            standbyAudioConfirmed = true
+                            if (standbyAudioWaitStartedTime > 0L) {
+                                pausedDurationMs += SystemClock.elapsedRealtime() - standbyAudioWaitStartedTime
+                                standbyAudioWaitStartedTime = 0L
+                            }
+                        } else if (!trackOk) {
+                            abortedForSilentIncoming = true
+                            silentAbortReason = "lost_supported_audio_track_mid_transition"
+                            silentAbortTracks = curSnap.selectedAudioTracks
+                            break
+                        } else {
+                            val now = SystemClock.elapsedRealtime()
+                            if (standbyAudioWaitStartedTime == 0L) {
+                                standbyAudioWaitStartedTime = now
+                            } else {
+                                standbyAudioWaitTotalMs += (now - standbyAudioWaitStartedTime).coerceAtLeast(0L)
+                                standbyAudioWaitStartedTime = now
+                            }
+                            if (standbyAudioWaitTotalMs >= CROSSFADE_AUDIO_OUTPUT_GATE_MS) {
+                                abortedForSilentIncoming = true
+                                silentAbortReason = "silent_incoming_${readiness.name.lowercase()}"
+                                silentAbortTracks = curSnap.selectedAudioTracks
+                                break
+                            }
+                            if (lastAppliedOutVol != 1f) {
+                                active.volume = 1f
+                                lastAppliedOutVol = 1f
+                            }
+                            if (lastAppliedInVol != 0f) {
+                                standby.volume = 0f
+                                lastAppliedInVol = 0f
+                            }
+                            delay(20)
+                            continue
+                        }
                     }
 
                     // Monotonic wall-clock progress immune to container duration discrepancies
@@ -1433,6 +1744,21 @@ class CrossfadeEngine(
                     )
 
                     delay(VOLUME_RAMP_TICK_MS)
+                }
+
+                if (abortedForSilentIncoming && !handedOff) {
+                    Log.w(
+                        TAG,
+                        "Aborting crossfade for $incomingId before silence: reason=$silentAbortReason " +
+                            "tracks=${formatAudioTrackSummaries(silentAbortTracks)}"
+                    )
+                    abortCrossfadeInPlace()
+                    rejectUnsupportedStandby(
+                        failedId = incomingId,
+                        reason = silentAbortReason ?: "silent_incoming_track",
+                        tracks = silentAbortTracks,
+                    )
+                    return@launch
                 }
 
                 // NON-REVERSION LAW:
@@ -1833,11 +2159,8 @@ class CrossfadeEngine(
         oldStandby.repeatMode = oldActive.repeatMode
         oldStandby.shuffleModeEnabled = oldActive.shuffleModeEnabled
 
-        // Transfer AudioFocus and AudioBecomingNoisy handlers
-        oldStandby.setAudioAttributes(oldStandby.audioAttributes, true)
+        // Audio focus is managed centrally by ObsidianPlaybackService; only transfer becoming-noisy.
         oldStandby.setHandleAudioBecomingNoisy(true)
-
-        oldActive.setAudioAttributes(oldActive.audioAttributes, false)
         oldActive.setHandleAudioBecomingNoisy(false)
 
         onRoleSwapped?.invoke(oldStandby, oldActive)
@@ -1899,6 +2222,7 @@ class CrossfadeEngine(
         currentExpectedIncomingId = null
         standbyPrepared = false
         standbyMediaId = null
+        standbyPrepareBaseline = null
         standbyPreparedCueMs = 0L
         standbyHoldStartedAtMs = 0L
         pausedAtEndBySentinel = false
@@ -1969,6 +2293,7 @@ class CrossfadeEngine(
         preparingMediaId = null
         standbyPrepared = false
         standbyMediaId = null
+        standbyPrepareBaseline = null
         standbyPreparedCueMs = 0L
         standbyHoldStartedAtMs = 0L
         pausedAtEndBySentinel = false
@@ -1994,6 +2319,7 @@ class CrossfadeEngine(
         SWAPPED,
         ABORTED_NO_ERROR,
         FAILED_STREAM,
+        AUDITION_TIMEOUT,
     }
 
     val isHotSwappingActive: Boolean
@@ -2014,6 +2340,10 @@ class CrossfadeEngine(
     ): HotSwapOutcome {
         if (upgradedItem.localConfiguration == null) {
             Log.e(TAG, "hotSwapActiveStream aborted: upgradedItem.localConfiguration is null for $mediaId")
+            return HotSwapOutcome.ABORTED_NO_ERROR
+        }
+        if (suppressedForListenTogether) {
+            Log.d(TAG, "hotSwapActiveStream skipped: suppressed for Listen Together room")
             return HotSwapOutcome.ABORTED_NO_ERROR
         }
         if (isCrossfading || isHotSwapping) {
@@ -2084,12 +2414,18 @@ class CrossfadeEngine(
             standby.repeatMode = active.repeatMode
             standby.shuffleModeEnabled = active.shuffleModeEnabled
             standby.setPlaybackSpeed(active.playbackParameters.speed)
-            standby.setMediaItems(items, activeIndex, active.currentPosition.coerceAtLeast(0L))
+            val standbyOutputBaseline = captureStandbyAudioOutputSnapshot(standby)
+            val startPos = active.currentPosition.coerceAtLeast(0L)
+            standby.setMediaItems(items, activeIndex, startPos)
             standby.prepare()
 
             // Reserve tail lead time so AutoMix / Crossfade always prepares the next song smoothly
             val auditionBudgetMs = effectiveHotSwapAuditionBudgetMs(duration, active.currentPosition, reserveMs)
-            val maxExtendedBudgetMs = if (auditionBudgetMs >= 18_000L) 26_000L else auditionBudgetMs
+            val maxExtendedBudgetMs = when {
+                auditionBudgetMs >= 28_000L -> 40_000L
+                auditionBudgetMs >= 18_000L -> 28_000L
+                else -> auditionBudgetMs
+            }
             val startWait = SystemClock.elapsedRealtime()
             var lastBufferedPos = active.currentPosition.coerceAtLeast(0L)
             var lastProgressAt = startWait
@@ -2134,54 +2470,122 @@ class CrossfadeEngine(
             }
 
             val trackChanged = revision != queueRevision || active.currentMediaItem?.queueEntryId() != originalEntry
+            val hadStandbyError = hotSwapStandbyFailed || standby.playerError != null
+            val prepareElapsedMs = (SystemClock.elapsedRealtime() - startWait).coerceAtLeast(0L)
             if (!isReady || trackChanged) {
                 if (!yieldedForTransition && !trackChanged) {
-                    Log.w(TAG, "Hot-swap standby audition unverified for $mediaId (trackChanged=false); retaining active stream cleanly")
+                    Log.w(
+                        TAG,
+                        "Hot-swap standby audition unverified for $mediaId " +
+                            "(trackChanged=false hadError=$hadStandbyError); retaining active stream cleanly"
+                    )
                 }
                 standby.stop()
                 standby.clearMediaItems()
                 standbyPrepared = false
                 standbyMediaId = null
-                return resolveHotSwapAbortOutcome(trackChanged || yieldedForTransition)
+                return resolveHotSwapAuditionOutcome(
+                    trackChangedOrYielded = trackChanged || yieldedForTransition,
+                    hadStandbyError = hadStandbyError,
+                )
             }
 
-            // Standby is ready! Align paused standby strictly inside 30ms before starting playback
-            // so the FLAC/Hi-Res decoder never flushes mid-play and active/standby stay phase-locked.
+            // Standby is ready! Align paused standby cleanly without triggering a seek-chase loop:
+            // on slow-starting 900-2900kbps FLAC/Hi-Res streams, seek once with a small prepare-aware
+            // lead so active arrives just as the range request finishes settling.
             val wasPlaying = active.isPlaying || active.playWhenReady
+            val standbyDuration = standby.duration
+            val outOfRangeForStandby = standbyDuration > 0L && active.currentPosition >= standbyDuration - 2_000L
             if (wasPlaying) {
+                val alignmentLeadMs = computeHotSwapAlignmentLeadMs(prepareElapsedMs)
                 for (attempt in 0 until 2) {
                     val activeNow = active.currentPosition.coerceAtLeast(0L)
                     val standbyNow = standby.currentPosition.coerceAtLeast(0L)
-                    val leadCap = if (active.isPlaying) HOT_SWAP_PAUSE_LEAD_MS * 2 else HOT_SWAP_SEEK_TOLERANCE_MS
+                    if (outOfRangeForStandby) {
+                        if (standbyNow > 500L) {
+                            standby.seekTo(activeIndex, 0L)
+                        }
+                        break
+                    }
+                    val leadCap = if (active.isPlaying) maxOf(alignmentLeadMs, HOT_SWAP_PAUSE_LEAD_MS * 2) else HOT_SWAP_SEEK_TOLERANCE_MS
                     if (standbyNow in (activeNow - HOT_SWAP_SEEK_TOLERANCE_MS)..(activeNow + leadCap)) {
                         break
                     }
-                    val leadMs = if (active.isPlaying) HOT_SWAP_PAUSE_LEAD_MS * (attempt + 1) else 0L
-                    val seekTarget = (activeNow + leadMs).let { raw ->
-                        if (duration > 0L) raw.coerceAtMost((duration - 1000L).coerceAtLeast(0L)) else raw
+                    val effectiveCap = listOf(duration, standbyDuration).filter { it > 0L }.minOrNull() ?: 0L
+                    val seekTarget = (activeNow + if (active.isPlaying) alignmentLeadMs else 0L).let { raw ->
+                        if (effectiveCap > 0L) raw.coerceAtMost((effectiveCap - 1000L).coerceAtLeast(0L)) else raw
                     }
+                    val isCachedAhead = standby.bufferedPosition >= seekTarget + HOT_SWAP_SEEK_TOLERANCE_MS
                     standby.seekTo(activeIndex, seekTarget)
-                    val settleDeadline = SystemClock.elapsedRealtime() + 700L
+                    val settleStart = SystemClock.elapsedRealtime()
+                    var lastSettleBufferedPos = if (isCachedAhead) standby.bufferedPosition else seekTarget
+                    var lastSettleProgressAt = settleStart
+                    var settleYielded = false
                     while (
-                        standby.playbackState != Player.STATE_READY &&
                         active.currentMediaItem?.mediaId == mediaId &&
                         !hotSwapStandbyFailed &&
                         standby.playerError == null &&
-                        SystemClock.elapsedRealtime() < settleDeadline
+                        standby.playbackState != Player.STATE_READY &&
+                        standby.playbackState != Player.STATE_IDLE
                     ) {
-                        delay(10)
+                        val now = SystemClock.elapsedRealtime()
+                        if (duration > 0 && duration - active.currentPosition.coerceAtLeast(0L) <= reserveMs - 2_000L) {
+                            settleYielded = true
+                            break
+                        }
+                        val bufPos = standby.bufferedPosition
+                        if (bufPos > lastSettleBufferedPos + 256L) {
+                            lastSettleBufferedPos = bufPos
+                            lastSettleProgressAt = now
+                        }
+                        val hasSettleProgress = lastSettleBufferedPos > seekTarget + 256L
+                        if (!shouldContinueHotSwapSettleWait(
+                                elapsedMs = now - settleStart,
+                                baseSettleMs = HOT_SWAP_ALIGN_BASE_SETTLE_MS,
+                                maxSettleMs = HOT_SWAP_ALIGN_MAX_SETTLE_MS,
+                                sinceLastProgressMs = now - lastSettleProgressAt,
+                                hasBufferedProgress = hasSettleProgress,
+                            )
+                        ) {
+                            break
+                        }
+                        delay(20)
+                    }
+                    if (settleYielded) {
+                        Log.d(TAG, "Hot-swap alignment yielded for upcoming transition window on $mediaId")
+                        standby.stop()
+                        standby.clearMediaItems()
+                        standbyPrepared = false
+                        standbyMediaId = null
+                        return HotSwapOutcome.ABORTED_NO_ERROR
+                    }
+                    val settleDurationMs = SystemClock.elapsedRealtime() - settleStart
+                    val driftedAfterSettle = active.currentPosition.coerceAtLeast(0L) - standby.currentPosition.coerceAtLeast(0L)
+                    // Avoid chasing a slow range request with repeated seeks while it just finished settling.
+                    if (standby.playbackState != Player.STATE_READY ||
+                        (attempt == 0 && (settleDurationMs > 2_500L && driftedAfterSettle <= HOT_SWAP_MAX_ACCEPTABLE_DRIFT_AFTER_SLOW_SETTLE_MS))
+                    ) {
+                        break
                     }
                 }
 
                 // If paused standby sits slightly ahead, wait until active reaches it before unpausing.
-                val catchupDeadline = SystemClock.elapsedRealtime() + 260L
-                while (
-                    active.isPlaying &&
-                    active.currentMediaItem?.mediaId == mediaId &&
-                    standby.currentPosition - active.currentPosition > HOT_SWAP_SEEK_TOLERANCE_MS &&
-                    SystemClock.elapsedRealtime() < catchupDeadline
-                ) {
-                    delay(5)
+                if (!outOfRangeForStandby) {
+                    val catchupWindowMs = if (alignmentLeadMs > HOT_SWAP_PAUSE_LEAD_MS * 2) {
+                        (alignmentLeadMs + 500L).coerceAtMost(3_000L)
+                    } else {
+                        260L
+                    }
+                    val catchupDeadline = SystemClock.elapsedRealtime() + catchupWindowMs
+                    while (
+                        active.isPlaying &&
+                        active.currentMediaItem?.mediaId == mediaId &&
+                        standby.playbackState == Player.STATE_READY &&
+                        standby.currentPosition - active.currentPosition > HOT_SWAP_SEEK_TOLERANCE_MS &&
+                        SystemClock.elapsedRealtime() < catchupDeadline
+                    ) {
+                        delay(5)
+                    }
                 }
 
                 val trackChangedAlign = active.currentMediaItem?.mediaId != mediaId
@@ -2196,9 +2600,100 @@ class CrossfadeEngine(
 
                 standby.playWhenReady = true
                 standby.play()
-                val runningTimeout = SystemClock.elapsedRealtime() + 500L
-                while (standby.playbackState != Player.STATE_IDLE && !standby.isPlaying && SystemClock.elapsedRealtime() < runningTimeout) {
-                    delay(10)
+                val startStandbyPos = standby.currentPosition.coerceAtLeast(0L)
+                val gateStart = SystemClock.elapsedRealtime()
+                var lastGateBufferedPos = standby.bufferedPosition.coerceAtLeast(startStandbyPos)
+                var lastGateProgressAt = gateStart
+                var standbyReadiness = StandbyReadiness.CLOCK_NOT_ADVANCING
+                var standbySnap = standbyOutputBaseline
+                var gateYielded = false
+                while (
+                    standby.playbackState != Player.STATE_IDLE &&
+                    !hotSwapStandbyFailed &&
+                    standby.playerError == null &&
+                    active.currentMediaItem?.mediaId == mediaId
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (duration > 0 && duration - active.currentPosition.coerceAtLeast(0L) <= reserveMs - 2_000L) {
+                        gateYielded = true
+                        break
+                    }
+                    val bufPos = standby.bufferedPosition
+                    if (bufPos > lastGateBufferedPos + 256L) {
+                        lastGateBufferedPos = bufPos
+                        lastGateProgressAt = now
+                    }
+                    val hasGateBufferedProgress = lastGateBufferedPos > startStandbyPos + 256L
+                    val readyAndPlaying = standby.playbackState == Player.STATE_READY && standby.isPlaying
+                    val progressed = standby.currentPosition.coerceAtLeast(0L) - startStandbyPos >= 25L
+                    standbySnap = captureStandbyAudioOutputSnapshot(standby)
+                    standbyReadiness = evaluateHotSwapStandbyReadiness(
+                        readyAndPlaying = readyAndPlaying,
+                        posDeltaMs = standby.currentPosition.coerceAtLeast(0L) - startStandbyPos,
+                        baseline = standbyOutputBaseline,
+                        current = standbySnap,
+                        enforcePipelineCounters = audioOutputSnapshotProvider != null,
+                    )
+                    if (progressed && standbyReadiness == StandbyReadiness.READY) {
+                        break
+                    }
+                    val bufferingWithVerifiedAudio = standby.playbackState == Player.STATE_BUFFERING &&
+                        hasSelectedSupportedAudioTrack(standbySnap.selectedAudioTracks) &&
+                        standbySnap.audioInputFormatChangedCount > standbyOutputBaseline.audioInputFormatChangedCount &&
+                        standbySnap.sinkConfigureCount > standbyOutputBaseline.sinkConfigureCount &&
+                        standbySnap.sinkBuffersReceived > standbyOutputBaseline.sinkBuffersReceived
+                    if (!shouldContinueHotSwapReadinessWait(
+                            elapsedMs = now - gateStart,
+                            baseGateMs = HOT_SWAP_AUDIO_OUTPUT_GATE_MS,
+                            maxExtendedGateMs = HOT_SWAP_AUDIO_OUTPUT_MAX_BUFFER_WAIT_MS,
+                            isBufferingWithVerifiedAudio = bufferingWithVerifiedAudio,
+                            hasBufferedProgress = hasGateBufferedProgress,
+                            sinceLastProgressMs = now - lastGateProgressAt,
+                        )
+                    ) {
+                        break
+                    }
+                    delay(15)
+                }
+                if (gateYielded) {
+                    Log.d(TAG, "Hot-swap audio-output gate yielded cleanly for transition window on $mediaId")
+                    standby.stop()
+                    standby.clearMediaItems()
+                    standbyPrepared = false
+                    standbyMediaId = null
+                    return HotSwapOutcome.ABORTED_NO_ERROR
+                }
+                // Never fade out or destroy the active stream until the standby stream has proven
+                // it has a selected, supported audio track AND is actually pushing decoded PCM
+                // buffers into AudioSink (not just advancing ExoPlayer's silent internal clock).
+                if (standbyReadiness != StandbyReadiness.READY || hotSwapStandbyFailed || standby.playerError != null ||
+                    active.currentMediaItem?.mediaId != mediaId
+                ) {
+                    val trackChangedRun = active.currentMediaItem?.mediaId != mediaId
+                    val hadError = hotSwapStandbyFailed || standby.playerError != null
+                    val outcome = resolveHotSwapGateFailureOutcome(
+                        readiness = standbyReadiness,
+                        playbackState = standby.playbackState,
+                        hasSelectedSupportedAudioTrack = hasSelectedSupportedAudioTrack(standbySnap.selectedAudioTracks),
+                        hadError = hadError,
+                        trackChanged = trackChangedRun,
+                    )
+                    Log.w(
+                        TAG,
+                        "Hot-swap standby failed audio-output gate for $mediaId " +
+                            "(reason=$standbyReadiness outcome=$outcome state=${standby.playbackState} isPlaying=${standby.isPlaying} " +
+                            "posDelta=${standby.currentPosition - startStandbyPos}ms " +
+                            "inFmtDelta=${standbySnap.audioInputFormatChangedCount - standbyOutputBaseline.audioInputFormatChangedCount} " +
+                            "sinkCfgDelta=${standbySnap.sinkConfigureCount - standbyOutputBaseline.sinkConfigureCount} " +
+                            "sinkBufDelta=${standbySnap.sinkBuffersReceived - standbyOutputBaseline.sinkBuffersReceived} " +
+                            "tracks=${formatAudioTrackSummaries(standbySnap.selectedAudioTracks)} " +
+                            "trackChanged=$trackChangedRun); keeping active stream playing"
+                    )
+                    standby.stop()
+                    standby.clearMediaItems()
+                    standbyPrepared = false
+                    standbyMediaId = null
+                    return outcome
                 }
             } else {
                 val latestPos = active.currentPosition.coerceAtLeast(0L)
@@ -2215,17 +2710,61 @@ class CrossfadeEngine(
                         delay(10)
                     }
                 }
+                val pausedTracks = captureStandbyAudioOutputSnapshot(standby).selectedAudioTracks
+                if (!hasSelectedSupportedAudioTrack(pausedTracks)) {
+                    Log.w(
+                        TAG,
+                        "Paused hot-swap standby has no selected supported audio track for $mediaId " +
+                            "(tracks=${formatAudioTrackSummaries(pausedTracks)}); keeping active stream"
+                    )
+                    standby.stop()
+                    standby.clearMediaItems()
+                    standbyPrepared = false
+                    standbyMediaId = null
+                    return HotSwapOutcome.FAILED_STREAM
+                }
             }
+
+            // Re-verify supported audio track right before lowering active.volume.
+            val preFadeSnap = captureStandbyAudioOutputSnapshot(standby)
+            if (wasPlaying && !hasSelectedSupportedAudioTrack(preFadeSnap.selectedAudioTracks)) {
+                Log.w(
+                    TAG,
+                    "Standby lost selected supported audio track before fade for $mediaId " +
+                        "(tracks=${formatAudioTrackSummaries(preFadeSnap.selectedAudioTracks)}); aborting cleanly"
+                )
+                standby.stop()
+                standby.clearMediaItems()
+                standbyPrepared = false
+                standbyMediaId = null
+                return HotSwapOutcome.FAILED_STREAM
+            }
+
+            val postSwapBaselineBuffers = preFadeSnap.sinkBuffersReceived
 
             // Crisp 65ms equal-power de-click handoff once phase-aligned (eliminates 550ms double-beat echo)
             val swapCrossfadeMs = HOT_SWAP_CROSSFADE_MS
             val fadeStart = SystemClock.elapsedRealtime()
-            val initialVol = active.volume.coerceIn(0f, 1f)
+            val rawActiveVol = active.volume.coerceIn(0f, 1f)
+            // Never carry a stuck low/zero transition volume onto the upgraded stream.
+            val initialVol = if (rawActiveVol > 0.05f) rawActiveVol else 1.0f
             if (wasPlaying && initialVol > 0.01f) {
                 var lastOut = -1f
                 var lastIn = -1f
                 transitionFilters?.setHeadroomTrim(1f)
                 while (true) {
+                    if (hotSwapStandbyFailed || standby.playerError != null ||
+                        standby.playbackState == Player.STATE_IDLE
+                    ) {
+                        Log.w(TAG, "Standby dropped during hot-swap crossfade for $mediaId; restoring active stream")
+                        active.volume = initialVol
+                        standby.volume = 0f
+                        standby.stop()
+                        standby.clearMediaItems()
+                        standbyPrepared = false
+                        standbyMediaId = null
+                        return HotSwapOutcome.FAILED_STREAM
+                    }
                     val elapsed = SystemClock.elapsedRealtime() - fadeStart
                     val progress = (elapsed.toFloat() / swapCrossfadeMs).coerceIn(0f, 1f)
                     val inGain = sin(progress * (PI / 2.0)).toFloat()
@@ -2269,22 +2808,21 @@ class CrossfadeEngine(
             oldStandby.repeatMode = oldActive.repeatMode
             oldStandby.shuffleModeEnabled = oldActive.shuffleModeEnabled
 
-            oldStandby.setAudioAttributes(oldStandby.audioAttributes, true)
-            oldStandby.setHandleAudioBecomingNoisy(true)
-
-            oldActive.setAudioAttributes(oldActive.audioAttributes, false)
+            // Audio focus is managed centrally by ObsidianPlaybackService; only transfer becoming-noisy.
             oldActive.setHandleAudioBecomingNoisy(false)
+            oldStandby.setHandleAudioBecomingNoisy(true)
 
             activePlayer = oldStandby
             standbyPlayer = oldActive
 
             // Follow the user's live intent: a quality upgrade must never start paused playback,
-            // including a pause pressed while the upgraded stream was still buffering.
+            // including a pause pressed while the upgraded stream was still buffering or crossfading.
             val keepPlaying = oldActive.playWhenReady
             oldStandby.playWhenReady = keepPlaying
             if (keepPlaying && oldStandby.playbackState == Player.STATE_READY && !oldStandby.isPlaying) {
                 oldStandby.play()
             }
+            oldStandby.volume = initialVol
 
             if (onSessionPlayerSwitch != null) {
                 onSessionPlayerSwitch.invoke(oldStandby)
@@ -2292,6 +2830,99 @@ class CrossfadeEngine(
                 session.setPlayer(oldStandby)
             }
             onRoleSwapped?.invoke(oldStandby, oldActive)
+
+            Log.i(
+                TAG,
+                "Hot-swap handoff $mediaId: state=${oldStandby.playbackState} isPlaying=${oldStandby.isPlaying} " +
+                    "pwr=${oldStandby.playWhenReady} pos=${oldStandby.currentPosition} vol=${oldStandby.volume} " +
+                    "session=${oldStandby.audioSessionId} err=${oldStandby.playerError?.message}"
+            )
+
+            // Post-swap watchdog: keep oldActive paused in memory until oldStandby proves it keeps
+            // advancing after taking audio focus and MediaSession ownership. If oldStandby stalls
+            // or drops silent (e.g. broken provider stream or focus drop), roll back automatically.
+            if (keepPlaying) {
+                val postSwapStartPos = oldStandby.currentPosition.coerceAtLeast(0L)
+                val watchdogDeadline = SystemClock.elapsedRealtime() + HOT_SWAP_POST_WATCHDOG_MS
+                var postSwapHealthy = false
+                var userCancelled = false
+                var latestPostSwapSnap = preFadeSnap
+                while (SystemClock.elapsedRealtime() < watchdogDeadline) {
+                    if (activePlayer !== oldStandby ||
+                        oldStandby.currentMediaItem?.queueEntryId() != originalEntry ||
+                        !oldStandby.playWhenReady
+                    ) {
+                        userCancelled = true
+                        break
+                    }
+                    if (oldStandby.playerError != null || oldStandby.playbackState == Player.STATE_IDLE) {
+                        break
+                    }
+                    latestPostSwapSnap = captureStandbyAudioOutputSnapshot(oldStandby)
+                    val delta = oldStandby.currentPosition.coerceAtLeast(0L) - postSwapStartPos
+                    val buffersDelta = latestPostSwapSnap.sinkBuffersReceived - postSwapBaselineBuffers
+                    val trackSupported = hasSelectedSupportedAudioTrack(latestPostSwapSnap.selectedAudioTracks)
+                    if (isHotSwapHealthyAfterHandoff(
+                            playbackState = oldStandby.playbackState,
+                            isPlaying = oldStandby.isPlaying,
+                            posDeltaMs = delta,
+                            hasSelectedSupportedAudioTrack = trackSupported,
+                            buffersDelta = if (audioOutputSnapshotProvider != null) buffersDelta else 1L,
+                        )
+                    ) {
+                        postSwapHealthy = true
+                        break
+                    }
+                    delay(40)
+                }
+
+                if (!userCancelled && !postSwapHealthy) {
+                    val resumePos = maxOf(oldActive.currentPosition.coerceAtLeast(0L), oldStandby.currentPosition.coerceAtLeast(0L))
+                    Log.w(
+                        TAG,
+                        "Hot-swap watchdog rollback for $mediaId: state=${oldStandby.playbackState} " +
+                            "isPlaying=${oldStandby.isPlaying} pwr=${oldStandby.playWhenReady} " +
+                            "posDelta=${oldStandby.currentPosition - postSwapStartPos}ms " +
+                            "bufDelta=${latestPostSwapSnap.sinkBuffersReceived - postSwapBaselineBuffers} " +
+                            "tracks=${formatAudioTrackSummaries(latestPostSwapSnap.selectedAudioTracks)} " +
+                            "vol=${oldStandby.volume} session=${oldStandby.audioSessionId} " +
+                            "err=${oldStandby.playerError?.message}; restoring previous stream at ${resumePos}ms"
+                    )
+                    // Roll back player roles cleanly to oldActive
+                    oldStandby.removeListener(activePlayerListener)
+                    oldActive.removeListener(standbyPlayerListener)
+                    activeResolveMediaId = oldActive.currentMediaItem?.mediaId
+                    oldActive.addListener(activePlayerListener)
+                    oldStandby.addListener(standbyPlayerListener)
+
+                    oldStandby.setHandleAudioBecomingNoisy(false)
+                    oldStandby.playWhenReady = false
+                    oldStandby.volume = 0f
+
+                    oldActive.setHandleAudioBecomingNoisy(true)
+                    oldActive.volume = initialVol
+                    activePlayer = oldActive
+                    standbyPlayer = oldStandby
+                    if (resumePos > 0L) {
+                        oldActive.seekTo(resumePos)
+                    }
+                    oldActive.playWhenReady = true
+                    oldActive.play()
+                    if (onSessionPlayerSwitch != null) {
+                        onSessionPlayerSwitch.invoke(oldActive)
+                    } else {
+                        session.setPlayer(oldActive)
+                    }
+                    onRoleSwapped?.invoke(oldActive, oldStandby)
+
+                    oldStandby.stop()
+                    oldStandby.clearMediaItems()
+                    oldStandby.setPlaybackSpeed(1f)
+                    standbyPrepared = false
+                    standbyMediaId = null
+                    return HotSwapOutcome.FAILED_STREAM
+                }
+            }
 
             oldActive.playWhenReady = false
             oldActive.stop()
@@ -2304,12 +2935,20 @@ class CrossfadeEngine(
             Log.i(TAG, "Hot-swap succeeded for $mediaId to upgraded stream at ${oldStandby.currentPosition}ms")
             return HotSwapOutcome.SWAPPED
         } catch (ce: kotlinx.coroutines.CancellationException) {
+            // Never leave the active player muted/attenuated if hot-swap cancels mid-fade.
+            if (activePlayer === active && active.volume < 0.99f) {
+                active.volume = 1f
+            }
+            standby.volume = 0f
             standby.stop()
             standby.clearMediaItems()
             standbyPrepared = false
             standbyMediaId = null
             throw ce
         } catch (e: Throwable) {
+            if (activePlayer === active && active.volume < 0.99f) {
+                active.volume = 1f
+            }
             Log.e(TAG, "hotSwapActiveStream failed safely for $mediaId: ${e.message}", e)
             return if (activePlayer?.currentMediaItem?.mediaId != mediaId) {
                 HotSwapOutcome.ABORTED_NO_ERROR
@@ -2324,12 +2963,215 @@ class CrossfadeEngine(
         }
     }
 
+    data class AudioTrackSummary(
+        val isSelected: Boolean,
+        val isSupported: Boolean,
+        val mimeType: String? = null,
+        val codecs: String? = null,
+        val sampleRateHz: Int = -1,
+        val channelCount: Int = -1,
+    )
+
+    data class StandbyAudioOutputSnapshot(
+        val audioInputFormatChangedCount: Long = 0L,
+        val sinkConfigureCount: Long = 0L,
+        val sinkBuffersReceived: Long = 0L,
+        val configuredMimeType: String? = null,
+        val selectedAudioTracks: List<AudioTrackSummary> = emptyList(),
+    )
+
+    internal enum class StandbyReadiness {
+        READY,
+        CLOCK_NOT_ADVANCING,
+        NO_SUPPORTED_AUDIO_TRACK,
+        NO_AUDIO_INPUT_FORMAT,
+        SINK_NOT_CONFIGURED,
+        NO_DECODED_PCM_BUFFERS,
+    }
+
+    private fun captureStandbyAudioOutputSnapshot(player: ExoPlayer): StandbyAudioOutputSnapshot {
+        val provided = audioOutputSnapshotProvider?.invoke(player)
+        if (provided != null) {
+            return if (provided.selectedAudioTracks.isNotEmpty()) {
+                provided
+            } else {
+                provided.copy(selectedAudioTracks = extractAudioTrackSummaries(player))
+            }
+        }
+        return StandbyAudioOutputSnapshot(
+            selectedAudioTracks = extractAudioTrackSummaries(player),
+        )
+    }
+
     internal enum class PreviousAction {
         RESTART_CURRENT,
         SEEK_PREVIOUS,
     }
 
     companion object {
+        @Volatile
+        var suppressedForListenTogether: Boolean = false
+
+        internal const val HOT_SWAP_AUDIO_OUTPUT_GATE_MS = 1_800L
+        internal const val HOT_SWAP_AUDIO_OUTPUT_BUFFER_GRACE_MS = 4_000L
+        internal const val HOT_SWAP_AUDIO_OUTPUT_MAX_BUFFER_WAIT_MS = 16_000L
+        internal const val HOT_SWAP_ALIGN_BASE_SETTLE_MS = 3_500L
+        internal const val HOT_SWAP_ALIGN_MAX_SETTLE_MS = 14_000L
+        internal const val HOT_SWAP_MAX_ACCEPTABLE_DRIFT_AFTER_SLOW_SETTLE_MS = 3_500L
+        internal const val CROSSFADE_AUDIO_OUTPUT_GATE_MS = 1_500L
+        internal const val STANDBY_UNSUPPORTED_COOLDOWN_MS = 60_000L
+        internal const val HOT_SWAP_POST_WATCHDOG_MS = 1_600L
+        internal const val HOT_SWAP_POST_ADVANCE_MS = 150L
+
+        internal fun computeHotSwapAlignmentLeadMs(prepareElapsedMs: Long): Long =
+            (HOT_SWAP_PAUSE_LEAD_MS + (prepareElapsedMs.coerceAtLeast(0L) / 6L))
+                .coerceIn(HOT_SWAP_PAUSE_LEAD_MS, 2_500L)
+
+        internal fun shouldContinueHotSwapSettleWait(
+            elapsedMs: Long,
+            baseSettleMs: Long = HOT_SWAP_ALIGN_BASE_SETTLE_MS,
+            maxSettleMs: Long = HOT_SWAP_ALIGN_MAX_SETTLE_MS,
+            sinceLastProgressMs: Long,
+            hasBufferedProgress: Boolean,
+            stallToleranceMs: Long = HOT_SWAP_PROGRESS_STALL_TOLERANCE_MS,
+        ): Boolean = when {
+            elapsedMs < baseSettleMs -> true
+            elapsedMs >= maxSettleMs -> false
+            hasBufferedProgress && sinceLastProgressMs <= stallToleranceMs -> true
+            else -> false
+        }
+
+        internal fun shouldContinueHotSwapReadinessWait(
+            elapsedMs: Long,
+            baseGateMs: Long = HOT_SWAP_AUDIO_OUTPUT_GATE_MS,
+            maxExtendedGateMs: Long = HOT_SWAP_AUDIO_OUTPUT_MAX_BUFFER_WAIT_MS,
+            isBufferingWithVerifiedAudio: Boolean,
+            hasBufferedProgress: Boolean,
+            sinceLastProgressMs: Long,
+            stallToleranceMs: Long = HOT_SWAP_PROGRESS_STALL_TOLERANCE_MS,
+        ): Boolean = when {
+            elapsedMs < baseGateMs -> true
+            elapsedMs >= maxExtendedGateMs -> false
+            isBufferingWithVerifiedAudio && hasBufferedProgress && sinceLastProgressMs <= stallToleranceMs -> true
+            else -> false
+        }
+
+        internal fun resolveHotSwapGateFailureOutcome(
+            readiness: StandbyReadiness,
+            playbackState: Int,
+            hasSelectedSupportedAudioTrack: Boolean,
+            hadError: Boolean,
+            trackChanged: Boolean,
+        ): HotSwapOutcome = when {
+            trackChanged -> HotSwapOutcome.ABORTED_NO_ERROR
+            !hadError &&
+                hasSelectedSupportedAudioTrack &&
+                playbackState == Player.STATE_BUFFERING &&
+                readiness == StandbyReadiness.CLOCK_NOT_ADVANCING -> HotSwapOutcome.AUDITION_TIMEOUT
+            else -> HotSwapOutcome.FAILED_STREAM
+        }
+
+        internal fun resolveStandbyManifestMime(
+            itemMimeType: String?,
+            itemUri: String?,
+            isFallbackToYouTube: Boolean,
+            forcedUpgradeUrl: String?,
+            isCachedHlsStream: Boolean,
+        ): String? {
+            if (forcedUpgradeUrl != null) {
+                return StreamContainer.manifestMimeOf(forcedUpgradeUrl)
+            }
+            val uriIsUpgrade = itemUri?.contains("${QualityUpgrade.MARKER}=") == true ||
+                itemUri?.contains("q=hifi") == true
+            if (uriIsUpgrade) {
+                return null
+            }
+            if (itemMimeType != null) {
+                return itemMimeType
+            }
+            return if (isCachedHlsStream) androidx.media3.common.MimeTypes.APPLICATION_M3U8 else null
+        }
+
+        internal fun extractAudioTrackSummaries(player: Player): List<AudioTrackSummary> = try {
+            val out = ArrayList<AudioTrackSummary>()
+            for (group in player.currentTracks.groups) {
+                if (group.type != C.TRACK_TYPE_AUDIO) continue
+                for (trackIndex in 0 until group.length) {
+                    val fmt = group.getTrackFormat(trackIndex)
+                    out.add(
+                        AudioTrackSummary(
+                            isSelected = group.isSelected && group.isTrackSelected(trackIndex),
+                            isSupported = group.isTrackSupported(trackIndex),
+                            mimeType = fmt.sampleMimeType,
+                            codecs = fmt.codecs,
+                            sampleRateHz = fmt.sampleRate,
+                            channelCount = fmt.channelCount,
+                        ),
+                    )
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        internal fun formatAudioTrackSummaries(tracks: List<AudioTrackSummary>): String {
+            if (tracks.isEmpty()) return "none"
+            return tracks.joinToString(separator = ",") {
+                "${it.mimeType ?: "?"}(sel=${it.isSelected},sup=${it.isSupported},sr=${it.sampleRateHz},ch=${it.channelCount})"
+            }
+        }
+
+        internal fun hasSelectedSupportedAudioTrack(tracks: List<AudioTrackSummary>): Boolean =
+            tracks.any { it.isSelected && it.isSupported }
+
+        internal fun hasStandbyAudioOutput(
+            baseline: StandbyAudioOutputSnapshot,
+            current: StandbyAudioOutputSnapshot,
+        ): Boolean =
+            hasSelectedSupportedAudioTrack(current.selectedAudioTracks) &&
+                current.audioInputFormatChangedCount > baseline.audioInputFormatChangedCount &&
+                current.sinkConfigureCount > baseline.sinkConfigureCount &&
+                current.sinkBuffersReceived > baseline.sinkBuffersReceived
+
+        internal fun evaluateHotSwapStandbyReadiness(
+            readyAndPlaying: Boolean,
+            posDeltaMs: Long,
+            baseline: StandbyAudioOutputSnapshot,
+            current: StandbyAudioOutputSnapshot,
+            enforcePipelineCounters: Boolean = true,
+        ): StandbyReadiness = when {
+            !readyAndPlaying || posDeltaMs < 25L -> StandbyReadiness.CLOCK_NOT_ADVANCING
+            !hasSelectedSupportedAudioTrack(current.selectedAudioTracks) -> StandbyReadiness.NO_SUPPORTED_AUDIO_TRACK
+            enforcePipelineCounters && current.audioInputFormatChangedCount <= baseline.audioInputFormatChangedCount ->
+                StandbyReadiness.NO_AUDIO_INPUT_FORMAT
+            enforcePipelineCounters && current.sinkConfigureCount <= baseline.sinkConfigureCount ->
+                StandbyReadiness.SINK_NOT_CONFIGURED
+            enforcePipelineCounters && current.sinkBuffersReceived <= baseline.sinkBuffersReceived ->
+                StandbyReadiness.NO_DECODED_PCM_BUFFERS
+            else -> StandbyReadiness.READY
+        }
+
+        internal fun isHotSwapHealthyAfterHandoff(
+            playbackState: Int,
+            isPlaying: Boolean,
+            posDeltaMs: Long,
+        ): Boolean =
+            playbackState == Player.STATE_READY &&
+                isPlaying &&
+                posDeltaMs >= HOT_SWAP_POST_ADVANCE_MS
+
+        internal fun isHotSwapHealthyAfterHandoff(
+            playbackState: Int,
+            isPlaying: Boolean,
+            posDeltaMs: Long,
+            hasSelectedSupportedAudioTrack: Boolean,
+            buffersDelta: Long,
+        ): Boolean =
+            isHotSwapHealthyAfterHandoff(playbackState, isPlaying, posDeltaMs) &&
+                hasSelectedSupportedAudioTrack &&
+                buffersDelta > 0L
+
         internal fun markerDelayMs(distanceMs: Long, speed: Float): Long =
             (distanceMs / speed.coerceAtLeast(0.1f)).toLong().coerceIn(1L, 250L)
 
@@ -2341,6 +3183,15 @@ class CrossfadeEngine(
 
         internal fun resolveHotSwapAbortOutcome(trackChanged: Boolean): HotSwapOutcome =
             if (trackChanged) HotSwapOutcome.ABORTED_NO_ERROR else HotSwapOutcome.FAILED_STREAM
+
+        internal fun resolveHotSwapAuditionOutcome(
+            trackChangedOrYielded: Boolean,
+            hadStandbyError: Boolean,
+        ): HotSwapOutcome = when {
+            trackChangedOrYielded -> HotSwapOutcome.ABORTED_NO_ERROR
+            hadStandbyError -> HotSwapOutcome.FAILED_STREAM
+            else -> HotSwapOutcome.AUDITION_TIMEOUT
+        }
 
         internal fun effectiveHotSwapReserveMs(
             isTransitionEnabled: Boolean,
@@ -2388,10 +3239,14 @@ class CrossfadeEngine(
         const val VOCAL_SAFE_ENTRY_HIGH_PASS_HZ = 2_400.0
         const val VOCAL_SAFE_ENTRY_OPEN_BY = 0.78
 
+        internal const val HOT_SWAP_NO_PROGRESS_CUTOFF_MS = 22_000L
+        internal const val HOT_SWAP_PROGRESS_STALL_TOLERANCE_MS = 8_000L
+
         internal fun hotSwapAuditionTimeoutMs(durationMs: Long, currentPosMs: Long): Long {
-            if (durationMs <= 0L) return 18_000L
+            if (durationMs <= 0L) return 28_000L
             val remainingMs = (durationMs - currentPosMs.coerceAtLeast(0L)).coerceAtLeast(0L)
             return when {
+                remainingMs >= 45_000L -> 28_000L
                 remainingMs >= 30_000L -> 18_000L
                 remainingMs >= 22_000L -> 10_000L
                 else -> (remainingMs - 5_000L).coerceIn(3_500L, 7_000L)
@@ -2406,11 +3261,17 @@ class CrossfadeEngine(
             hasBufferedProgress: Boolean,
         ): Boolean {
             if (elapsedMs < baseBudgetMs) {
-                // Fail fast on dead sockets that buffer zero bytes past 10s
-                if (!hasBufferedProgress && elapsedMs >= 10_000L && baseBudgetMs > 10_000L) return false
+                // Only bail early on truly dead sockets that buffer zero bytes past 22s,
+                // giving slow-starting 900-2900 kbps FLAC/ALAC streams from any addon time to start.
+                if (!hasBufferedProgress &&
+                    elapsedMs >= HOT_SWAP_NO_PROGRESS_CUTOFF_MS &&
+                    baseBudgetMs > HOT_SWAP_NO_PROGRESS_CUTOFF_MS
+                ) return false
                 return true
             }
-            return elapsedMs < maxExtendedBudgetMs && hasBufferedProgress && sinceLastProgressMs <= 4_000L
+            return elapsedMs < maxExtendedBudgetMs &&
+                hasBufferedProgress &&
+                sinceLastProgressMs <= HOT_SWAP_PROGRESS_STALL_TOLERANCE_MS
         }
         const val VOCAL_SAFE_EXIT_SHAPE = 0.55
         const val VOCAL_SAFE_RISE_SHAPE = 1.65f
@@ -2463,7 +3324,7 @@ class CrossfadeEngine(
         const val HOT_SWAP_PAUSE_LEAD_MS = 120L
         const val HOT_SWAP_CROSSFADE_MS = 65L
         const val HOT_SWAP_VOLUME_TICK_MS = 10L
-        const val STANDBY_END_HOLD_TIMEOUT_MS = 4_000L
+        const val STANDBY_END_HOLD_TIMEOUT_MS = 1_200L
 
         internal fun shouldHoldActiveAtEndForStandby(
             isTimingReady: Boolean,

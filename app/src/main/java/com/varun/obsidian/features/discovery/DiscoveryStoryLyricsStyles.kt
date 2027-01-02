@@ -69,6 +69,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -173,12 +174,12 @@ internal fun StoryKineticLyrics(
     reducedEffects: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val activeIdx by remember(rows) {
+    val activeIdx by remember(rows, positionProvider) {
         derivedStateOf(structuralEqualityPolicy()) {
             storyActiveRowIndex(rows, positionProvider())
         }
     }
-    val leadIdx by remember(rows) {
+    val leadIdx by remember(rows, positionProvider) {
         derivedStateOf(structuralEqualityPolicy()) {
             val now = positionProvider()
             storyActiveRowIndex(rows, now + storyScrollLeadMs(rows, now).coerceAtLeast(360L))
@@ -251,8 +252,11 @@ internal fun StoryKineticLyrics(
                 },
         ) {
             if (!artworkUri.isNullOrBlank()) {
+                val discTargetPx = with(density) { discSize.roundToPx().coerceIn(96, 320) }
                 AsyncImage(
-                    model = remember(artworkUri) { ArtworkUtils.buildArtworkModel(context, artworkUri) },
+                    model = remember(artworkUri, discTargetPx) {
+                        ArtworkUtils.buildFastThumbnailModel(context, artworkUri, sizePx = discTargetPx)
+                    },
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -757,6 +761,8 @@ internal fun StoryTimelineLyrics(
     val camX = remember(nodes) { mutableFloatStateOf(nodes.firstOrNull()?.entryX ?: 0f) }
     val camY = remember(nodes) { mutableFloatStateOf(nodes.firstOrNull()?.worldY ?: 0f) }
     val frameTick = remember(nodes) { mutableLongStateOf(0L) }
+    val railPath = remember(nodes) { Path() }
+    val pastPath = remember(nodes) { Path() }
     var camReady by remember(nodes) { mutableStateOf(false) }
 
     fun phraseColor(i: Int): Color = when ((i % 3 + 3) % 3) {
@@ -820,7 +826,9 @@ internal fun StoryTimelineLyrics(
 
         LaunchedEffect(nodes, isPlaying, vpWidthPx) {
             var lastNanos = 0L
+            var pausedSettled = false
             while (true) {
+                if (!isPlaying && pausedSettled) break
                 withFrameNanos { now ->
                     val dt = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                     lastNanos = now
@@ -884,6 +892,9 @@ internal fun StoryTimelineLyrics(
                             wordGlow[fi] += (tw - wordGlow[fi]) * (if (tw > 0f) wordAttackA else if (!reached) resetA else wordReleaseA)
                         }
                     }
+                    if (!isPlaying && abs(camTargetX - camX.floatValue) < 1f && abs(camTargetY - camY.floatValue) < 1f) {
+                        pausedSettled = true
+                    }
                     frameTick.longValue = now
                 }
             }
@@ -930,7 +941,8 @@ internal fun StoryTimelineLyrics(
                 val xEndDot = m.words.lastOrNull()?.let { sx(m.entryX + it.centerXPx) } ?: sx(m.exitX)
                 val x1 = sx(m.exitX)
                 val yk = sy(m.worldY)
-                val path = Path()
+                railPath.reset()
+                val path = railPath
                 var tipX = xEndDot
                 var tipY = yk
                 if (k == firstVis) {
@@ -991,7 +1003,7 @@ internal fun StoryTimelineLyrics(
             }
 
             // 2. Passed pastel-tinted rail up to active node
-            val pastPath = Path()
+            pastPath.reset()
             val nodeSx = sx(nodePt.x)
             val activeTheme = phraseColor(activeIdx)
             val pastColor = lerpColor(Color.White, activeTheme, 0.54f)
@@ -1151,21 +1163,7 @@ internal fun StoryObsidianLyrics(
         }
     }
 
-    // Real multi-depth winter snowfall phase (zero ExoPlayer contention, buttery in PixelCopy!).
-    var snowTimeSec by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying, reducedEffects) {
-        if (!isPlaying || reducedEffects) return@LaunchedEffect
-        var last = 0L
-        while (true) {
-            withFrameNanos { now ->
-                if (last != 0L) {
-                    val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.08f)
-                    snowTimeSec = (snowTimeSec + dt) % 600f
-                }
-                last = now
-            }
-        }
-    }
+    // Foreground snow is owned by StoryFullCardSnowOverlay so Obsidian style runs one loop instead of two.
 
     val radius = if (fullPage) 1 else 1
     val fontSizeSp = if (fullPage) 25.sp else 20.5.sp
@@ -1180,11 +1178,7 @@ internal fun StoryObsidianLyrics(
             .fadingEdge(StoryObsidianFadeMask),
         contentAlignment = Alignment.Center,
     ) {
-        // Multi-layer soft winter snowfall drifting gently behind Obsidian rounded lyrics.
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawStorySnowflakes(count = 46, timeSec = snowTimeSec, maxAlpha = 0.52f)
-        }
-
+        // Foreground snowfall is rendered once via StoryFullCardSnowOverlay (no duplicate loop).
         Column(
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.Center,
@@ -1242,11 +1236,6 @@ internal fun StoryObsidianLyrics(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = if (fullPage) 9.dp else 6.dp)
-                                .then(
-                                    if (!isActive && !reducedEffects && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        Modifier.blur(2.0.dp)
-                                    } else Modifier
-                                )
                                 .graphicsLayer {
                                     alpha = animAlpha
                                     scaleX = animScale
@@ -1282,41 +1271,19 @@ internal fun StoryObsidianLyrics(
                                     text = buildAnnotatedString {
                                         row.words.forEachIndexed { wIdx, w ->
                                             val dur = (w.endMs - w.startMs).coerceAtLeast(1L)
-                                            if (w.text.hasComplexScript()) {
-                                                val wp = ((now - w.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                                                val wave = sin(wp * PI).toFloat() * activeMult
-                                                withStyle(
-                                                    SpanStyle(
-                                                        color = Color.White.copy(alpha = 1f - 0.62f * activeMult + 0.62f * activeMult * wp),
-                                                        baselineShift = BaselineShift(0.08f * wave),
-                                                        shadow = if (wp * activeMult > 0.02f) Shadow(
-                                                            Color.White.copy(alpha = 0.36f * wp * activeMult),
-                                                            Offset.Zero,
-                                                            9f * wp * activeMult,
-                                                        ) else null,
-                                                    )
-                                                ) { append(w.text) }
-                                            } else {
-                                                val charCount = w.text.length.coerceAtLeast(1)
-                                                val charDur = dur.toFloat() / charCount
-                                                val fadeWin = (charDur * 3f).coerceIn(140f, 360f)
-                                                w.text.forEachIndexed { cIdx, ch ->
-                                                    val cStart = w.startMs + (cIdx * charDur).toLong()
-                                                    val cp = ((now - cStart).toFloat() / fadeWin).coerceIn(0f, 1f)
-                                                    val wave = sin(cp * PI).toFloat() * activeMult
-                                                    withStyle(
-                                                        SpanStyle(
-                                                            color = Color.White.copy(alpha = 1f - 0.62f * activeMult + 0.62f * activeMult * cp),
-                                                            baselineShift = BaselineShift(0.08f * wave),
-                                                            shadow = if (cp * activeMult > 0.02f) Shadow(
-                                                                Color.White.copy(alpha = 0.36f * cp * activeMult),
-                                                                Offset.Zero,
-                                                                9f * cp * activeMult,
-                                                            ) else null,
-                                                        )
-                                                    ) { append(ch) }
-                                                }
-                                            }
+                                            val wp = ((now - w.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                            val wave = sin(wp * PI).toFloat() * activeMult
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = Color.White.copy(alpha = 1f - 0.62f * activeMult + 0.62f * activeMult * wp),
+                                                    baselineShift = BaselineShift(0.08f * wave),
+                                                    shadow = if (wp * activeMult > 0.05f && !reducedEffects) Shadow(
+                                                        Color.White.copy(alpha = 0.34f * wp * activeMult),
+                                                        Offset.Zero,
+                                                        9f * wp * activeMult,
+                                                    ) else null,
+                                                )
+                                            ) { append(w.text) }
                                             if (wIdx < row.words.lastIndex) {
                                                 val sp = ((now - w.endMs).toFloat() / 180f).coerceIn(0f, 1f)
                                                 withStyle(SpanStyle(color = Color.White.copy(alpha = 1f - 0.62f * activeMult + 0.62f * activeMult * sp))) {
@@ -1384,12 +1351,14 @@ private fun StoryObsidianBouncingDots(
                 val settle = if (now > dEnd) (1f - (now - dEnd) / span.coerceAtLeast(1f)).coerceIn(0f, 1f) else 1f
                 val rise = sin(dProg * 0.5f * PI).toFloat().let { it * it }
                 val peak = if (!isActive) 0f else if (dProg >= 1f) settle else rise
-                val breathe = rememberInfiniteTransition(label = "obs_dot_b").animateFloat(
-                    initialValue = 0.86f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                    label = "obs_dot_b_s",
-                ).value
+                val breathe = if (isActive) {
+                    rememberInfiniteTransition(label = "obs_dot_b").animateFloat(
+                        initialValue = 0.86f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                        label = "obs_dot_b_s",
+                    ).value
+                } else 1f
 
                 Box(
                     contentAlignment = Alignment.Center,
@@ -1574,103 +1543,93 @@ internal fun StoryArtworkFrostOverlay(
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val frostTint = Color(0xFFEBF4FD)
-
-        // Subtle icy mist strictly along the top border right beneath the snow.
-        drawRect(
-            brush = Brush.verticalGradient(
-                0.00f to frostTint.copy(alpha = 0.28f),
-                0.10f to frostTint.copy(alpha = 0.14f),
-                0.24f to Color.Transparent,
-            ),
-        )
-        // Soft corner frost washes on upper-left and upper-right edges only.
-        val cornerR = w * 0.42f
-        drawCircle(
-            brush = Brush.radialGradient(
-                0.00f to frostTint.copy(alpha = 0.30f),
-                0.55f to frostTint.copy(alpha = 0.08f),
-                1.00f to Color.Transparent,
-                center = Offset(0f, 0f),
-                radius = cornerR,
-            ),
-            radius = cornerR,
-            center = Offset(0f, 0f),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                0.00f to frostTint.copy(alpha = 0.30f),
-                0.55f to frostTint.copy(alpha = 0.08f),
-                1.00f to Color.Transparent,
-                center = Offset(w, 0f),
-                radius = cornerR,
-            ),
-            radius = cornerR,
-            center = Offset(w, 0f),
-        )
-
-        // Fine hairline crystalline ice needles radiating subtly from the top rim & upper corners.
-        val needleCount = if (compact) 12 else 28
-        val strokeBase = (if (compact) 0.55f else 0.75f).dp.toPx()
-        for (i in 0 until needleCount) {
-            val u = (i + 0.5f) / needleCount
-            val nearCorner = (u < 0.24f || u > 0.76f)
-            val startX = u * w
-            val startY = if (nearCorner) snowHash(i, 211) * h * 0.10f else 0f
-            val lenFrac = (if (nearCorner) 0.13f else 0.06f) + snowHash(i, 223) * (if (nearCorner) 0.16f else 0.08f)
-            val len = h * lenFrac
-            val tilt = when {
-                u < 0.24f -> 0.35f + snowHash(i, 227) * 0.65f
-                u > 0.76f -> -0.35f - snowHash(i, 229) * 0.65f
-                else -> (snowHash(i, 233) - 0.5f) * 1.1f
-            }
-            val endX = (startX + len * tilt).coerceIn(0f, w)
-            val endY = (startY + len).coerceIn(0f, h * 0.36f)
-            val alpha = (if (nearCorner) 0.34f else 0.20f) * (0.65f + snowHash(i, 239) * 0.35f)
-
-            drawLine(
-                color = frostTint.copy(alpha = alpha),
-                start = Offset(startX, startY),
-                end = Offset(endX, endY),
-                strokeWidth = strokeBase,
-                cap = StrokeCap.Round,
-            )
-            // Tiny secondary crystal barb on longer corner needles.
-            if (!compact && nearCorner && i % 2 == 0) {
-                val midX = startX + (endX - startX) * 0.52f
-                val midY = startY + (endY - startY) * 0.52f
-                val barbLen = len * 0.34f
-                val side = if (u < 0.5f) 1f else -1f
-                drawLine(
-                    color = frostTint.copy(alpha = alpha * 0.75f),
-                    start = Offset(midX, midY),
-                    end = Offset((midX + side * barbLen * 0.65f).coerceIn(0f, w), (midY + barbLen * 0.45f).coerceIn(0f, h * 0.36f)),
-                    strokeWidth = strokeBase * 0.8f,
-                    cap = StrokeCap.Round,
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val frostTint = Color(0xFFEBF4FD)
+                val mistBrush = Brush.verticalGradient(
+                    0.00f to frostTint.copy(alpha = 0.28f),
+                    0.10f to frostTint.copy(alpha = 0.14f),
+                    0.24f to Color.Transparent,
                 )
-            }
-        }
-
-        // Fine rime frost speckles dense along the top edge & upper corners, fading swiftly downward.
-        val speckCount = if (compact) 40 else 150
-        for (i in 0 until speckCount) {
-            val sx = snowHash(i, 307) * w
-            val edgeBias = abs((sx / w.coerceAtLeast(1f)) - 0.5f) * 2f // 0 center, 1 corners
-            val maxY = h * (0.13f + edgeBias * edgeBias * 0.21f)
-            val dyNorm = snowHash(i, 311).let { it * it } // cluster tightly against the top edge
-            val sy = dyNorm * maxY
-            val rad = (0.45f + snowHash(i, 313) * 0.65f).dp.toPx()
-            val alpha = (1f - dyNorm) * (0.28f + edgeBias * 0.26f) * (0.55f + snowHash(i, 317) * 0.45f)
-            drawCircle(
-                color = Color.White.copy(alpha = alpha.coerceIn(0f, 0.58f)),
-                radius = rad,
-                center = Offset(sx, sy),
-            )
-        }
-    }
+                val cornerR = w * 0.42f
+                val leftCornerBrush = Brush.radialGradient(
+                    0.00f to frostTint.copy(alpha = 0.30f),
+                    0.55f to frostTint.copy(alpha = 0.08f),
+                    1.00f to Color.Transparent,
+                    center = Offset(0f, 0f),
+                    radius = cornerR,
+                )
+                val rightCornerBrush = Brush.radialGradient(
+                    0.00f to frostTint.copy(alpha = 0.30f),
+                    0.55f to frostTint.copy(alpha = 0.08f),
+                    1.00f to Color.Transparent,
+                    center = Offset(w, 0f),
+                    radius = cornerR,
+                )
+                val needleCount = if (compact) 12 else 28
+                val strokeBase = (if (compact) 0.55f else 0.75f).dp.toPx()
+                val speckCount = if (compact) 40 else 120
+                onDrawBehind {
+                    drawRect(brush = mistBrush)
+                    drawCircle(brush = leftCornerBrush, radius = cornerR, center = Offset(0f, 0f))
+                    drawCircle(brush = rightCornerBrush, radius = cornerR, center = Offset(w, 0f))
+                    for (i in 0 until needleCount) {
+                        val u = (i + 0.5f) / needleCount
+                        val nearCorner = (u < 0.24f || u > 0.76f)
+                        val startX = u * w
+                        val startY = if (nearCorner) snowHash(i, 211) * h * 0.10f else 0f
+                        val lenFrac = (if (nearCorner) 0.13f else 0.06f) + snowHash(i, 223) * (if (nearCorner) 0.16f else 0.08f)
+                        val len = h * lenFrac
+                        val tilt = when {
+                            u < 0.24f -> 0.35f + snowHash(i, 227) * 0.65f
+                            u > 0.76f -> -0.35f - snowHash(i, 229) * 0.65f
+                            else -> (snowHash(i, 233) - 0.5f) * 1.1f
+                        }
+                        val endX = (startX + len * tilt).coerceIn(0f, w)
+                        val endY = (startY + len).coerceIn(0f, h * 0.36f)
+                        val alpha = (if (nearCorner) 0.34f else 0.20f) * (0.65f + snowHash(i, 239) * 0.35f)
+                        drawLine(
+                            color = frostTint.copy(alpha = alpha),
+                            start = Offset(startX, startY),
+                            end = Offset(endX, endY),
+                            strokeWidth = strokeBase,
+                            cap = StrokeCap.Round,
+                        )
+                        if (!compact && nearCorner && i % 2 == 0) {
+                            val midX = startX + (endX - startX) * 0.52f
+                            val midY = startY + (endY - startY) * 0.52f
+                            val barbLen = len * 0.34f
+                            val side = if (u < 0.5f) 1f else -1f
+                            drawLine(
+                                color = frostTint.copy(alpha = alpha * 0.75f),
+                                start = Offset(midX, midY),
+                                end = Offset((midX + side * barbLen * 0.65f).coerceIn(0f, w), (midY + barbLen * 0.45f).coerceIn(0f, h * 0.36f)),
+                                strokeWidth = strokeBase * 0.8f,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    }
+                    for (i in 0 until speckCount) {
+                        val sx = snowHash(i, 307) * w
+                        val edgeBias = abs((sx / w.coerceAtLeast(1f)) - 0.5f) * 2f
+                        val maxY = h * (0.13f + edgeBias * edgeBias * 0.21f)
+                        val dyNorm = snowHash(i, 311).let { it * it }
+                        val sy = dyNorm * maxY
+                        val rad = (0.45f + snowHash(i, 313) * 0.65f).dp.toPx()
+                        val alpha = (1f - dyNorm) * (0.28f + edgeBias * 0.26f) * (0.55f + snowHash(i, 317) * 0.45f)
+                        drawCircle(
+                            color = Color.White.copy(alpha = alpha.coerceIn(0f, 0.58f)),
+                            radius = rad,
+                            center = Offset(sx, sy),
+                        )
+                    }
+                }
+            },
+    )
 }
 
 /**
@@ -1707,12 +1666,13 @@ internal fun StoryBottomSnowDrift(
 internal fun StoryFullCardSnowOverlay(
     isPlaying: Boolean,
     reducedEffects: Boolean,
+    positionMsProvider: (() -> Long)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (reducedEffects) return
     var tSec by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(isPlaying, positionMsProvider != null) {
+        if (!isPlaying || positionMsProvider != null) return@LaunchedEffect
         var last = 0L
         while (true) {
             withFrameNanos { now ->
@@ -1725,6 +1685,7 @@ internal fun StoryFullCardSnowOverlay(
         }
     }
     Canvas(modifier = modifier.fillMaxSize()) {
-        drawStorySnowflakes(count = 32, timeSec = tSec + 17f, maxAlpha = 0.72f)
+        val activeTime = if (positionMsProvider != null) (positionMsProvider() / 1_000f) % 600f else tSec
+        drawStorySnowflakes(count = 46, timeSec = activeTime + 17f, maxAlpha = 0.72f)
     }
 }

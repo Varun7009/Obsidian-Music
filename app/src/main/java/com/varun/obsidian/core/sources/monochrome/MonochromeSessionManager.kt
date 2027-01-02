@@ -549,8 +549,16 @@ object MonochromeSessionManager {
 
         return try {
             withContext(Dispatchers.Main) {
+                if (!com.varun.obsidian.core.utils.BackgroundWebViewSafety.canCreateHiddenWebView(context)) {
+                    ObsidianLog.w(TAG, "Skipping background WebView after native crash guard")
+                    result.complete(ChallengeOutcome.Unavailable)
+                    return@withContext
+                }
+                com.varun.obsidian.core.utils.BackgroundWebViewSafety.markCreationStarted(context)
                 val wv = try {
-                    WebView(context)
+                    WebView(context).also {
+                        com.varun.obsidian.core.utils.BackgroundWebViewSafety.configureHiddenWebView(it)
+                    }
                 } catch (t: Throwable) {
                     ObsidianLog.w(TAG, "Background WebView creation failed: ${t.message}")
                     result.complete(ChallengeOutcome.Unavailable)

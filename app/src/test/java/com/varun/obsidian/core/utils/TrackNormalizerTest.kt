@@ -92,6 +92,27 @@ class TrackNormalizerTest {
         assertEquals(true, TrackNormalizer.isMetadataNoiseToken("2025"))
         assertEquals(true, TrackNormalizer.isMetadataNoiseToken("3:45"))
         assertEquals(false, TrackNormalizer.isMetadataNoiseToken("Karan Aujla"))
+        assertEquals(false, TrackNormalizer.isMetadataNoiseToken("Coldplay"))
+        assertEquals(false, TrackNormalizer.isMetadataNoiseToken("Playboi Carti"))
+        assertEquals(false, TrackNormalizer.isMetadataNoiseToken("Cityview"))
+        assertEquals(Pair("Coldplay", 1_200_000_000L), TrackNormalizer.parseSubtitleArtistAndViews("Coldplay • 1.2B views"))
+        assertEquals(Pair("Playboi Carti", 50_000_000L), TrackNormalizer.parseSubtitleArtistAndViews("Song • Playboi Carti • 50M plays"))
+        assertEquals(Pair("Dr. Dre", 1_200_000L), TrackNormalizer.parseSubtitleArtistAndViews("Dr. Dre • 1.2M views"))
+        assertEquals(Pair("A. R. Rahman", 0L), TrackNormalizer.parseSubtitleArtistAndViews("Song • A. R. Rahman"))
+        assertEquals(Pair("Mr. Probz", 0L), TrackNormalizer.parseSubtitleArtistAndViews("Song • Mr. Probz"))
+        assertEquals(false, TrackNormalizer.isMetadataNoiseToken("Live"))
+        assertEquals(Pair("Live", 12_000_000L), TrackNormalizer.parseSubtitleArtistAndViews("Song • Live • 12M views"))
+    }
+
+    @Test
+    fun `normalizeTitle preserves non-Latin combining marks`() {
+        assertEquals("तुम ही हो", TrackNormalizer.normalizeTitle("तुम ही हो (Official Video)"))
+        assertEquals("केसरिया", TrackNormalizer.normalizeTitle("केसरिया!"))
+        assertEquals("काला", TrackNormalizer.normalizeTitle("काला"))
+        assertEquals("कला", TrackNormalizer.normalizeTitle("कला"))
+        assertEquals(true, TrackNormalizer.normalizeTitle("काला") != TrackNormalizer.normalizeTitle("कला"))
+        assertEquals("ка́фе", TrackNormalizer.normalizeTitle("ка́фе"))
+        assertEquals("أُمُّ كُلْثُوم", TrackNormalizer.normalizeArtist("أُمُّ كُلْثُوم - Topic"))
     }
 
     @Test

@@ -6,9 +6,48 @@ import com.varun.obsidian.features.home.domain.model.HomeTrack
 
 private val separator = Regex("""(?i)[,;、，•]|\s+(?:feat(?:uring)?\.?|ft\.?|x|&|and|with)\s+""")
 private val suffix = Regex("""(?i)\s+-\s+topic$""")
+private val preservedBandNames = setOf(
+    "simon & garfunkel",
+    "simon and garfunkel",
+    "above & beyond",
+    "above and beyond",
+    "florence and the machine",
+    "florence & the machine",
+    "mumford & sons",
+    "mumford and sons",
+    "hall & oates",
+    "daryl hall & john oates",
+    "earth, wind & fire",
+    "earth wind & fire",
+    "crosby, stills & nash",
+    "crosby, stills, nash & young",
+    "tom petty and the heartbreakers",
+    "nick cave and the bad seeds",
+    "bob marley & the wailers",
+    "bob marley and the wailers",
+    "sly & the family stone",
+    "belle and sebastian",
+    "tegan and sara",
+    "chase & status",
+    "kool & the gang",
+    "brooks & dunn",
+    "dan + shay",
+    "selena gomez & the scene",
+    "marina and the diamonds",
+    "edward sharpe and the magnetic zeros",
+    "huey lewis and the news",
+    "echo & the bunnymen",
+    "siouxsie and the banshees",
+)
 internal fun artistKey(name: String) = name.trim().replace(suffix, "").lowercase()
-internal fun discoveryArtists(credit: String) = credit.split(separator)
-    .map { it.trim().replace(suffix, "") }.filter(String::isNotBlank).distinctBy(::artistKey)
+internal fun discoveryArtists(credit: String): List<String> {
+    val cleaned = credit.trim().replace(suffix, "")
+    if (cleaned.lowercase() in preservedBandNames) return listOf(cleaned)
+    return cleaned.split(separator)
+        .map { it.trim().replace(suffix, "") }
+        .filter(String::isNotBlank)
+        .distinctBy(::artistKey)
+}
 
 internal fun recordingKey(title: String, artist: String) =
     generateCanonicalId(title, discoveryArtists(artist).map(::artistKey).sorted().joinToString(","))
@@ -171,15 +210,26 @@ internal class DiscoveryTaste {
         }
     }
 
-    fun advance(track: HomeTrack, topic: String?, playedMs: Long, engaged: Boolean) {
+    fun advance(
+        track: HomeTrack,
+        topic: String?,
+        playedMs: Long,
+        engaged: Boolean,
+        clipDurationMs: Long = DISCOVER_SAMPLE_MS,
+    ) {
         if (topic != null) lastTopic = topic
         periodic = ++seen % 12 == 0 && !engaged
+        val safeClipMs = clipDurationMs.coerceAtLeast(1_000L)
+        val strongMs = discoveryStrongListenMs(safeClipMs)
+        val skipThresholdMs = minOf(7_500L, safeClipMs * 2L / 5L)
+        val quickSkipMs = minOf(3_000L, safeClipMs / 4L)
+        val midListenMs = safeClipMs / 2L
         when {
-            engaged || playedMs >= DISCOVER_STRONG_LISTEN_MS -> react(track, topic, if (engaged) 9 else 6)
-            playedMs < 7_500 -> {
+            engaged || playedMs >= strongMs -> react(track, topic, if (engaged) 9 else 6)
+            playedMs < skipThresholdMs -> {
                 // Scrolling past a loading card signals exploration, not a dislike.
-                if (playedMs > 0) react(track, topic, if (playedMs < 3_000) -4 else -2)
-                skips = if (playedMs < 3_000) skips + 1 else 0
+                if (playedMs > 0) react(track, topic, if (playedMs < quickSkipMs) -2 else -1)
+                skips = if (playedMs < quickSkipMs) skips + 1 else 0
                 if (++shortListens >= 5 || skips >= 3) {
                     shortListens = 0
                     explore = true
@@ -191,7 +241,7 @@ internal class DiscoveryTaste {
                 shortListens = 0
                 skips = 0
                 explore = false
-                if (playedMs >= DISCOVER_SAMPLE_MS / 2) react(track, topic, 2)
+                if (playedMs >= midListenMs) react(track, topic, 2)
             }
         }
     }
@@ -230,7 +280,7 @@ internal fun rankDiscoveryTracks(
                 (styles[topic] ?: 0) + (related[track.videoId] ?: 0) +
                 preference.coerceIn(-12, 12) + affinity.coerceIn(-8, 8)
             Rated(track, artists, base, base + affinity + preference)
-        }.sortedByDescending { it.base }.take(100).sortedByDescending { it.score }.toMutableList()
+        }.sortedByDescending { it.score }.take(100).toMutableList()
     val result = mutableListOf<HomeTrack>()
     var last = previous?.let { discoveryArtists(it.artist).map(::artistKey) }.orEmpty()
     while (pool.isNotEmpty()) {

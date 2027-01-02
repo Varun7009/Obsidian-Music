@@ -55,15 +55,27 @@ class UserAccountManager @Inject constructor(
     val isLoggedIn: Boolean
         get() = _accountState.value != null && !getCookie().isNullOrBlank()
 
-    /** True only when a signed-in account has a usable auth cookie and has not been marked expired. */
-    fun hasValidSessionCookie(): Boolean {
-        val cookie = getCookie()?.takeIf { it.isNotBlank() } ?: return false
-        return _accountState.value != null && !_needsRelogin.value && hasApiSid(cookie)
+    @Volatile
+    private var transientCookiePauseUntilMs: Long = 0L
+
+    private fun isCookiePaused(): Boolean =
+        _needsRelogin.value || System.currentTimeMillis() < transientCookiePauseUntilMs
+
+    /** A new route can clear a temporary pause. Only account validation can restore an expired session. */
+    fun onNetworkChanged() {
+        transientCookiePauseUntilMs = 0L
+        authRejectionTracker.reset()
     }
 
-    /** Returns the persisted cookie only while the session has not been marked expired. */
+    /** True only when a signed-in account has a usable auth cookie and has not been marked expired or paused. */
+    fun hasValidSessionCookie(): Boolean {
+        val cookie = getCookie()?.takeIf { it.isNotBlank() } ?: return false
+        return _accountState.value != null && !isCookiePaused() && hasApiSid(cookie)
+    }
+
+    /** Returns the persisted cookie only while the session has not been marked expired or temporarily paused. */
     fun getActiveCookie(): String? {
-        if (_needsRelogin.value) return null
+        if (isCookiePaused()) return null
         return getCookie()?.takeIf { it.isNotBlank() }
     }
 
@@ -120,13 +132,22 @@ class UserAccountManager @Inject constructor(
         val activeCookie = getActiveCookie() ?: return
         if (cookie.isNullOrBlank() || cookie != activeCookie) return
         if (authRejectionTracker.recordRejection(sourceKey, activeCookie)) {
-            markSessionExpired("rejected by multiple clients ($sourceKey)")
+            // Pause cookie usage temporarily in memory instead of persisting a permanent logout,
+            // because VPN/IP changes frequently trigger transient multi-client 403/LOGIN_REQUIRED errors.
+            transientCookiePauseUntilMs = System.currentTimeMillis() + TRANSIENT_COOKIE_PAUSE_MS
+            authRejectionTracker.reset()
+            ObsidianLog.w(
+                "UserAccountManager",
+                "Temporarily pausing YouTube cookie for ${TRANSIENT_COOKIE_PAUSE_MS / 1000}s after repeated rejections ($sourceKey)"
+            )
+            // This is the same account. Keep active streams and the provider's cooldown intact.
         }
     }
 
     fun recordCookieAccepted(cookie: String?) {
         val activeCookie = getActiveCookie() ?: return
         if (cookie.isNullOrBlank() || cookie != activeCookie) return
+        transientCookiePauseUntilMs = 0L
         authRejectionTracker.recordSuccess(activeCookie)
     }
 
@@ -188,6 +209,7 @@ class UserAccountManager @Inject constructor(
             .apply()
 
         _needsRelogin.value = false
+        transientCookiePauseUntilMs = 0L
         authRejectionTracker.reset()
         _accountState.value = UserAccount(
             name = name,
@@ -258,7 +280,7 @@ class UserAccountManager @Inject constructor(
                 response.code to response.body?.string().orEmpty()
             }
             if (code == 401 || code == 403) {
-                markSessionExpired("account check HTTP $code")
+                recordCookieRejected("account_menu", cookie)
                 return@withContext false
             }
             if (code in 200..299 && body.isNotBlank()) {
@@ -287,6 +309,7 @@ class UserAccountManager @Inject constructor(
     fun signOut() {
         prefs.edit().clear().apply()
         _needsRelogin.value = false
+        transientCookiePauseUntilMs = 0L
         authRejectionTracker.reset()
         _accountState.value = null
         notifySessionListeners()
@@ -340,6 +363,7 @@ class UserAccountManager @Inject constructor(
     companion object {
         internal const val AUTH_REJECTION_WINDOW_MS = 60_000L
         internal const val AUTH_REJECTIONS_BEFORE_EXPIRY = 2
+        private const val TRANSIENT_COOKIE_PAUSE_MS = 2 * 60_000L
 
         private const val KEY_NAME = "account_name"
         private const val KEY_EMAIL = "account_email"

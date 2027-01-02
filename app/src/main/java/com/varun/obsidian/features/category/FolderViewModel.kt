@@ -120,14 +120,14 @@ class FolderViewModel @Inject constructor(
                     val artistSongs = genericResults.filter {
                         it.type == "song" && (
                             it.uploader.contains(primaryName, ignoreCase = true) ||
-                                primaryName.contains(it.uploader, ignoreCase = true) ||
+                                (it.uploader.isNotBlank() && primaryName.contains(it.uploader, ignoreCase = true)) ||
                                 it.title.contains(primaryName, ignoreCase = true)
                             )
                     }
                     val artistAlbums = genericResults.filter {
                         it.type == "album" && (
                             it.uploader.contains(primaryName, ignoreCase = true) ||
-                                primaryName.contains(it.uploader, ignoreCase = true)
+                                (it.uploader.isNotBlank() && primaryName.contains(it.uploader, ignoreCase = true))
                             )
                     }
                     if (artistSongs.isNotEmpty() || artistAlbums.isNotEmpty()) {

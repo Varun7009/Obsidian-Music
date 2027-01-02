@@ -128,16 +128,19 @@ import com.varun.obsidian.core.ui.LocalHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // --- Swept Lyrics Typography & Physics Constants ---
-private const val UNSUNG_ALPHA = 0.45f
-private const val GLOW_ALPHA = 0.62f
-private val GLOW_RADIUS = 6.dp
-private val GLOW_ROOM = 10.dp
+private const val UNSUNG_ALPHA = 0.42f
+private const val GLOW_ALPHA = 0.85f
+private const val GLOW_AURA_ALPHA = 0.36f
+private val GLOW_RADIUS = 7.dp
+private val GLOW_AURA_RADIUS = 14.dp
+private val GLOW_ROOM = 12.dp
 
 private val BACKING_FONT_SIZE = 23.sp
 private val BACKING_LINE_HEIGHT = 29.sp
@@ -154,9 +157,9 @@ private const val PHASE_MOVING = 1
 private const val PHASE_AFTER = 2
 private const val GAP_RUNNING = -1f
 
-private val WIPE_FEATHER = 30.dp
-private val WORD_RISE = 2.dp
-private const val GROW_HEADROOM = 3f
+private val WIPE_FEATHER = 34.dp
+private val WORD_RISE = 3.2.dp
+private const val GROW_HEADROOM = 3.5f
 private val DUET_LANE = 44.dp
 
 private val GAP_ROW_HEIGHT = 40.dp
@@ -167,16 +170,16 @@ private val GAP_DOT_GAP = 5.dp
 private const val GAP_DOT_REST = 0.25f
 private const val GAP_REST_SCALE = 0.76f
 
-private val LINE_FALLOFF_ALPHA = floatArrayOf(1f, 0.8f, 0.7f, 0.58f, 0.46f)
+private val LINE_FALLOFF_ALPHA = floatArrayOf(1f, 0.78f, 0.62f, 0.48f, 0.36f)
 private val LINE_FALLOFF_BLUR = arrayOf(0.dp, 1.dp, 1.dp, 1.7.dp, 2.4.dp)
 private const val BROWSING_ALPHA = 0.8f
 private const val INACTIVE_SCALE = 0.98f
 private const val PRESSED_SCALE = 0.96f
 
-private const val SCROLL_LEAD_MIN_MS = 350L
-private const val SCROLL_LEAD_MAX_MS = 500L
-private val LYRIC_EASING = CubicBezierEasing(0.41f, 0f, 0.12f, 0.99f)
-private const val LYRIC_SETTLE_MS = 400
+private const val SCROLL_LEAD_MIN_MS = 380L
+private const val SCROLL_LEAD_MAX_MS = 520L
+private val LYRIC_EASING = CubicBezierEasing(0.32f, 0.0f, 0.16f, 1.0f)
+private const val LYRIC_SETTLE_MS = 420
 private const val STAGGER_STEPS = 3
 private const val STAGGER_FRACTION = 0.06f
 
@@ -223,10 +226,11 @@ fun DynamicLyricsView(
         lyrics.toDynamicLyricLines().withInstrumentalGaps()
     }
 
-    val playhead = remember(currentPositionFlow, playbackState) {
+    val isPlayingState by rememberUpdatedState(playbackState.isPlaying)
+    val playhead = remember(currentPositionFlow) {
         DynamicLyricPlayhead(
             positionProvider = { currentPositionFlow.value },
-            advancingProvider = { playbackState.isPlaying }
+            advancingProvider = { isPlayingState }
         )
     }
 
@@ -426,12 +430,19 @@ private fun DynamicLyricsList(
     val since = remember(lines) { mutableFloatStateOf(0f) }
 
     LaunchedEffect(run.id) {
-        if (run.id == 0) return@LaunchedEffect
+        if (run.id == 0 || abs(run.delta) <= 1.5f) return@LaunchedEffect
         animate(
             initialValue = 0f,
             targetValue = run.spanMs,
             animationSpec = tween(run.spanMs.toInt(), easing = LinearEasing),
         ) { value, _ -> since.floatValue = value }
+    }
+
+    LaunchedEffect(browsingByDrag) {
+        if (browsingByDrag && run.delta != 0f) {
+            since.floatValue = 0f
+            run = ScrollRun(0, 0f, LYRIC_SETTLE_MS)
+        }
     }
 
     var placed by remember(lines) { mutableStateOf(false) }
@@ -451,46 +462,58 @@ private fun DynamicLyricsList(
     }
 
     LaunchedEffect(focusLine, browsingByDrag) {
-        if (isSynced && !browsingByDrag && focusLine >= 0 && focusLine in lines.indices) {
-            snapshotFlow { listState.layoutInfo.viewportSize.height }.collect { vpHeight ->
-                if (vpHeight > 0) {
-                    val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
-                    when {
-                        !placed -> {
-                            val targetIndex = (focusLine - 1).coerceAtLeast(0)
-                            listState.scrollToItem(targetIndex, scrollOffset = 0)
-                            placed = true
-                            val itemNow = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
-                            if (itemNow != null) {
-                                val delta = (itemNow.offset - targetFocalOffset).toFloat()
-                                if (abs(delta) > 1f) {
-                                    listState.scrollBy(delta)
-                                }
-                            }
-                        }
-                        visible != null -> {
-                            val span = scrollLead(lines, clock.longValue).toInt()
-                            val delta = (visible.offset - targetFocalOffset).toFloat()
-                            run = ScrollRun(run.id + 1, delta, span)
-                            listState.animateScrollBy(
-                                value = delta,
-                                animationSpec = tween(durationMillis = span, easing = LYRIC_EASING),
-                            )
-                        }
-                        else -> {
-                            val targetIndex = (focusLine - 1).coerceAtLeast(0)
-                            listState.animateScrollToItem(targetIndex, scrollOffset = 0)
-                            val itemNow = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
-                            if (itemNow != null) {
-                                val delta = (itemNow.offset - targetFocalOffset).toFloat()
-                                if (abs(delta) > 1f) {
-                                    listState.animateScrollBy(
-                                        value = delta,
-                                        animationSpec = tween(durationMillis = 200, easing = LYRIC_EASING),
-                                    )
-                                }
-                            }
-                        }
+        if (!isSynced || browsingByDrag || focusLine < 0 || focusLine !in lines.indices) return@LaunchedEffect
+        val vpHeight = snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
+        if (vpHeight <= 0) return@LaunchedEffect
+        val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
+        when {
+            !placed -> {
+                since.floatValue = 0f
+                run = ScrollRun(0, 0f, LYRIC_SETTLE_MS)
+                val targetIndex = (focusLine - 1).coerceAtLeast(0)
+                listState.scrollToItem(targetIndex, scrollOffset = 0)
+                placed = true
+                val itemNow = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
+                if (itemNow != null) {
+                    val delta = (itemNow.offset - targetFocalOffset).toFloat()
+                    if (abs(delta) > 1.5f) {
+                        listState.scrollBy(delta)
+                    }
+                }
+            }
+            visible != null -> {
+                val rawDelta = (visible.offset - targetFocalOffset).toFloat()
+                // Never run a staggered wave when LazyColumn is clamped at top/bottom edge
+                // or when the line won't actually move — eliminates the first-line bounce.
+                val blockedByEdge = (rawDelta < 0f && !listState.canScrollBackward) ||
+                    (rawDelta > 0f && !listState.canScrollForward)
+                if (!blockedByEdge && abs(rawDelta) > 1.5f) {
+                    val span = scrollLead(lines, clock.longValue).toInt().coerceIn(380, 520)
+                    // Reset since BEFORE updating run so frame 0 has zero jump/bounce.
+                    since.floatValue = 0f
+                    run = ScrollRun(run.id + 1, rawDelta, span)
+                    listState.animateScrollBy(
+                        value = rawDelta,
+                        animationSpec = tween(durationMillis = span, easing = LYRIC_EASING),
+                    )
+                } else {
+                    since.floatValue = 0f
+                    run = ScrollRun(0, 0f, LYRIC_SETTLE_MS)
+                }
+            }
+            else -> {
+                since.floatValue = 0f
+                run = ScrollRun(0, 0f, LYRIC_SETTLE_MS)
+                val targetIndex = (focusLine - 1).coerceAtLeast(0)
+                listState.animateScrollToItem(targetIndex, scrollOffset = 0)
+                val itemNow = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
+                if (itemNow != null) {
+                    val delta = (itemNow.offset - targetFocalOffset).toFloat()
+                    if (abs(delta) > 1.5f) {
+                        listState.animateScrollBy(
+                            value = delta,
+                            animationSpec = tween(durationMillis = 260, easing = LYRIC_EASING),
+                        )
                     }
                 }
             }
@@ -610,7 +633,11 @@ private fun DynamicLyricsList(
 
                 val sung = offset < 0
                 val behind = if (run.delta >= 0f) index - focusLine else focusLine - index
-                val staggerDelay = behind.coerceIn(0, STAGGER_STEPS) * STAGGER_FRACTION * run.durationMs
+                val staggerDelay = if (run.id == 0 || abs(run.delta) <= 1.5f) {
+                    0f
+                } else {
+                    behind.coerceIn(0, STAGGER_STEPS) * STAGGER_FRACTION * run.durationMs
+                }
 
                 val interaction = remember { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
@@ -762,14 +789,31 @@ private fun DynamicPanelVoice(
     } else {
         val lit by animateFloatAsState(
             targetValue = if (!synced || sung || isActive) 1f else UNSUNG_ALPHA,
+            animationSpec = tween(durationMillis = 360, easing = LYRIC_EASING),
             label = "lyricLit",
         )
-        Text(
-            text = line.text,
-            style = style,
-            color = Color.White.copy(alpha = lit),
-            modifier = modifier.padding(room),
-        )
+        Box(
+            modifier = modifier,
+            contentAlignment = if (alignEnd) Alignment.TopEnd else Alignment.TopStart,
+        ) {
+            if (isActive && glowAlpha > 0.01f && !browsing) {
+                Text(
+                    text = line.text,
+                    style = style,
+                    color = Color.White,
+                    modifier = Modifier
+                        .graphicsLayer { alpha = glowAlpha * 0.42f }
+                        .blur(radius = GLOW_AURA_RADIUS, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                        .padding(room),
+                )
+            }
+            Text(
+                text = line.text,
+                style = style,
+                color = Color.White.copy(alpha = lit),
+                modifier = Modifier.padding(room),
+            )
+        }
     }
 }
 
@@ -843,9 +887,18 @@ private fun ObsidianSweptLyricLine(
         val position = drawnAt()
         when {
             position >= line.endMs -> drawContent()
-            position <= line.timeMs -> Unit
+            position <= line.animatesFromMs -> Unit
             else -> layout?.let {
-                sweepTo(it, line.revealedChars(position), line.sweepSpans, feather)
+                val headroomTop = (WORD_RISE.toPx() * GROW_HEADROOM) + 4.dp.toPx()
+                val headroomBottom = 6.dp.toPx()
+                sweepTo(
+                    layout = it,
+                    revealedChars = line.revealedChars(position),
+                    spans = line.sweepSpans,
+                    feather = feather,
+                    headroomTop = headroomTop,
+                    headroomBottom = headroomBottom,
+                )
             }
         }
     }
@@ -863,7 +916,22 @@ private fun ObsidianSweptLyricLine(
             modifier = riseAgainst(Modifier.padding(roomPadding)),
         )
 
-        // 2. Blooming glow layer for sustained notes
+        // 2a. Wide soft ambient swept aura across ALL sung words on the active line
+        if (glowAlpha > 0.01f) {
+            Text(
+                text = line.text,
+                style = style,
+                color = Color.White,
+                modifier = Modifier
+                    .graphicsLayer { alpha = glowAlpha * GLOW_AURA_ALPHA }
+                    .blur(radius = GLOW_AURA_RADIUS, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                    .padding(roomPadding)
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .then(sweep),
+            )
+        }
+
+        // 2b. Focused per-word blooming glow layer (EVERY active word + heightened held-note bloom)
         if (glowAlpha > 0.01f) {
             Text(
                 text = line.text,
@@ -876,7 +944,7 @@ private fun ObsidianSweptLyricLine(
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                     .drawWithContent {
                         val measured = layout ?: return@drawWithContent
-                        glowGrown(
+                        glowActiveAndGrown(
                             layout = measured,
                             line = line,
                             positionMs = drawnAt(),
@@ -910,9 +978,10 @@ private fun ObsidianSweptLyricLine(
 }
 
 /**
- * Draws text clipped to held letters at their individual bloom intensities.
+ * Draws luminous glow clipped to every active word AND heightened per-letter bloom
+ * for sustained held notes (Apple Music-style continuous per-word halo).
  */
-private fun ContentDrawScope.glowGrown(
+private fun ContentDrawScope.glowActiveAndGrown(
     layout: TextLayoutResult,
     line: DynamicLyricLine,
     positionMs: Long,
@@ -920,12 +989,70 @@ private fun ContentDrawScope.glowGrown(
     peak: Float,
     growth: CharGrowth,
 ) {
-    if (!line.isGrowing(positionMs)) return
+    if (!line.hasActiveWordGlow(positionMs)) return
     val em = layout.layoutInput.style.fontSize.toPx()
     val length = layout.layoutInput.text.length
+    val ceilingPad = peak * GROW_HEADROOM
+    val floorPad = peak * 1.2f
+
+    // 1. Soft focused halo on every currently sung word
+    for (index in line.words.indices) {
+        val glow = line.wordGlowIntensity(index, positionMs)
+        if (glow <= 0.02f) continue
+        if (line.growingAt(index)?.takeIf { positionMs in it.startMs..it.restsAtMs } != null) continue
+        val span = line.wordSpans.getOrNull(index) ?: continue
+        if (span.first > span.last || span.first >= length) continue
+        val lastChar = minOf(span.last, length - 1)
+        val visualLine = layout.getLineForOffset(span.first)
+        val lineEnd = layout.getLineEnd(visualLine, visibleEnd = true)
+        val endOffset = minOf(lastChar + 1, lineEnd)
+        val from = layout.xOn(span.first, visualLine, inset)
+        val to = layout.xOn(endOffset, visualLine, inset)
+        if (to <= from) continue
+        val lift = line.wordLift(index, positionMs)
+        val popScale = line.wordPopScale(index, positionMs)
+        val rowTop = layout.getLineTop(visualLine) + inset
+        val rowBottom = layout.getLineBottom(visualLine) + inset
+        // Never overlap adjacent wrapped lines: prevents dark/alpha bleed onto line 1 when line 2 glows.
+        val clipTop = if (visualLine == 0) rowTop - ceilingPad else rowTop
+        val clipBottom = if (visualLine == layout.lineCount - 1) rowBottom + floorPad else rowBottom
+        val dy = -lift * peak
+        val overhangX = (to - from) * (popScale - 1f) * 0.55f + (to - from) * 0.06f
+        val wordPaint = androidx.compose.ui.graphics.Paint().apply {
+            alpha = (glow * 0.85f).coerceIn(0f, 1f)
+        }
+        val layerRect = androidx.compose.ui.geometry.Rect(
+            left = from - overhangX,
+            top = clipTop,
+            right = to + overhangX,
+            bottom = clipBottom,
+        )
+        drawContext.canvas.saveLayer(layerRect, wordPaint)
+        clipRect(
+            left = layerRect.left,
+            top = layerRect.top,
+            right = layerRect.right,
+            bottom = layerRect.bottom,
+        ) {
+            translate(top = dy) {
+                scale(
+                    scaleX = popScale,
+                    scaleY = popScale,
+                    pivot = Offset((from + to) / 2f, (rowTop + rowBottom) / 2f),
+                ) {
+                    this@glowActiveAndGrown.drawContent()
+                }
+            }
+        }
+        drawContext.canvas.restore()
+    }
+
+    // 2. Heightened letter-by-letter bloom on held/sustained notes
+    if (!line.isGrowing(positionMs)) return
     for (word in line.growingWords) {
         if (positionMs < word.startMs || positionMs > word.restsAtMs) continue
         val span = line.wordSpans.getOrNull(word.index) ?: continue
+        if (span.first > span.last || span.first >= length) continue
         val fall = line.wordFall(word.index, positionMs)
         for (char in span.first..minOf(span.last, length - 1)) {
             word.sampleInto(char - span.first, positionMs, growth)
@@ -937,28 +1064,37 @@ private fun ContentDrawScope.glowGrown(
             val dx = growth.shift * em
             val dy = -growth.rise * peak * fall
             val rowTop = layout.getLineTop(visualLine) + inset
-            val bottom = layout.getLineBottom(visualLine) + inset
+            val rowBottom = layout.getLineBottom(visualLine) + inset
+            val clipTop = if (visualLine == 0) rowTop - ceilingPad else rowTop
+            val clipBottom = if (visualLine == layout.lineCount - 1) rowBottom + floorPad else rowBottom
             val overhang = (to - from) * (growth.scale - 1f) / 2f
-            clipRect(
+            val charPaint = androidx.compose.ui.graphics.Paint().apply {
+                alpha = (growth.bloom * 1.15f).coerceIn(0f, 1f)
+            }
+            val layerRect = androidx.compose.ui.geometry.Rect(
                 left = from - overhang + dx,
-                top = rowTop - peak * GROW_HEADROOM,
+                top = clipTop,
                 right = to + overhang + dx,
-                bottom = bottom,
+                bottom = clipBottom,
+            )
+            drawContext.canvas.saveLayer(layerRect, charPaint)
+            clipRect(
+                left = layerRect.left,
+                top = layerRect.top,
+                right = layerRect.right,
+                bottom = layerRect.bottom,
             ) {
                 translate(left = dx, top = dy) {
                     scale(
                         growth.scale,
                         growth.scale,
-                        Offset((from + to) / 2f, (rowTop + bottom) / 2f),
+                        Offset((from + to) / 2f, (rowTop + rowBottom) / 2f),
                     ) {
-                        this@glowGrown.drawContent()
+                        this@glowActiveAndGrown.drawContent()
                     }
                 }
-                drawRect(
-                    color = Color.White.copy(alpha = growth.bloom),
-                    blendMode = BlendMode.DstIn,
-                )
             }
+            drawContext.canvas.restore()
         }
     }
 }
@@ -995,26 +1131,42 @@ private fun ContentDrawScope.riseWith(
 
             val held = line.growingAt(index)?.takeIf { positionMs in it.startMs..it.restsAtMs }
             val lift = line.wordLift(index, positionMs)
-            if (held == null && lift <= 0.01f) continue
+            val popScale = line.wordPopScale(index, positionMs)
+            if (held == null && lift <= 0.01f && popScale <= 1.002f) continue
 
             val from = layout.xOn(start, visualLine, inset)
             val to = layout.xOn(end, visualLine, inset)
             if (to <= from) continue
 
-            if (start > at) sliceRisen(edge, top, from, bottom, 0f)
+            val ceilPad = peak * GROW_HEADROOM
+            val floorPad = peak * 1.2f
+            val safeTop = if (visualLine == 0) top - ceilPad else top
+            val safeBottom = if (visualLine == layout.lineCount - 1) bottom + floorPad else bottom
+            if (start > at) sliceRisen(edge, safeTop, from, safeBottom, 0f)
             if (held != null) {
                 growEach(
                     layout, held, line, positionMs, visualLine,
-                    start, end, top, bottom, inset, peak, em, growth,
+                    start, end, top, bottom, safeTop, safeBottom, inset, peak, em, growth,
                 )
             } else {
-                sliceRisen(from, top - peak, to, bottom, -lift * peak)
+                val overhangX = (to - from) * (popScale - 1f) * 0.55f
+                sliceRisen(
+                    from = from - overhangX,
+                    top = safeTop,
+                    to = to + overhangX,
+                    bottom = safeBottom,
+                    dy = -lift * peak,
+                    popScale = popScale,
+                    pivot = Offset((from + to) / 2f, (top + bottom) / 2f),
+                )
             }
             at = end
             edge = to
         }
         if (at < lineEnd) {
-            sliceRisen(edge, top, layout.getLineRight(visualLine) + inset, bottom, 0f)
+            val safeTop = if (visualLine == 0) top - peak else top
+            val safeBottom = if (visualLine == layout.lineCount - 1) bottom + peak else bottom
+            sliceRisen(edge, safeTop, layout.getLineRight(visualLine) + inset, safeBottom, 0f)
         }
     }
 }
@@ -1029,6 +1181,8 @@ private fun ContentDrawScope.growEach(
     end: Int,
     top: Float,
     bottom: Float,
+    clipTop: Float,
+    clipBottom: Float,
     inset: Float,
     peak: Float,
     em: Float,
@@ -1036,7 +1190,6 @@ private fun ContentDrawScope.growEach(
 ) {
     val fall = line.wordFall(word.index, positionMs)
     val first = line.wordSpans.getOrNull(word.index)?.first ?: 0
-    val ceiling = top - peak * GROW_HEADROOM
     val middle = (top + bottom) / 2f
     for (char in start until end) {
         word.sampleInto(char - first, positionMs, growth)
@@ -1048,9 +1201,9 @@ private fun ContentDrawScope.growEach(
         val overhang = (to - from) * (growth.scale - 1f) / 2f
         clipRect(
             left = from - overhang + dx,
-            top = ceiling,
+            top = clipTop,
             right = to + overhang + dx,
-            bottom = bottom,
+            bottom = clipBottom,
         ) {
             translate(left = dx, top = dy) {
                 scale(growth.scale, growth.scale, Offset((from + to) / 2f, middle)) {
@@ -1078,11 +1231,19 @@ private fun ContentDrawScope.sliceRisen(
     to: Float,
     bottom: Float,
     dy: Float,
+    popScale: Float = 1f,
+    pivot: Offset = Offset((from + to) / 2f, (top + bottom) / 2f),
 ) {
     if (to <= from) return
     clipRect(left = from, top = top, right = to, bottom = bottom) {
         translate(top = dy) {
-            this@sliceRisen.drawContent()
+            if (popScale > 1.002f) {
+                scale(scaleX = popScale, scaleY = popScale, pivot = pivot) {
+                    this@sliceRisen.drawContent()
+                }
+            } else {
+                this@sliceRisen.drawContent()
+            }
         }
     }
 }
@@ -1115,46 +1276,85 @@ private fun ContentDrawScope.sweepTo(
     revealedChars: Float,
     spans: List<IntRange>,
     feather: Boolean,
+    headroomTop: Float = 0f,
+    headroomBottom: Float = 0f,
 ) {
     if (revealedChars <= 0f) return
     if (revealedChars >= layout.layoutInput.text.length) {
         drawContent()
         return
     }
+    val featherPx = WIPE_FEATHER.toPx()
     for (visualLine in 0 until layout.lineCount) {
         val start = layout.getLineStart(visualLine)
         if (revealedChars <= start) return
         val end = layout.getLineEnd(visualLine, visibleEnd = true)
         val cut = revealedChars < end
+        val lineLeft = layout.getLineLeft(visualLine)
+        val lineRight = layout.getLineRight(visualLine)
         val right = if (cut) {
             horizontalAt(layout, revealedChars, visualLine, spans)
         } else {
-            layout.getLineRight(visualLine)
+            lineRight
         }
-        val top = layout.getLineTop(visualLine)
-        val bottom = layout.getLineBottom(visualLine)
+        val top = if (visualLine == 0) layout.getLineTop(visualLine) - headroomTop else layout.getLineTop(visualLine)
+        val bottom = if (visualLine == layout.lineCount - 1) layout.getLineBottom(visualLine) + headroomBottom else layout.getLineBottom(visualLine)
+        val clipRight = if (feather && cut) {
+            (right + featherPx * 0.25f).coerceAtMost(lineRight + featherPx)
+        } else {
+            right
+        }
+        val clipLeft = lineLeft - if (feather) 2f else 0f
 
-        clipRect(
-            left = layout.getLineLeft(visualLine),
+        if (!feather || !cut) {
+            clipRect(
+                left = clipLeft,
+                top = top,
+                right = clipRight,
+                bottom = bottom,
+            ) {
+                this@sweepTo.drawContent()
+            }
+            continue
+        }
+
+        // Isolate the feathered sweep in its own layer per visual line so line 2's DstIn
+        // gradient can NEVER erase or cast a dark shadow onto line 1 of a wrapped sentence.
+        val fadeStart = right - featherPx
+        val fadeEnd = right + featherPx * 0.25f
+        val layerRect = androidx.compose.ui.geometry.Rect(
+            left = minOf(clipLeft, fadeStart).coerceAtLeast(lineLeft - featherPx),
             top = top,
-            right = right,
+            right = fadeEnd,
+            bottom = bottom,
+        )
+        drawContext.canvas.saveLayer(layerRect, androidx.compose.ui.graphics.Paint())
+        clipRect(
+            left = clipLeft,
+            top = top,
+            right = clipRight,
             bottom = bottom,
         ) {
             this@sweepTo.drawContent()
         }
-
-        if (!feather || !cut) continue
-        clipRect(top = top, bottom = bottom) {
+        clipRect(
+            left = layerRect.left,
+            top = top,
+            right = fadeEnd,
+            bottom = bottom,
+        ) {
             drawRect(
                 brush = Brush.horizontalGradient(
                     0f to Color.White,
+                    0.55f to Color.White.copy(alpha = 0.78f),
                     1f to Color.Transparent,
-                    startX = (right - WIPE_FEATHER.toPx()).coerceAtLeast(layout.getLineLeft(visualLine)),
-                    endX = right,
+                    startX = fadeStart,
+                    endX = fadeEnd,
                 ),
                 blendMode = BlendMode.DstIn,
             )
         }
+        drawContext.canvas.restore()
     }
 }
 

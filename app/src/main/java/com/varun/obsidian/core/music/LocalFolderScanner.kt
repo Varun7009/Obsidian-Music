@@ -261,7 +261,9 @@ object LocalFolderScanner {
                     artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                     dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
                     albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-                    relPathCol = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                    relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                    } else -1
                 }
                 val id = cursor.getLong(idCol)
                 if (!seenTrackIds.add(id)) return@queryPagedAudio

@@ -35,7 +35,9 @@ class SpotifyIntegrationViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     val userPreferencesManager: UserPreferencesManager,
     val playbackController: PlaybackController,
-    val backupManager: com.varun.obsidian.core.data.AppDataBackupManager
+    val backupManager: com.varun.obsidian.core.data.AppDataBackupManager,
+    val discordRpcManager: com.varun.obsidian.core.social.discord.DiscordRpcManager,
+    val listenTogetherManager: com.varun.obsidian.core.social.listentogether.ListenTogetherManager,
 ) : ViewModel() {
 
     val playlists: StateFlow<List<PlaylistEntity>> = playlistRepository.onlinePlaylists

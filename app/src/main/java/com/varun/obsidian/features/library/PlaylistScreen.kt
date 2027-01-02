@@ -23,7 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
@@ -162,6 +162,37 @@ fun PlaylistScreen(
         if (uri != null) {
             editCoverUri = uri
             shouldResetCover = false
+        }
+    }
+    var pendingMediaDeletes by remember {
+        mutableStateOf<List<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>>(emptyList())
+    }
+    val mediaDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK && pendingMediaDeletes.isNotEmpty()) {
+            viewModel.finalizePendingMediaDeletes(pendingMediaDeletes)
+        }
+        pendingMediaDeletes = emptyList()
+    }
+    val requestPendingMediaDeletes: (List<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>) -> Unit = { items ->
+        if (items.isNotEmpty()) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                runCatching {
+                    val intent = android.provider.MediaStore.createDeleteRequest(
+                        context.contentResolver,
+                        items.map { it.uri }
+                    )
+                    pendingMediaDeletes = items
+                    mediaDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(intent.intentSender).build())
+                }
+            } else {
+                val firstSender = items.firstOrNull { it.fallbackIntentSender != null }?.fallbackIntentSender
+                if (firstSender != null) {
+                    pendingMediaDeletes = items
+                    mediaDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(firstSender).build())
+                }
+            }
         }
     }
 
@@ -408,9 +439,10 @@ fun PlaylistScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // 3rd: Centered Action Buttons (Shuffle, Play Pill, Sort, Search, Download)
-                // The Sync button makes this a six-item row, which needs tighter metrics on phone widths.
-                val compactActions = playlist?.canSyncSource() == true &&
+                // 3rd: Centered Action Buttons (Shuffle, Play Pill, Sort, Search, Sync, Download)
+                // With both Sort and Sync visible, this becomes a six-item row that overflows narrow phones.
+                val compactActions = canSort &&
+                    playlist?.canSyncSource() == true &&
                     androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 440
                 val circleSize = if (compactActions) 40.dp else 46.dp
                 Row(
@@ -685,7 +717,8 @@ fun PlaylistScreen(
                                 if (isFullyDownloaded) {
                                     android.widget.Toast.makeText(
                                         context,
-                                        "All ${tracks.size} songs are already downloaded offline!",
+                                        if (tracks.size == 1) "This song is already downloaded offline!"
+                                        else "All ${tracks.size} songs are already downloaded offline!",
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
                                 } else {
@@ -1061,7 +1094,7 @@ fun PlaylistScreen(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = ObsidianChrome.detailInk, modifier = Modifier.size(22.dp))
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ObsidianChrome.detailInk, modifier = Modifier.size(22.dp))
             }
             
             Surface(
@@ -1214,7 +1247,7 @@ fun PlaylistScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        trackToDelete?.let { viewModel.removeTracks(listOf(it)) }
+                        trackToDelete?.let { viewModel.removeTracks(listOf(it), requestPendingMediaDeletes) }
                         trackToDelete = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ObsidianChrome.neutral(MaterialTheme.colorScheme.error, Color(0xFFAD2229)))
@@ -1249,7 +1282,7 @@ fun PlaylistScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        viewModel.removeTracks(tracks.filter { it.id in selectedTracks })
+                        viewModel.removeTracks(tracks.filter { it.id in selectedTracks }, requestPendingMediaDeletes)
                         selectedTracks = emptySet()
                         onSelectionModeChange(false)
                         showBulkDeleteConfirm = false

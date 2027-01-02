@@ -17,14 +17,17 @@ import java.util.concurrent.TimeUnit
 object StreamHealthProber {
 
     private const val TAG = "StreamProber"
-    private const val PROBE_TIMEOUT_SECONDS = 5L
+    // Short 6s callTimeout ceiling for pre-flight probes.
+    private const val PROBE_TIMEOUT_SECONDS = 6L
     private const val AUTH_BOUNDARY_BYTES = 1024L * 1024L
     private const val PROBE_READ_BYTES = 16L * 1024L
+    private const val PROBE_RANGE_BYTES = 64L * 1024L
     private val REFUSAL_STATUSES = setOf(401, 403, 404, 410)
 
     enum class Verdict {
         OK,
         REFUSED,
+        RATE_LIMITED,
         UNREACHABLE,
     }
 
@@ -33,12 +36,25 @@ object StreamHealthProber {
 
     private val probeClient: OkHttpClient by lazy {
         NetworkModule.sharedClient.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    internal fun computeProbeRangeHeader(clen: Long?, maxWindow: Long): String {
+        val start = if (clen != null && clen > AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES) {
+            AUTH_BOUNDARY_BYTES
+        } else {
+            0L
+        }
+        val effectiveWindow = minOf(PROBE_RANGE_BYTES, maxWindow.coerceAtLeast(1L))
+        val endInclusive = if (clen != null && clen > start) {
+            minOf(start + effectiveWindow - 1L, clen - 1L)
+        } else {
+            start + effectiveWindow - 1L
+        }
+        return "bytes=$start-$endInclusive"
     }
 
     fun probe(
@@ -57,26 +73,19 @@ object StreamHealthProber {
 
         val clen = parsed.queryParameter("clen")?.toLongOrNull()
         if (!isHls) {
-            val start = if (clen != null && clen > AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES) {
-                AUTH_BOUNDARY_BYTES
-            } else {
-                0L
-            }
             val maxWindow = YouTubeInnertubeResolver.maxRangeBytesForStreamUrl(url)
-            val rangeHeader = when {
-                maxWindow != Long.MAX_VALUE -> {
-                    val end = minOf(start + maxWindow, clen ?: Long.MAX_VALUE) - 1L
-                    "bytes=$start-$end"
-                }
-                clen != null && clen > start -> "bytes=$start-${clen - 1L}"
-                else -> "bytes=$start-"
-            }
-            reqBuilder.header("Range", rangeHeader)
+            reqBuilder.header("Range", computeProbeRangeHeader(clen, maxWindow))
         }
 
         return try {
             probeClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val code = resp.code
+                if (code == 429) {
+                    if (YouTubeInnertubeResolver.isYouTubeMediaHost(url)) {
+                        YouTubeInnertubeResolver.recordPlaybackRateLimit(resp.header("Retry-After"))
+                    }
+                    return Verdict.RATE_LIMITED
+                }
                 val contentType = resp.header("Content-Type").orEmpty().lowercase()
                 if (code in REFUSAL_STATUSES) {
                     ObsidianLog.w(TAG, "Probe refused HTTP $code for host=${parsed.host} c=${parsed.queryParameter("c")} itag=${parsed.queryParameter("itag")}")

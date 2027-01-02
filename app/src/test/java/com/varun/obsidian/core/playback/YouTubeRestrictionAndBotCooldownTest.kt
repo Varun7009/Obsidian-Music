@@ -181,14 +181,16 @@ class YouTubeRestrictionAndBotCooldownTest {
     }
 
     @Test
-    fun shortsReelHtmlParsingExceptionClassifiesAsConfirmedUnavailable_andRestrictionsAdvanceQueue() {
+    fun htmlOrIncompleteResponsesDoNotProveContentIsPrivate() {
         val shortsError = org.schabi.newpipe.extractor.exceptions.ParsingException(
             "Got HTML document, expected JSON response (latest url was: \"https://youtubei.googleapis.com/youtubei/v1/reel/reel_item_watch?id=AMCwYdTJ_PE\")"
         )
-        assertEquals(
-            AudioStreamRepository.StreamFailureReason.PRIVATE,
-            AudioStreamRepository.classifyYouTubeError(shortsError),
-        )
+        assertNull(AudioStreamRepository.classifyYouTubeError(shortsError))
+        assertNull(AudioStreamRepository.classifyYouTubeError(ContentNotAvailableException("Unexpected end of input")))
+        assertNull(AudioStreamRepository.classifyPlayability("UNPLAYABLE", null))
+        assertNull(AudioStreamRepository.classifyPlayability("ERROR", "Robotics playlist"))
+        assertEquals(AudioStreamRepository.StreamFailureReason.REGIONAL,
+            AudioStreamRepository.classifyPlayability("UNPLAYABLE", "This video is not available in your country"))
         assertTrue(isConfirmedUnavailableReason(AudioStreamRepository.StreamFailureReason.PRIVATE))
         assertTrue(isConfirmedUnavailableReason(AudioStreamRepository.StreamFailureReason.AGE_RESTRICTED))
         assertTrue(isConfirmedUnavailableReason(AudioStreamRepository.StreamFailureReason.MUSIC_PREMIUM))
@@ -226,7 +228,7 @@ class YouTubeRestrictionAndBotCooldownTest {
             AudioStreamRepository.failureBlockTtlMs(AudioStreamRepository.StreamFailureReason.RATE_LIMITED),
         )
         assertEquals(
-            AudioStreamRepository.BOT_COOLDOWN_MS,
+            AudioStreamRepository.NETWORK_COOLDOWN_MS,
             AudioStreamRepository.failureBlockTtlMs(AudioStreamRepository.StreamFailureReason.EXTRACT_COOLDOWN),
         )
         assertEquals(

@@ -2,7 +2,6 @@
 
 import androidx.media3.common.MimeTypes
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manifest and stream container detection.
@@ -10,9 +9,9 @@ import java.util.concurrent.ConcurrentHashMap
 object StreamContainer {
     private const val MAX_REMEMBERED = 64
     private const val REOPEN_PARAMETER = "manifest_reopen"
-    private val declared = ConcurrentHashMap<String, String>()
-    private val serving = ConcurrentHashMap<String, String>()
-    private val alternatives = ConcurrentHashMap<String, Boolean>()
+    private val declared = boundedLruMap<String, String>(MAX_REMEMBERED)
+    private val serving = boundedLruMap<String, String>(MAX_REMEMBERED)
+    private val alternatives = boundedLruMap<String, Boolean>(MAX_REMEMBERED)
 
     private val EXTENSIONLESS_HLS_HINT = Regex(
         """(?:[?&](?:manifest_reopen|format|type|mime|transport|container)=|/)(?:hls|m3u8)(?:[/?&#]|$)""",
@@ -29,12 +28,11 @@ object StreamContainer {
             "dash", "mpd" -> MimeTypes.APPLICATION_MPD
             else -> return
         }
-        if (declared.size >= MAX_REMEMBERED) declared.clear()
-        declared[url] = mime
+        synchronized(declared) { declared[url] = mime }
     }
 
     fun manifestMimeOf(url: String): String? {
-        declared[url]?.let { return it }
+        synchronized(declared) { declared[url] }?.let { return it }
         val lower = url.lowercase(Locale.ROOT)
         if (lower.startsWith("data:")) {
             return when {
@@ -54,36 +52,36 @@ object StreamContainer {
     fun isManifest(url: String): Boolean = manifestMimeOf(url) != null
 
     fun served(mediaId: String, url: String) {
-        if (serving.size >= MAX_REMEMBERED) serving.clear()
-        serving[mediaId] = url
+        synchronized(serving) { serving[mediaId] = url }
     }
 
-    fun lastServedUrl(mediaId: String): String? = serving[mediaId]
+    fun lastServedUrl(mediaId: String): String? = synchronized(serving) { serving[mediaId] }
 
-    fun mediaIdForUrl(url: String): String? = serving.entries.firstOrNull { it.value == url }?.key
+    fun mediaIdForUrl(url: String): String? = synchronized(serving) {
+        serving.entries.firstOrNull { it.value == url }?.key
+    }
 
-    fun manifestServing(mediaId: String): String? = serving[mediaId]?.let(::manifestMimeOf)
+    fun manifestServing(mediaId: String): String? = lastServedUrl(mediaId)?.let(::manifestMimeOf)
 
     fun recordAlternative(mediaId: String, isAlternative: Boolean) {
-        if (alternatives.size >= MAX_REMEMBERED) alternatives.clear()
-        alternatives[mediaId] = isAlternative
+        synchronized(alternatives) { alternatives[mediaId] = isAlternative }
     }
 
     fun isAlternative(mediaId: String, uri: String = ""): Boolean {
         if (uri.contains("direct=1") || uri.contains("fallback=1")) return false
         if (uri.contains("q=hifi")) return true
-        return alternatives[mediaId] == true
+        return synchronized(alternatives) { alternatives[mediaId] == true }
     }
 
     fun clear(mediaId: String) {
-        serving.remove(mediaId)
-        alternatives.remove(mediaId)
+        synchronized(serving) { serving.remove(mediaId) }
+        synchronized(alternatives) { alternatives.remove(mediaId) }
     }
 
     fun clearAll() {
-        serving.clear()
-        alternatives.clear()
-        declared.clear()
+        synchronized(serving) { serving.clear() }
+        synchronized(alternatives) { alternatives.clear() }
+        synchronized(declared) { declared.clear() }
     }
 
     fun markedForManifestReopen(uri: String, mime: String): String {
@@ -92,10 +90,28 @@ object StreamContainer {
             MimeTypes.APPLICATION_M3U8 -> "hls"
             else -> return uri
         }
-        val fragmentAt = uri.indexOf('#')
-        val base = if (fragmentAt >= 0) uri.substring(0, fragmentAt) else uri
-        val fragment = if (fragmentAt >= 0) uri.substring(fragmentAt) else ""
+        val clean = withoutManifestReopen(uri)
+        val fragmentAt = clean.indexOf('#')
+        val base = if (fragmentAt >= 0) clean.substring(0, fragmentAt) else clean
+        val fragment = if (fragmentAt >= 0) clean.substring(fragmentAt) else ""
         val separator = if ('?' in base) '&' else '?'
         return "$base$separator$REOPEN_PARAMETER=$transport$fragment"
+    }
+
+    /** Strips any inherited manifest_reopen / manifest_ticket query params from [uri]. */
+    fun withoutManifestReopen(uri: String): String {
+        val fragmentAt = uri.indexOf('#')
+        val withoutFragment = if (fragmentAt >= 0) uri.substring(0, fragmentAt) else uri
+        val fragment = if (fragmentAt >= 0) uri.substring(fragmentAt) else ""
+        val queryAt = withoutFragment.indexOf('?')
+        if (queryAt < 0) return uri
+        val base = withoutFragment.substring(0, queryAt)
+        val kept = withoutFragment.substring(queryAt + 1)
+            .split('&')
+            .filter { part ->
+                val key = part.substringBefore('=')
+                part.isNotBlank() && key != REOPEN_PARAMETER && key != "manifest_ticket"
+            }
+        return if (kept.isEmpty()) "$base$fragment" else "$base?${kept.joinToString("&")}$fragment"
     }
 }

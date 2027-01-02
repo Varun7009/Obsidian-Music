@@ -1,5 +1,6 @@
 ﻿package com.varun.obsidian.core.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.varun.obsidian.core.music.SearchResult
@@ -11,14 +12,29 @@ data class SearchHistoryEntity(
     val title: String,
     val uploader: String,
     val thumbnailUrl: String,
-    val timestampMs: Long
+    val timestampMs: Long,
+    @ColumnInfo(defaultValue = "'song'")
+    val type: String = "song",
+    @ColumnInfo(defaultValue = "0")
+    val views: Long = 0L,
+    @ColumnInfo(defaultValue = "0")
+    val durationSeconds: Int = 0,
+    val albumId: String? = null,
+    val artistId: String? = null,
+    val isExplicit: Boolean? = null
 ) {
     fun toSearchResult(): SearchResult {
         return SearchResult(
             videoId = videoId,
             title = title,
             uploader = uploader,
-            thumbnailUrl = thumbnailUrl
+            thumbnailUrl = thumbnailUrl,
+            type = type,
+            views = views,
+            durationSeconds = durationSeconds,
+            albumId = albumId,
+            artistId = artistId,
+            isExplicit = isExplicit
         )
     }
 
@@ -29,7 +45,13 @@ data class SearchHistoryEntity(
                 title = result.title,
                 uploader = result.uploader,
                 thumbnailUrl = result.thumbnailUrl,
-                timestampMs = timestampMs
+                timestampMs = timestampMs,
+                type = result.type,
+                views = result.views,
+                durationSeconds = result.durationSeconds,
+                albumId = result.albumId,
+                artistId = result.artistId,
+                isExplicit = result.isExplicit
             )
         }
     }

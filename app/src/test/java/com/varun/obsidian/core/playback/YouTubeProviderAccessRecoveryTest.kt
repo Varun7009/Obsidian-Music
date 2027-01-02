@@ -49,10 +49,33 @@ class YouTubeProviderAccessRecoveryTest {
         val unknownYoutubeHeaders = YouTubeInnertubeResolver.clientHeadersForStreamUrl(
             "https://rr2.googlevideo.com/videoplayback?itag=140&clen=4096"
         )
-        assertTrue(unknownYoutubeHeaders["User-Agent"].orEmpty().contains("com.google.ios.youtube"))
+        assertTrue(unknownYoutubeHeaders.isEmpty())
+        assertTrue(YouTubeInnertubeResolver.clientHeadersForStreamUrl(
+            "https://notgooglevideo.com/song?c=WEB"
+        ).isEmpty())
 
         assertTrue(
             YouTubeInnertubeResolver.clientHeadersForStreamUrl("https://cdn.example.org/track.flac").isEmpty()
+        )
+    }
+
+    @Test
+    fun computeProbeRangeHeader_boundsWindowTo64KbInsteadOfWholeTrack() {
+        assertEquals(
+            "bytes=1048576-1114111",
+            StreamHealthProber.computeProbeRangeHeader(clen = 5_000_000L, maxWindow = Long.MAX_VALUE)
+        )
+        assertEquals(
+            "bytes=0-65535",
+            StreamHealthProber.computeProbeRangeHeader(clen = null, maxWindow = Long.MAX_VALUE)
+        )
+        assertEquals(
+            "bytes=0-4095",
+            StreamHealthProber.computeProbeRangeHeader(clen = 4_096L, maxWindow = Long.MAX_VALUE)
+        )
+        assertEquals(
+            "bytes=1048576-1052671",
+            StreamHealthProber.computeProbeRangeHeader(clen = 5_000_000L, maxWindow = 4_096L)
         )
     }
 
@@ -117,6 +140,47 @@ class YouTubeProviderAccessRecoveryTest {
         assertFalse(rotatingState.onError("vid2", httpStatus = 403, allowClientRotation = true).shouldRetry)
     }
 
+    @Test
+    fun media429OnSecondRange_stopsWithoutRetryAndRespectsProviderDeadline() {
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val spec = unsafeClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, DataSpec::class.java) as DataSpec
+        val rejected = HttpDataSource.InvalidResponseCodeException(
+            429, "Wait", null, mapOf("retry-after" to listOf("45")), spec, ByteArray(0),
+        )
+        val upstream = object : BaseDataSource(false) {
+            override fun open(dataSpec: DataSpec): Long = error("unused")
+            override fun read(buffer: ByteArray, offset: Int, length: Int) = length
+            override fun getUri(): Uri? = null
+            override fun close() = Unit
+        }
+        val saved = YouTubeInnertubeResolver.playbackRequestCooldown
+        var now = 1000L
+        try {
+            YouTubeInnertubeResolver.playbackRequestCooldown = com.varun.obsidian.core.sources.PlaybackRequestCooldown { now }
+            for (host in listOf("other.example", "r.googlevideo.com")) {
+                val offsets = mutableListOf<Long>()
+                val source = ChunkedDataSource(upstream, 256L, subRangeOpener = { _, pos, len ->
+                    offsets += pos
+                    if (pos > 0) throw rejected
+                    len
+                })
+                source.openResolved(0L, 512L, 512L, host, spec, "https://$host/song")
+                assertEquals(256, source.read(ByteArray(256), 0, 256))
+                assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
+                    source.read(ByteArray(256), 0, 256)
+                }
+                assertEquals(listOf(0L, 256L), offsets)
+                assertEquals(host == "r.googlevideo.com", YouTubeInnertubeResolver.isPlaybackRequestRateLimited())
+            }
+            assertFalse(StreamRetryState().onError("row", httpStatus = 429).shouldRetry)
+            assertEquals(45_250L, YouTubeInnertubeResolver.remainingPlaybackRateLimitMs())
+            now += 45_250L
+            assertFalse(YouTubeInnertubeResolver.isPlaybackRequestRateLimited())
+        } finally {
+            YouTubeInnertubeResolver.playbackRequestCooldown = saved
+        }
+    }
     @Test
     fun chunkedDataSource_reports403AndCapsRangeWindowViaProvider() {
         val unsafeClass = Class.forName("sun.misc.Unsafe")

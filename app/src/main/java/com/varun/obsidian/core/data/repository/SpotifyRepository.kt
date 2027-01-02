@@ -43,6 +43,15 @@ class SpotifyRepository @Inject constructor(
                 url.contains("spotify", ignoreCase = true)
         }
 
+        internal fun isAnimatedArtworkAllowedOnNetwork(
+            showCanvas: Boolean,
+            canvasOverCellular: Boolean,
+            meteredConnection: Boolean?
+        ): Boolean {
+            if (!showCanvas) return false
+            return canvasOverCellular || meteredConnection == false
+        }
+
         internal fun shouldLoadSpotifyCanvas(
             showCanvas: Boolean,
             prioritizeSpotifyCanvas: Boolean,
@@ -50,8 +59,9 @@ class SpotifyRepository @Inject constructor(
             canvasOverCellular: Boolean,
             meteredConnection: Boolean?
         ): Boolean {
-            if (!showCanvas || !prioritizeSpotifyCanvas || spdcToken.isBlank()) return false
-            return canvasOverCellular || meteredConnection != true
+            if (!isAnimatedArtworkAllowedOnNetwork(showCanvas, canvasOverCellular, meteredConnection)) return false
+            if (!prioritizeSpotifyCanvas || spdcToken.isBlank()) return false
+            return true
         }
 
         internal fun filterEffectiveCanvasUrl(
@@ -318,8 +328,12 @@ class SpotifyRepository @Inject constructor(
      * motion artwork is available publicly without login.
      */
     suspend fun getCanvasUrl(title: String, artist: String, album: String = ""): String? = withContext(Dispatchers.IO) {
-        if (!userPreferencesManager.showCanvas) return@withContext null
-        if (!userPreferencesManager.canvasOverCellular && userPreferencesManager.meteredConnection == true) {
+        if (!isAnimatedArtworkAllowedOnNetwork(
+                showCanvas = userPreferencesManager.showCanvas,
+                canvasOverCellular = userPreferencesManager.canvasOverCellular,
+                meteredConnection = userPreferencesManager.meteredConnection
+            )
+        ) {
             return@withContext null
         }
 

@@ -318,7 +318,9 @@ private fun LibraryScreenContent(
                             Box(modifier = Modifier.elasticListOverscrollItem(libraryOverscroll, "section_playlists_header")) {
                                 SectionHeader(
                                     title = "Playlists",
-                                    subtitle = if (allOnlinePlaylists.isNotEmpty()) com.varun.obsidian.core.utils.countLabel(allOnlinePlaylists.size, "online collection") else "Online collections"
+                                    subtitle = if (allOnlinePlaylists.isNotEmpty()) {
+                                        pluralStringResource(R.plurals.refactor_online_collections_count, allOnlinePlaylists.size, allOnlinePlaylists.size)
+                                    } else "Online collections"
                                 )
                             }
                         }
@@ -402,48 +404,121 @@ private fun LibraryScreenContent(
                             }
                         }
 
+                        // ── 1b. FAVORITE ARTISTS SECTION (HORIZONTAL CAROUSEL, MAX 5 PER COLUMN) ──
+                        item(key = "divider_before_favorite_artists") {
+                            Spacer(
+                                modifier = Modifier
+                                    .elasticListOverscrollItem(libraryOverscroll, "divider_before_favorite_artists")
+                                    .height(22.dp)
+                            )
+                        }
                         item(key = "favorite_artists_header") {
-                            val colors = MaterialTheme.obsidian
-                            Row(
-                                Modifier.elasticListOverscrollItem(libraryOverscroll, "favorite_artists_header")
-                                    .fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                                    .clip(RoundedCornerShape(16.dp)).background(colors.bgSurface)
-                                    .tapHapticClickable(onClick = { favoritesExpanded = !favoritesExpanded })
-                                    .heightIn(min = 52.dp).padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("Favorite Artists", Modifier.weight(1f), color = colors.textPrimary,
-                                    style = MaterialTheme.typography.titleMedium)
-                                if (favoriteArtists.isNotEmpty()) Text(favoriteArtists.size.toString(), color = colors.textSecondary)
-                                Spacer(Modifier.width(8.dp))
-                                Icon(if (favoritesExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    if (favoritesExpanded) "Collapse favorite artists" else "Expand favorite artists",
-                                    tint = colors.textPrimary)
+                            Box(modifier = Modifier.elasticListOverscrollItem(libraryOverscroll, "favorite_artists_header")) {
+                                SectionHeader(
+                                    title = "Favorite Artists",
+                                    subtitle = if (favoriteArtists.isNotEmpty()) "${favoriteArtists.size} starred artists" else "Star an artist to pin them here"
+                                )
                             }
                         }
-                        if (favoritesExpanded && favoriteArtists.isEmpty()) {
+                        if (favoriteArtists.isEmpty()) {
                             item(key = "favorite_artists_empty") {
-                                Text("Star an artist to see them here.", color = MaterialTheme.obsidian.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp))
+                                Text(
+                                    text = "Star an artist to see them here.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = MaterialTheme.obsidian.textSecondary,
+                                    modifier = Modifier
+                                        .elasticListOverscrollItem(libraryOverscroll, "favorite_artists_empty")
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
                             }
-                        }
-                        if (favoritesExpanded) {
-                            itemsIndexed(favoriteArtists, key = { _, item -> "favorite_artist_${item.id}" }) { _, artist ->
-                                val colors = MaterialTheme.obsidian
-                                Row(
-                                    Modifier.elasticListOverscrollItem(libraryOverscroll, "favorite_artist_${artist.id}")
-                                        .fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp))
-                                        .tapHapticClickable(onClick = {
-                                            viewModel.openFavoriteArtist(artist, onNavigateToArtist) {
-                                                onNavigateToPlaylist(artist.id)
-                                            }
-                                        }).heightIn(min = 52.dp).padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                        } else {
+                            item(key = "favorite_artists_carousel") {
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .elasticListOverscrollItem(libraryOverscroll, "favorite_artists_carousel")
+                                        .fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Rounded.Person, null, tint = colors.textSecondary, modifier = Modifier.size(24.dp))
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(favoriteArtistTitle(artist), Modifier.weight(1f), color = colors.textPrimary,
-                                        style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    val columnWidth = minOf(maxWidth * 0.90f, 380.dp)
+                                    val columns = favoriteArtists.chunked(if (isLandscapeViewport()) 3 else 5)
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp)
+                                    ) {
+                                        items(
+                                            count = columns.size,
+                                            key = { colIdx -> "fav_artist_col_$colIdx" }
+                                        ) { colIdx ->
+                                            val colArtists = columns[colIdx]
+                                            Column(modifier = Modifier.width(columnWidth)) {
+                                                colArtists.forEach { artist ->
+                                                    val colors = MaterialTheme.obsidian
+                                                    val artUri = artist.customCoverUri?.takeIf { it.isNotBlank() }
+                                                        ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .tapHapticClickable(onClick = {
+                                                                viewModel.openFavoriteArtist(artist, onNavigateToArtist) {
+                                                                    onNavigateToPlaylist(artist.id)
+                                                                }
+                                                            })
+                                                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(50.dp)
+                                                                .clip(CircleShape)
+                                                                .background(colors.bgSurface),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            if (artUri != null) {
+                                                                AsyncImage(
+                                                                    model = remember(artUri) {
+                                                                        ArtworkUtils.buildFastThumbnailModel(context, artUri, 150)
+                                                                    },
+                                                                    contentDescription = favoriteArtistTitle(artist),
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                                                )
+                                                            } else {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Person,
+                                                                    contentDescription = null,
+                                                                    tint = colors.textSecondary,
+                                                                    modifier = Modifier.size(24.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                        Spacer(Modifier.width(12.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = favoriteArtistTitle(artist),
+                                                                color = colors.textPrimary,
+                                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    fontSize = 15.sp,
+                                                                ),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                            Text(
+                                                                text = if (artist.trackCount > 0) {
+                                                                    "Artist · ${pluralStringResource(R.plurals.refactor_songs_count, artist.trackCount, artist.trackCount)}"
+                                                                } else "Artist",
+                                                                color = colors.textSecondary,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -473,7 +548,7 @@ private fun LibraryScreenContent(
                                 SectionHeader(
                                     title = "Local",
                                     subtitle = if (uiState.hasStoragePermission || importedLocalPlaylists.isNotEmpty()) {
-                                        "${com.varun.obsidian.core.utils.countLabel(localItemCount, "folder")} on device"
+                                        pluralStringResource(R.plurals.refactor_folders_on_device_count, localItemCount, localItemCount)
                                     } else {
                                         "Folders in phone's local memory"
                                     }
@@ -742,6 +817,8 @@ private fun LibraryHeaderBar(
             val coroutineScope = rememberCoroutineScope()
 
             val isDownloads = selectedTab == "Downloads"
+            val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+            val dirSign = if (isRtl) -1f else 1f
             val offsetAnimatable = remember {
                 Animatable(if (isDownloads) tabWidthPx else 0f)
             }
@@ -776,7 +853,7 @@ private fun LibraryHeaderBar(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(tabWidthPx, selectedTab) {
+                    .pointerInput(tabWidthPx, selectedTab, isRtl) {
                         val velocityTracker = VelocityTracker()
                         val touchSlop = viewConfiguration.touchSlop
                         val maxOvershoot = 12f.dp.toPx()
@@ -797,7 +874,8 @@ private fun LibraryHeaderBar(
 
                                     if (!change.pressed) {
                                         if (!hasDragged) {
-                                            val tapIsDownloads = change.position.x >= tabWidthPx
+                                            val xFromStart = if (isRtl) size.width - change.position.x else change.position.x
+                                            val tapIsDownloads = xFromStart >= tabWidthPx
                                             val targetName = if (tapIsDownloads) "Downloads" else "Library"
                                             if (targetName != selectedTab) {
                                                 selectionFeedback()
@@ -814,7 +892,7 @@ private fun LibraryHeaderBar(
                                             }
                                         } else {
                                             isDragging = false
-                                            val velocityX = velocityTracker.calculateVelocity().x
+                                            val velocityX = dirSign * velocityTracker.calculateVelocity().x
                                             val curOffset = offsetAnimatable.value
                                             val targetName = when {
                                                 velocityX > 600f -> "Downloads"
@@ -841,7 +919,7 @@ private fun LibraryHeaderBar(
                                         break
                                     } else {
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                        val totalDeltaX = change.position.x - downX
+                                        val totalDeltaX = dirSign * (change.position.x - downX)
 
                                         if (!hasDragged) {
                                             if (totalDeltaX.absoluteValue > touchSlop) {
@@ -1039,6 +1117,45 @@ private fun LibraryDialogsHost(
         }
     }
 
+    var pendingMediaDeletes by remember {
+        mutableStateOf<List<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>>(emptyList())
+    }
+    val mediaDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK && pendingMediaDeletes.isNotEmpty()) {
+            viewModel.finalizePendingMediaDeletes(pendingMediaDeletes)
+        } else if (pendingMediaDeletes.isNotEmpty()) {
+            scope.launch { snackbarHostState.showSnackbar("Permission denied — audio files remain in storage.") }
+        }
+        pendingMediaDeletes = emptyList()
+    }
+    val requestPendingMediaDeletes: (List<com.varun.obsidian.core.data.repository.DownloadRepository.PendingMediaDelete>) -> Unit = { items ->
+        if (items.isNotEmpty()) {
+            val launched = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                runCatching {
+                    val intent = android.provider.MediaStore.createDeleteRequest(
+                        context.contentResolver,
+                        items.map { it.uri }
+                    )
+                    pendingMediaDeletes = items
+                    mediaDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(intent.intentSender).build())
+                    true
+                }.getOrDefault(false)
+            } else {
+                val firstSender = items.firstOrNull { it.fallbackIntentSender != null }?.fallbackIntentSender
+                if (firstSender != null) {
+                    pendingMediaDeletes = items
+                    mediaDeleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(firstSender).build())
+                    true
+                } else false
+            }
+            if (!launched) {
+                scope.launch { snackbarHostState.showSnackbar("Could not remove audio files from storage.") }
+            }
+        }
+    }
+
     var activeEditPlaylist by remember { mutableStateOf<PlaylistEntity?>(null) }
     LaunchedEffect(dialogState.playlistToEdit) {
         if (dialogState.playlistToEdit != null) {
@@ -1093,9 +1210,13 @@ private fun LibraryDialogsHost(
         hazeState = localHazeState,
         onDismiss = { dialogState.playlistToDelete = null },
         onConfirm = { toDelete ->
-            viewModel.deleteLibraryItem(toDelete) { message ->
-                scope.launch { snackbarHostState.showSnackbar(message) }
-            }
+            viewModel.deleteLibraryItem(
+                item = toDelete,
+                onPendingMediaDeletes = requestPendingMediaDeletes,
+                onError = { message ->
+                    scope.launch { snackbarHostState.showSnackbar(message) }
+                }
+            )
             dialogState.playlistToDelete = null
         }
     )
@@ -1941,7 +2062,7 @@ private fun LocalFolderRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "${com.varun.obsidian.core.utils.countLabel(folder.songCount, "song")} • On device",
+                text = "${pluralStringResource(R.plurals.refactor_songs_count, folder.songCount, folder.songCount)} • On device",
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                 color = MaterialTheme.obsidian.textSecondary,
                 maxLines = 1,
@@ -1962,12 +2083,14 @@ private fun LocalFolderRow(
 private fun LocalPermissionCard(
     onRequest: () -> Unit
 ) {
+    val cardBg = ObsidianChrome.neutral(MaterialTheme.obsidian.bgCanvas, ObsidianChrome.lightRaised)
+    val grantBg = ObsidianChrome.neutral(Color(0xFF262833), ObsidianChrome.ink)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.obsidian.bgCanvas)
+            .background(cardBg)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1975,6 +2098,7 @@ private fun LocalPermissionCard(
             painter = painterResource(id = R.drawable.ic_local_file_logo),
             contentDescription = null,
             contentScale = ContentScale.Fit,
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.obsidian.textPrimary),
             modifier = Modifier.size(28.dp)
         )
         Spacer(modifier = Modifier.width(14.dp))
@@ -1995,7 +2119,7 @@ private fun LocalPermissionCard(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF262833))
+                .background(grantBg)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(bounded = true, color = Color.White.copy(alpha = 0.2f)),
@@ -2008,7 +2132,7 @@ private fun LocalPermissionCard(
                 text = "Grant",
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.obsidian.textPrimary
+                color = Color.White
             )
         }
     }

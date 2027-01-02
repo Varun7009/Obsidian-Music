@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -956,7 +957,7 @@ fun SharedArtistProfileContent(
             ) {
                 @Suppress("DEPRECATION")
                 Icon(
-                    imageVector = Icons.Rounded.ArrowBack,
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
                     tint = ObsidianChrome.detailInk,
                     modifier = Modifier.size(22.dp)
@@ -1483,6 +1484,8 @@ internal object ArtistCanvasSupport {
     private const val MAX_FAILED_URLS = 128
     private val DIMENSION_REGEX = Regex("_(\\d{3,4})x(\\d{3,4})(?:\\D|$)")
     private val failedUrls = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    private val tempFailedUrls = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val TEMP_FAIL_COOLDOWN_MS = 30_000L
     @Volatile
     private var cachedHevcSupportedSizes: Set<Pair<Int, Int>>? = null
     private val hevcLock = Any()
@@ -1528,15 +1531,24 @@ internal object ArtistCanvasSupport {
             messageChain.contains("NO_EXCEEDS_CAPABILITIES", ignoreCase = true) ||
             messageChain.contains("EXCEEDS_CAPABILITIES", ignoreCase = true)
 
+    fun isTransientMemoryError(errorCode: Int, messageChain: String): Boolean =
+        messageChain.contains("NO_MEMORY", ignoreCase = true) ||
+            messageChain.contains("0xfffffff4", ignoreCase = true)
+
     fun isPermanentCodecOrFormatError(errorCode: Int, messageChain: String): Boolean =
         isCapabilitiesExceededError(errorCode, messageChain) ||
-            messageChain.contains("NO_MEMORY", ignoreCase = true) ||
-            messageChain.contains("0xfffffff4", ignoreCase = true) ||
-            messageChain.contains("Decoder init failed", ignoreCase = true) ||
-            errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-            errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-            errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-            errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+            (!isTransientMemoryError(errorCode, messageChain) && (
+                messageChain.contains("Decoder init failed", ignoreCase = true) ||
+                    errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                    errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                ))
+
+    fun markTransientFailed(url: String) {
+        if (tempFailedUrls.size >= MAX_FAILED_URLS) tempFailedUrls.clear()
+        tempFailedUrls[url] = System.currentTimeMillis()
+    }
 
     fun markFailed(url: String) {
         synchronized(failedUrls) {
@@ -1551,7 +1563,13 @@ internal object ArtistCanvasSupport {
         }
     }
 
-    fun isBlocked(url: String): Boolean = url in failedUrls
+    fun isBlocked(url: String): Boolean {
+        if (url in failedUrls) return true
+        val cooledAt = tempFailedUrls[url] ?: return false
+        if (System.currentTimeMillis() - cooledAt < TEMP_FAIL_COOLDOWN_MS) return true
+        tempFailedUrls.remove(url)
+        return false
+    }
 
     fun clearForTest() {
         failedUrls.clear()
@@ -1605,6 +1623,7 @@ fun ArtistCanvasPlayer(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true,
     frameCapturePx: Int = 160,
+    frameCaptureIntervalMs: Long = 33L,
     onFrameCaptured: ((ImageBitmap) -> Unit)? = null,
     onAmbientColorsCaptured: ((List<androidx.compose.ui.graphics.Color>) -> Unit)? = null,
     onSnapshotProviderChanged: (((() -> Bitmap?)?) -> Unit)? = null
@@ -1661,12 +1680,17 @@ fun ArtistCanvasPlayer(
     }
 
     val player = remember {
+        val okHttpFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
+            com.varun.obsidian.core.network.NetworkModule.sharedClient
+        )
         CanvasVideoConfig.buildExoPlayer(
             context = context,
             maxWidth = 1440,
             maxHeight = 1440,
             maxBitrateBps = CanvasVideoConfig.MAX_BITRATE_BPS,
-            mediaSourceFactory = DefaultMediaSourceFactory(context),
+            mediaSourceFactory = DefaultMediaSourceFactory(
+                androidx.media3.datasource.DefaultDataSource.Factory(context, okHttpFactory)
+            ),
         )
     }
 
@@ -1709,7 +1733,11 @@ fun ArtistCanvasPlayer(
                     blockedForSession = true
                     ObsidianLog.w("ArtistCanvasPlayer", "Canvas video exceeds device codec capabilities; disabling for session: $failedUrl")
                 } else {
-                    if (ArtistCanvasSupport.isPermanentCodecOrFormatError(error.errorCode, chain)) {
+                    if (ArtistCanvasSupport.isTransientMemoryError(error.errorCode, chain)) {
+                        ArtistCanvasSupport.markTransientFailed(failedUrl)
+                        blockedForSession = true
+                        ObsidianLog.w("ArtistCanvasPlayer", "Canvas decoder temporarily out of memory; cooling down: $failedUrl")
+                    } else if (ArtistCanvasSupport.isPermanentCodecOrFormatError(error.errorCode, chain)) {
                         ArtistCanvasSupport.markFailed(failedUrl)
                         blockedForSession = true
                     }
@@ -1816,7 +1844,8 @@ fun ArtistCanvasPlayer(
                         val ambientCallback = currentOnAmbientColorsCaptured
                         if ((callback != null || ambientCallback != null) && rendered && currentIsPlaying && clipAspect > 0f) {
                             val nowNs = System.nanoTime()
-                            if (callback != null && nowNs - lastFrameCaptureNs >= 33_000_000L) {
+                            val captureIntervalNs = frameCaptureIntervalMs.coerceAtLeast(33L) * 1_000_000L
+                            if (callback != null && nowNs - lastFrameCaptureNs >= captureIntervalNs) {
                                 lastFrameCaptureNs = nowNs
                                 captureScaledBitmap(frameCapturePx, clipAspect)?.asImageBitmap()?.let(callback)
                             }

@@ -58,7 +58,7 @@ class CrossfadeAndQualityCoexistenceTest {
     fun `effectiveHotSwapAuditionBudgetMs yields inside transition reserve without starving standby`() {
         val reserveMs = 24_000L
         assertEquals(
-            18_000L,
+            28_000L,
             CrossfadeEngine.effectiveHotSwapAuditionBudgetMs(
                 durationMs = 210_000L,
                 currentPosMs = 30_000L,

@@ -10,6 +10,7 @@ import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import com.varun.obsidian.core.utils.ObsidianLog
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Stable, privacy-preserving key identifying the active network route
@@ -33,6 +34,33 @@ object AndroidNetworkKey {
 
     @Volatile
     private var onKeyChangedListener: ((previous: String, next: String) -> Unit)? = null
+
+    private val routeChangeListeners = CopyOnWriteArraySet<() -> Unit>()
+
+    fun addRouteChangeListener(listener: () -> Unit) {
+        routeChangeListeners.add(listener)
+    }
+
+    fun removeRouteChangeListener(listener: () -> Unit) {
+        routeChangeListeners.remove(listener)
+    }
+
+    /**
+     * Runs the single centralized network-route reset handler installed by the app
+     * plus any lifecycle-bound secondary listeners (e.g. playback retry state).
+     * Returns true if the centralized app handler was installed and invoked.
+     */
+    fun dispatchRouteChanged(
+        previous: String = lastKnownKey,
+        next: String = currentKey,
+    ): Boolean {
+        val primary = onKeyChangedListener
+        primary?.invoke(previous, next)
+        for (listener in routeChangeListeners) {
+            runCatching { listener() }
+        }
+        return primary != null
+    }
 
     fun current(): String = currentKey
 
@@ -97,7 +125,7 @@ object AndroidNetworkKey {
             val previousRoute = lastKnownKey
             lastKnownKey = next
             if (previousRoute != UNKNOWN && previousRoute != next) {
-                onKeyChangedListener?.invoke(previousRoute, next)
+                dispatchRouteChanged(previousRoute, next)
             }
         }
     }
@@ -158,5 +186,6 @@ object AndroidNetworkKey {
         currentKey = UNKNOWN
         lastKnownKey = UNKNOWN
         onKeyChangedListener = null
+        routeChangeListeners.clear()
     }
 }

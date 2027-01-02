@@ -183,6 +183,9 @@ fun ObsidianDialog(
     confirmEnabled: Boolean = true,
     betweenScrimAndCard: (@Composable () -> Unit)? = null,
     onOverlayMountedChanged: ((Boolean) -> Unit)? = null,
+    drawScrim: Boolean = true,
+    onScrimAlphaChanged: ((Float) -> Unit)? = null,
+    overlayZIndex: Float = 24f,
     content: @Composable (ColumnScope.() -> Unit)? = null
 ) {
     var isVisible by remember { mutableStateOf(false) }
@@ -483,6 +486,9 @@ fun ObsidianDialog(
             triggerContent = liquidTriggerContent,
             betweenScrimAndCard = betweenScrimAndCard,
             onOverlayMountedChanged = onOverlayMountedChanged,
+            drawScrim = drawScrim,
+            onScrimAlphaChanged = onScrimAlphaChanged,
+            overlayZIndex = overlayZIndex,
         ) { availableHeightDp ->
             dialogInnerCard(0f, 1f, 32.dp, 1f, availableHeightDp, false)
         }

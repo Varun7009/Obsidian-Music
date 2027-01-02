@@ -130,10 +130,10 @@ internal object BestPart {
             Triple(start, length, heat.coerceIn(0f, 1f))
         }.sortedBy { it.first }
         val segment = points.map { it.second }.sorted()[points.size / 2]
-        // Never shift a peak to a different verse by compressing missing markers.
-        if (points.withIndex().any { (i, point) ->
-                abs(point.first - i * segment) > maxOf(250L, segment / 2)
-            }) return null
+        // Reject only when the curve is genuinely misaligned (allow minor single-marker jitter).
+        val tolerance = maxOf(250L, segment / 2)
+        val badCount = points.withIndex().count { (i, point) -> abs(point.first - i * segment) > tolerance }
+        if (badCount > maxOf(2, points.size / 20)) return null
         return Heatmap(segment, points.map { it.third })
     }
 

@@ -121,7 +121,7 @@ class HomeRepository @Inject constructor(
         val feedResult = networkService.fetchMoreHome(continuationToken, allowPodcasts = allowPodcasts)
         val filtered = filterAndDeduplicateShelves(feedResult.shelves)
         if (!allowPodcasts) {
-            discoveryPages.value = (discoveryPages.value + filtered.flatMap { it.tracks })
+            discoveryPages.value = (discoveryPages.value + filtered.flatMap { it.tracks }.filter { it.type == "song" })
                 .distinctBy { it.videoId }.takeLast(160)
         }
         HomeFeedResult(filtered, feedResult.continuationToken)

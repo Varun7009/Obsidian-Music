@@ -498,6 +498,19 @@ class UserPreferencesManagerTest {
         org.junit.Assert.assertFalse(manager.spatial8dReverbConfigFlow.value.isReverbModified)
     }
 
+    @Test
+    fun playbackSmoothnessTip_showsOnceOnFreshOrUpdatedAppThenStaysDismissed() {
+        val manager = UserPreferencesManager(createFakeContext())
+        org.junit.Assert.assertTrue(manager.shouldShowPlaybackSmoothnessTip())
+        manager.markPlaybackSmoothnessTipSeen()
+        org.junit.Assert.assertFalse(manager.shouldShowPlaybackSmoothnessTip())
+
+        // Users upgrading from an older version (key absent = 0) see the notice once.
+        org.junit.Assert.assertTrue(UserPreferencesManager.shouldShowPlaybackSmoothnessTip(seenVersion = 0, currentTipVersion = 1))
+        org.junit.Assert.assertFalse(UserPreferencesManager.shouldShowPlaybackSmoothnessTip(seenVersion = 1, currentTipVersion = 1))
+        org.junit.Assert.assertTrue(UserPreferencesManager.shouldShowPlaybackSmoothnessTip(seenVersion = 1, currentTipVersion = 2))
+    }
+
     private fun createFakeContext(initialData: Map<String, Any> = emptyMap()): android.content.Context {
         val memory = initialData.toMutableMap()
         var editorProxy: android.content.SharedPreferences.Editor? = null

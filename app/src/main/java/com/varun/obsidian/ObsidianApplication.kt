@@ -67,9 +67,9 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
 
     override fun newImageLoader(): ImageLoader {
         val okHttpClient = com.varun.obsidian.core.network.NetworkModule.sharedClient.newBuilder()
-            .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request()
                 val response = chain.proceed(request)
@@ -104,7 +104,7 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
 
         return ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)
-            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(8))
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(4))
             .decoderDispatcher(Dispatchers.Default.limitedParallelism(4))
             .memoryCache {
                 MemoryCache.Builder(this)
@@ -139,6 +139,12 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
     @javax.inject.Inject
     lateinit var artworkRepository: com.varun.obsidian.core.artwork.ArtworkRepository
 
+    @javax.inject.Inject
+    lateinit var audioStreamRepository: javax.inject.Provider<com.varun.obsidian.core.data.repository.AudioStreamRepository>
+
+    @javax.inject.Inject
+    lateinit var discordRpcManager: com.varun.obsidian.core.social.discord.DiscordRpcManager
+
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
@@ -167,8 +173,18 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
         ObsidianLog.init(this)
         com.varun.obsidian.core.network.AndroidNetworkKey.install(this) { _, _ ->
             com.varun.obsidian.core.network.ObsidianDns.clearCache()
+            com.varun.obsidian.core.network.NetworkModule.evictAllConnectionPools()
+            userAccountManager.onNetworkChanged()
             com.varun.obsidian.core.sources.YouTubeInnertubeResolver.onNetworkChanged()
+            if (::audioStreamRepository.isInitialized) {
+                audioStreamRepository.get().onNetworkRouteChanged()
+            }
+            com.varun.obsidian.core.download.DownloadManager.onNetworkRouteChanged()
+            if (::discordRpcManager.isInitialized) {
+                discordRpcManager.onNetworkChanged()
+            }
         }
+        com.varun.obsidian.core.utils.BackgroundWebViewSafety.init(this)
         val inCrashLoopSafeMode = com.varun.obsidian.core.utils.ObsidianCrashHandler.isInRecentCrashLoop(this)
         com.varun.obsidian.core.data.canvas.SpotifyToken.init(this)
         com.varun.obsidian.core.sources.YouTubeInnertubeResolver.sessionProvider = {
@@ -186,13 +202,16 @@ class ObsidianApplication : Application(), Configuration.Provider, ImageLoaderFa
             )
         }
         if (!inCrashLoopSafeMode) {
+            val isLowEnd = com.varun.obsidian.core.utils.PerformanceMode.isReducedEffects()
             com.varun.obsidian.core.sources.ObsidianPoTokenBridge.init(
                 this,
+                warmDelayMs = if (isLowEnd) 8_000L else 2_500L,
                 regionProvider = { userPreferencesManager.region },
             )
             com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.init(
                 this,
                 userPreferencesManager,
+                startupDelayMs = if (isLowEnd) 7_000L else 2_000L,
             )
         }
         if (!inCrashLoopSafeMode) {

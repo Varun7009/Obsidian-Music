@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.activity.compose.BackHandler
@@ -70,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -81,7 +83,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -106,6 +110,7 @@ import com.varun.obsidian.core.music.LyricLine
 import com.varun.obsidian.core.music.lyrics.LyricsProviderState
 import com.varun.obsidian.core.music.lyrics.LyricsSource
 import com.varun.obsidian.core.utils.ArtworkUtils
+import com.varun.obsidian.core.utils.ObsidianLog
 import com.varun.obsidian.features.artist.ArtistCanvasPlayer
 import com.varun.obsidian.features.home.AnimatedObsidianLogo
 import com.varun.obsidian.features.home.domain.model.HomeTrack
@@ -181,6 +186,10 @@ internal fun DiscoveryStoryComposer(
     val hdArtwork = remember(track.thumbnailUrl) {
         ArtworkUtils.getUltraArtworkUrl(track.thumbnailUrl)?.takeIf { it.isNotBlank() } ?: track.thumbnailUrl
     }
+    val blurBgArtwork = remember(context, track.thumbnailUrl) {
+        ArtworkUtils.buildFastThumbnailModel(context, track.thumbnailUrl, sizePx = 220)
+    }
+    val showMotionArtwork by viewModel.motionArtworkEnabled.collectAsStateWithLifecycle()
 
     var lyricsEnabled by remember(track.videoId) { mutableStateOf(true) }
     var layoutStyle by remember(track.videoId) { mutableStateOf(StoryLayoutStyle.ART_TOP) }
@@ -199,17 +208,42 @@ internal fun DiscoveryStoryComposer(
     var activeMatchedSource by remember(track.videoId) { mutableStateOf<LyricsSource?>(viewModel.matchedLyricsSource(track)) }
     var providerStates by remember(track.videoId) { mutableStateOf<Map<LyricsSource, LyricsProviderState>>(emptyMap()) }
     var providerJob by remember(track.videoId) { mutableStateOf<Job?>(null) }
+    var providerRequestGen by remember(track.videoId) { mutableStateOf(0) }
+    val autoLyricsState by viewModel.storyLyrics.collectAsStateWithLifecycle()
 
     var captureBounds by remember { mutableStateOf<CaptureBounds?>(null) }
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
     var exportLabel by remember { mutableStateOf("") }
+    var exportResolution by remember { mutableStateOf(StoryExportResolution.FHD_1080P) }
+    var exitingStory by remember(track.videoId) { mutableStateOf(false) }
+    val handleStoryBack: () -> Unit = {
+        if (!exitingStory) {
+            exitingStory = true
+            exportJob?.cancel()
+            providerJob?.cancel()
+            preview.setAudioEffectOverride(null)
+            ObsidianHaptics.perform(view, HapticProfile.TAP)
+            onBack()
+        }
+    }
+    BackHandler(enabled = !settingsOpen && !audioFxOpen, onBack = handleStoryBack)
     LaunchedEffect(audioEffectConfig) {
+        kotlinx.coroutines.delay(45L)
         preview.setAudioEffectOverride(audioEffectConfig)
     }
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    val storyLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(storyLifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && exportJob?.isActive == true) {
+                exportJob?.cancel()
+                onMessage("Story export cancelled when app moved to background.")
+            }
+        }
+        storyLifecycle.addObserver(observer)
         onDispose {
+            storyLifecycle.removeObserver(observer)
             exportJob?.cancel()
             providerJob?.cancel()
             preview.setAudioEffectOverride(null)
@@ -228,52 +262,67 @@ internal fun DiscoveryStoryComposer(
 
     fun selectLyricsProvider(source: LyricsSource?) {
         providerJob?.cancel()
+        val requestGen = ++providerRequestGen
         selectedSource = source
+        if (source == null) {
+            lyricsLoading = true
+            viewModel.prefetchStoryLyrics(track, forceRefresh = true)
+            return
+        }
         lyricsLoading = true
         providerJob = scope.launch {
-            if (source == null) {
-                val resolved = if (preview.lyrics.isNotEmpty()) preview.lyrics
-                else viewModel.resolveBestPartEvidence(track).lines
-                loadedLyrics = resolved
-                activeMatchedSource = viewModel.matchedLyricsSource(track)
-                lyricsLoading = false
-                if (resolved.isEmpty()) onMessage("No synced lyrics found for this song.")
+            providerStates = providerStates + (source to LyricsProviderState.FETCHING)
+            val (state, lines) = viewModel.fetchLyricsFromSource(track, source)
+            providerStates = providerStates + (source to state)
+            if (requestGen != providerRequestGen || selectedSource != source) return@launch
+            lyricsLoading = false
+            if (state == LyricsProviderState.FOUND && !lines.isNullOrEmpty()) {
+                loadedLyrics = lines
+                activeMatchedSource = source
+                lyricsEnabled = true
+                settingsOpen = false
             } else {
-                providerStates = providerStates + (source to LyricsProviderState.FETCHING)
-                val (state, lines) = viewModel.fetchLyricsFromSource(track, source)
-                providerStates = providerStates + (source to state)
-                lyricsLoading = false
-                if (state == LyricsProviderState.FOUND && !lines.isNullOrEmpty()) {
-                    loadedLyrics = lines
-                    activeMatchedSource = source
-                    lyricsEnabled = true
-                    settingsOpen = false
-                } else {
-                    val label = if (state == LyricsProviderState.UNAVAILABLE) "unavailable right now" else "had no lyrics for this song"
-                    onMessage("${source.label} $label.")
-                }
+                val label = if (state == LyricsProviderState.UNAVAILABLE) "unavailable right now" else "had no lyrics for this song"
+                onMessage("${source.label} $label.")
             }
         }
     }
 
-    LaunchedEffect(track.videoId, preview.lyrics) {
+    // Always kick off full multi-provider Auto lyrics fetch when opening Story Studio
+    // (joins the prefetch already launched by the Timeline Instagram button).
+    LaunchedEffect(track.videoId) {
+        viewModel.prefetchStoryLyrics(track)
+    }
+
+    LaunchedEffect(track.videoId, autoLyricsState, selectedSource, preview.lyrics) {
         if (selectedSource != null) return@LaunchedEffect
-        if (preview.lyrics.isNotEmpty()) {
+        if (autoLyricsState.videoId == track.videoId) {
+            providerStates = providerStates + autoLyricsState.providerStates
+            if (autoLyricsState.lines.isNotEmpty()) {
+                loadedLyrics = autoLyricsState.lines
+                activeMatchedSource = autoLyricsState.matchedSource ?: viewModel.matchedLyricsSource(track)
+                lyricsLoading = autoLyricsState.loading && autoLyricsState.lines.none { !it.wordsAreSynthetic && it.words.isNotEmpty() }
+            } else if (preview.lyrics.isNotEmpty()) {
+                loadedLyrics = preview.lyrics
+                activeMatchedSource = viewModel.matchedLyricsSource(track)
+                lyricsLoading = autoLyricsState.loading
+            } else {
+                lyricsLoading = autoLyricsState.loading
+                if (autoLyricsState.completed && autoLyricsState.lines.isEmpty()) {
+                    // Nothing timed from auto providers yet; keep silent until user picks or retries.
+                    lyricsLoading = false
+                }
+            }
+        } else if (preview.lyrics.isNotEmpty()) {
             loadedLyrics = preview.lyrics
-            activeMatchedSource = viewModel.matchedLyricsSource(track)
-            lyricsLoading = false
-        } else {
-            lyricsLoading = true
-            val resolved = viewModel.resolveBestPartEvidence(track)
-            loadedLyrics = resolved.lines
             activeMatchedSource = viewModel.matchedLyricsSource(track)
             lyricsLoading = false
         }
     }
 
-    LaunchedEffect(track.videoId, track.artist, track.title) {
+    LaunchedEffect(track.videoId, track.artist, track.title, showMotionArtwork, preview.lowBandwidth) {
         motionArtworkUrl = null
-        if (track.artist.isNotBlank() && track.title.isNotBlank()) {
+        if (showMotionArtwork && !preview.lowBandwidth && track.artist.isNotBlank() && track.title.isNotBlank()) {
             motionArtworkUrl = MotionArtistArtRepository.motionArtworkFor(track.artist, track.title)
         }
     }
@@ -284,16 +333,22 @@ internal fun DiscoveryStoryComposer(
     val clipRange = preview.activeRange ?: preview.bestPartRange ?: (0L..clipMs)
     val effectiveClipMs = (clipRange.last - clipRange.first).coerceAtLeast(1_000L)
 
-    // Smooth frame-interpolated clock read inside derivedStateOf/draw phases (zero parent recomposition storm).
-    val smoothPosState = remember(track.videoId, clipRange) {
+    val storyLifecycleState by storyLifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    // Keep smoothPosState keyed ONLY to track.videoId so clipRange updates or returning from Instagram
+    // never create a new state object orphaned from the lyrics renderers.
+    val smoothPosState = remember(track.videoId) {
         mutableLongStateOf(preview.position.longValue.coerceIn(0L, effectiveClipMs))
     }
-    val smoothPosMs by smoothPosState
-    LaunchedEffect(track.videoId, clipRange, preview.playing) {
+    val smoothPosProvider: () -> Long = remember(smoothPosState) {
+        { smoothPosState.longValue }
+    }
+    LaunchedEffect(track.videoId, clipRange, preview.playing, storyLifecycleState, exporting) {
+        if (exporting) return@LaunchedEffect
+        val resumed = storyLifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
         var anchorPosMs = preview.position.longValue.coerceIn(0L, effectiveClipMs)
         var anchorNanos = System.nanoTime()
         smoothPosState.longValue = anchorPosMs
-        while (isActive && preview.playing) {
+        while (isActive && resumed && preview.playing) {
             withFrameNanos { nowNanos ->
                 val playerPos = preview.position.longValue.coerceIn(0L, effectiveClipMs)
                 if (abs(playerPos - anchorPosMs) >= 80L) {
@@ -307,7 +362,7 @@ internal fun DiscoveryStoryComposer(
         smoothPosState.longValue = preview.position.longValue.coerceIn(0L, effectiveClipMs)
     }
 
-    val storyClockProvider: () -> Long = remember(clipRange, smoothPosState) {
+    val storyClockProvider: () -> Long = remember(track.videoId, clipRange.first, smoothPosState) {
         { clipRange.first + smoothPosState.longValue }
     }
 
@@ -324,10 +379,12 @@ internal fun DiscoveryStoryComposer(
             onMessage("Couldn't access preview surface. Try again.")
             return
         }
+        val chosenResolution = exportResolution
         exporting = true
         exportProgress = 0.01f
-        exportLabel = "Starting capture…"
-        preview.replay()
+        exportLabel = "Preparing ${chosenResolution.label} export…"
+        preview.block()
+        smoothPosState.longValue = 0L
         exportJob = scope.launch {
             try {
                 val result = DiscoveryStoryExporter.recordLiveStoryMp4(
@@ -338,7 +395,13 @@ internal fun DiscoveryStoryComposer(
                     audioSource = preview.audioSource,
                     audioEffectConfig = audioEffectConfig,
                     isPlayingProvider = { preview.playing },
-                    positionMsProvider = { preview.position.longValue },
+                    positionMsProvider = { smoothPosState.longValue },
+                    requestedResolution = chosenResolution,
+                    onExportFrameClock = { frameOffsetMs ->
+                        smoothPosState.longValue = frameOffsetMs.coerceIn(0L, effectiveClipMs)
+                        withFrameNanos { }
+                        withFrameNanos { }
+                    },
                     onProgress = { p, label ->
                         exportProgress = p
                         exportLabel = label
@@ -350,28 +413,32 @@ internal fun DiscoveryStoryComposer(
                 when (targetMode) {
                     "story" -> launchInstagramStoryShare(context, result.contentUri, track.title, asReel = false, onFallbackMessage = onMessage)
                     "reel" -> {
-                        exportLabel = "Saving to Gallery…"
+                        exportLabel = "Saving ${result.resolution.label} Reel to Gallery…"
                         val saved = DiscoveryStoryExporter.saveStoryVideoToGallery(context, result.file, track.title)
                         if (saved != null) {
-                            onMessage("Reel saved to Gallery (Movies/Obsidian).")
+                            onMessage("Saved to Gallery · ${result.resolution.label}")
                         } else {
-                            onMessage("Couldn't save to Gallery — opening share sheet.")
-                            runCatching {
-                                context.startActivity(buildSystemVideoShareIntent(result.contentUri, track.title))
-                            }
+                            onMessage("Couldn't save Reel to Gallery. Check storage permission and try again.")
                         }
                     }
                     else -> runCatching {
                         context.startActivity(buildSystemVideoShareIntent(result.contentUri, track.title))
+                    }.onFailure { err ->
+                        ObsidianLog.w("DiscoveryStory", "System share failed: ${err.javaClass.simpleName}: ${err.message}")
+                        onMessage("Couldn't open share sheet.")
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (err: Exception) {
+                ObsidianLog.e("DiscoveryStory", "Story video export failed", err)
                 onMessage("Couldn't export story video. Try again.")
             } finally {
                 exporting = false
                 exportJob = null
+                if (storyLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) && preview.available) {
+                    preview.replay()
+                }
             }
         }
     }
@@ -403,29 +470,40 @@ internal fun DiscoveryStoryComposer(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
-                onClick = {
-                    exportJob?.cancel()
-                    onBack()
-                },
+            Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(StorySurface)
-                    .border(0.75.dp, StoryBorder, CircleShape),
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Back to timeline",
+                        onClick = handleStoryBack,
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back to timeline",
-                    tint = StoryWhite,
-                    modifier = Modifier.size(18.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(StorySurface)
+                        .border(0.75.dp, StoryBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to timeline",
+                        tint = StoryWhite,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
                 "Story",
                 color = StoryWhite,
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (motionArtworkUrl != null) {
@@ -529,6 +607,7 @@ internal fun DiscoveryStoryComposer(
                     ),
             ) {
                 val loopUrl = motionArtworkUrl?.takeIf { useArtLoop }
+                val canvasPlaying = (preview.playing || exporting) && !settingsOpen && !audioFxOpen
                 val ambientFrame = latestLoopFrame?.takeIf { loopUrl != null }
                 if (ambientFrame != null) {
                     Image(
@@ -539,9 +618,9 @@ internal fun DiscoveryStoryComposer(
                             .fillMaxSize()
                             .then(if (reducedEffects) Modifier else Modifier.blur(28.dp)),
                     )
-                } else if (hdArtwork.isNotBlank()) {
+                } else if (blurBgArtwork != null || hdArtwork.isNotBlank()) {
                     AsyncImage(
-                        model = hdArtwork,
+                        model = blurBgArtwork ?: hdArtwork,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -597,6 +676,7 @@ internal fun DiscoveryStoryComposer(
                                 StoryArtworkTile(
                                     artworkUrl = hdArtwork,
                                     loopUrl = loopUrl,
+                                    isPlaying = canvasPlaying,
                                     onLoopFrame = onLoopFrameThrottled,
                                     cornerRadius = 18.dp,
                                     showSnowCap = isObsidianSnow,
@@ -645,6 +725,7 @@ internal fun DiscoveryStoryComposer(
                                 StoryArtworkTile(
                                     artworkUrl = hdArtwork,
                                     loopUrl = loopUrl,
+                                    isPlaying = canvasPlaying,
                                     onLoopFrame = onLoopFrameThrottled,
                                     cornerRadius = 14.dp,
                                     showSnowCap = isObsidianSnow,
@@ -676,7 +757,7 @@ internal fun DiscoveryStoryComposer(
                                     styleName = activePair.second,
                                     lines = timedLyrics,
                                     positionProvider = storyClockProvider,
-                                    isPlaying = preview.playing,
+                                    isPlaying = preview.playing || exporting,
                                     artworkUri = hdArtwork,
                                     fullPage = false,
                                     reducedEffects = reducedEffects,
@@ -698,7 +779,7 @@ internal fun DiscoveryStoryComposer(
                                     styleName = activePair.second,
                                     lines = timedLyrics,
                                     positionProvider = storyClockProvider,
-                                    isPlaying = preview.playing,
+                                    isPlaying = preview.playing || exporting,
                                     artworkUri = hdArtwork,
                                     fullPage = false,
                                     reducedEffects = reducedEffects,
@@ -710,6 +791,7 @@ internal fun DiscoveryStoryComposer(
                                 StoryArtworkTile(
                                     artworkUrl = hdArtwork,
                                     loopUrl = loopUrl,
+                                    isPlaying = canvasPlaying,
                                     onLoopFrame = onLoopFrameThrottled,
                                     cornerRadius = 14.dp,
                                     showSnowCap = isObsidianSnow,
@@ -776,6 +858,7 @@ internal fun DiscoveryStoryComposer(
                                     StoryArtworkTile(
                                         artworkUrl = hdArtwork,
                                         loopUrl = loopUrl,
+                                        isPlaying = canvasPlaying,
                                         onLoopFrame = onLoopFrameThrottled,
                                         cornerRadius = 10.dp,
                                         showSnowCap = isObsidianSnow,
@@ -788,7 +871,7 @@ internal fun DiscoveryStoryComposer(
                                     styleName = activePair.second,
                                     lines = timedLyrics,
                                     positionProvider = storyClockProvider,
-                                    isPlaying = preview.playing,
+                                    isPlaying = preview.playing || exporting,
                                     artworkUri = hdArtwork,
                                     fullPage = true,
                                     reducedEffects = reducedEffects,
@@ -806,56 +889,23 @@ internal fun DiscoveryStoryComposer(
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                     StoryFullCardSnowOverlay(
-                        isPlaying = preview.playing,
+                        isPlaying = preview.playing || exporting,
                         reducedEffects = reducedEffects,
+                        positionMsProvider = if (exporting) smoothPosProvider else null,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
 
-                // Bottom Instagram-story style progress bar & live clock (crisp dark slate inside Obsidian snowbank).
-                val barTrackColor = if (isObsidianSnow) Color(0x33161C24) else Color.White.copy(alpha = 0.28f)
-                val barFillColor = if (isObsidianSnow) Color(0xFF161C24) else StoryWhite
-                val clockLeadColor = if (isObsidianSnow) Color(0xE6161C24) else Color.White.copy(alpha = 0.85f)
-                val clockTailColor = if (isObsidianSnow) Color(0xB3161C24) else Color.White.copy(alpha = 0.65f)
-                Column(
+                // Bottom Instagram-story style progress bar & live clock (isolated leaf — zero parent recomposition).
+                StoryProgressBarAndClock(
+                    positionMsProvider = smoothPosProvider,
+                    effectiveClipMs = effectiveClipMs,
+                    isObsidianSnow = isObsidianSnow,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = if (isObsidianSnow) 10.dp else 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.5.dp)
-                            .clip(CircleShape)
-                            .background(barTrackColor),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(storyProgressFraction(smoothPosMs, effectiveClipMs))
-                                .height(2.5.dp)
-                                .clip(CircleShape)
-                                .background(barFillColor),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            formatDiscoveryClock(smoothPosMs),
-                            color = clockLeadColor,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            formatDiscoveryClock(effectiveClipMs),
-                            color = clockTailColor,
-                            fontSize = 10.sp,
-                        )
-                    }
-                }
+                )
             }
         }
 
@@ -993,6 +1043,65 @@ internal fun DiscoveryStoryComposer(
                 }
             }
 
+            // Export quality selector (720p / 1080p / 2K / 4K) kept outside captureRect.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Quality",
+                    color = StorySecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 2.dp),
+                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(StorySurface)
+                        .border(0.75.dp, StoryBorder, CircleShape)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    StoryExportResolution.entries.forEach { res ->
+                        val active = exportResolution == res
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(if (active) StoryWhite else Color.Transparent)
+                                .clickable(enabled = !exporting, role = Role.RadioButton) {
+                                    ObsidianHaptics.perform(view, HapticProfile.TAP)
+                                    exportResolution = res
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                res.label,
+                                color = if (active) StoryBlack else StorySecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "1080p is sharpest for IG Story · 2K/4K best for Save Reel",
+                color = StoryMuted,
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            )
+
             // Swap the 48.dp action row in-place during export so the 9:16 capture box never resizes or jumps.
             if (exporting) {
                 Row(
@@ -1093,7 +1202,7 @@ internal fun DiscoveryStoryComposer(
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        "Reel",
+                        "Save Reel",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -1260,20 +1369,32 @@ private fun StoryAudioEffectsOverlay(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
-                IconButton(
-                    onClick = onDismiss,
+                Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(StorySurface)
-                        .border(0.75.dp, StoryBorder, CircleShape),
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "Close",
+                            onClick = onDismiss,
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "Close",
-                        tint = StoryWhite,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(StorySurface)
+                            .border(0.75.dp, StoryBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = StoryWhite,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
 
@@ -1526,20 +1647,32 @@ private fun StoryLyricsProviderOverlay(
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                IconButton(
-                    onClick = onDismiss,
+                Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(StorySurface)
-                        .border(0.75.dp, StoryBorder, CircleShape),
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "Close",
+                            onClick = onDismiss,
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "Close",
-                        tint = StoryWhite,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(StorySurface)
+                            .border(0.75.dp, StoryBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = StoryWhite,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -1655,9 +1788,68 @@ private fun StoryProviderRow(
 }
 
 @Composable
+private fun StoryProgressBarAndClock(
+    positionMsProvider: () -> Long,
+    effectiveClipMs: Long,
+    isObsidianSnow: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val barTrackColor = if (isObsidianSnow) Color(0x33161C24) else Color.White.copy(alpha = 0.28f)
+    val barFillColor = if (isObsidianSnow) Color(0xFF161C24) else StoryWhite
+    val clockLeadColor = if (isObsidianSnow) Color(0xE6161C24) else Color.White.copy(alpha = 0.85f)
+    val clockTailColor = if (isObsidianSnow) Color(0xB3161C24) else Color.White.copy(alpha = 0.65f)
+    val displaySec by remember(effectiveClipMs, positionMsProvider) {
+        androidx.compose.runtime.derivedStateOf {
+            (positionMsProvider().coerceIn(0L, effectiveClipMs) / 1_000L)
+        }
+    }
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .clip(CircleShape)
+                .background(barTrackColor),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .graphicsLayer {
+                        scaleX = storyProgressFraction(positionMsProvider(), effectiveClipMs)
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                    .clip(CircleShape)
+                    .background(barFillColor),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                formatDiscoveryClock(displaySec * 1_000L),
+                color = clockLeadColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                formatDiscoveryClock(effectiveClipMs),
+                color = clockTailColor,
+                fontSize = 10.sp,
+            )
+        }
+    }
+}
+
+@Composable
 private fun StoryArtworkTile(
     artworkUrl: String,
     loopUrl: String?,
+    isPlaying: Boolean,
     onLoopFrame: ((ImageBitmap) -> Unit)?,
     cornerRadius: androidx.compose.ui.unit.Dp,
     showSnowCap: Boolean = false,
@@ -1695,8 +1887,9 @@ private fun StoryArtworkTile(
             if (loopUrl != null) {
                 ArtistCanvasPlayer(
                     videoUrl = loopUrl,
-                    isPlaying = true,
+                    isPlaying = isPlaying,
                     frameCapturePx = 240,
+                    frameCaptureIntervalMs = 180L,
                     onFrameCaptured = onLoopFrame,
                     modifier = Modifier.fillMaxSize(),
                 )

@@ -10,7 +10,7 @@ Obsidian Music incorporates and builds upon open-source libraries, codecs, and a
 
 ## 2. Extractors & Streaming Libraries (`app/build.gradle.kts`)
 
-- **PipePipeExtractor / BravePipeExtractor / NewPipeExtractor** (`com.github.maxrave-dev:PipePipeExtractor`, `com.github.maxrave-dev:BravePipeExtractor`, based on `TeamNewPipe/NewPipeExtractor`)
+- **BravePipeExtractor / NewPipeExtractor** (`com.github.bravepipeproject:extractor`, based on `TeamNewPipe/NewPipeExtractor`)
   - License: **GNU General Public License v3.0 (GPL-3.0)**
 - **nanojson** (`com.github.TeamNewPipe:nanojson`)
   - License: **The Unlicense**
