@@ -193,7 +193,14 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.obsidian.bgCanvas
                 ) {
-                    ObsidianApp(playbackController, appViewModel, userAccountManager, userPreferencesManager, updateManager, jadooDspManager)
+                    // The UI is English-only and its dock, player morph and gestures use physical left-to-right
+                    // coordinates. Inheriting RTL from a Hebrew/Arabic system mirrors layout but not those offsets.
+                    // Hebrew/Arabic titles and lyrics still resolve their own text direction from content.
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                    ) {
+                        ObsidianApp(playbackController, appViewModel, userAccountManager, userPreferencesManager, updateManager, jadooDspManager)
+                    }
                 }
             }
         }

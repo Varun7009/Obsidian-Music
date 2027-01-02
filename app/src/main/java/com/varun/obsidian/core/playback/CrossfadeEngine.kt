@@ -2278,8 +2278,11 @@ class CrossfadeEngine(
             activePlayer = oldStandby
             standbyPlayer = oldActive
 
-            oldStandby.playWhenReady = true
-            if (wasPlaying && oldStandby.playbackState == Player.STATE_READY && !oldStandby.isPlaying) {
+            // Follow the user's live intent: a quality upgrade must never start paused playback,
+            // including a pause pressed while the upgraded stream was still buffering.
+            val keepPlaying = oldActive.playWhenReady
+            oldStandby.playWhenReady = keepPlaying
+            if (keepPlaying && oldStandby.playbackState == Player.STATE_READY && !oldStandby.isPlaying) {
                 oldStandby.play()
             }
 

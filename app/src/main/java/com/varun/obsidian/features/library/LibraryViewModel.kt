@@ -315,6 +315,12 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 _uiState.update { it.copy(isImporting = true, importMessage = "Scanning selected folder...") }
+                // Without this the picker's read access ends with the process and imported songs stop playing.
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        treeUri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }.onFailure { ObsidianLog.w("LibraryViewModel", "Folder access could not be persisted", it) }
                 val (folderName, songs) = LocalFolderScanner.scanDocumentTree(context, treeUri)
                 if (songs.isEmpty()) {
                     onError("No audio files found in selected folder.")

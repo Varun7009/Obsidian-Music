@@ -402,12 +402,15 @@ fun PlaylistScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // 3rd: Centered Action Buttons (Shuffle, Play Pill, Sort, Search, Download)
-                val circleSize = 46.dp
+                // The Sync button makes this a six-item row, which needs tighter metrics on phone widths.
+                val compactActions = playlist?.canSyncSource() == true &&
+                    androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 440
+                val circleSize = if (compactActions) 40.dp else 46.dp
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        .padding(horizontal = if (compactActions) 10.dp else 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactActions) 8.dp else 10.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // Shuffle Circle Button
@@ -450,7 +453,7 @@ fun PlaylistScreen(
                                     viewModel.playTrack(firstTrack, sortedTracks)
                                 }
                             }
-                            .padding(horizontal = 22.dp),
+                            .padding(horizontal = if (compactActions) 14.dp else 22.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(

@@ -318,7 +318,7 @@ private fun LibraryScreenContent(
                             Box(modifier = Modifier.elasticListOverscrollItem(libraryOverscroll, "section_playlists_header")) {
                                 SectionHeader(
                                     title = "Playlists",
-                                    subtitle = if (allOnlinePlaylists.isNotEmpty()) "${allOnlinePlaylists.size} online collections" else "Online collections"
+                                    subtitle = if (allOnlinePlaylists.isNotEmpty()) com.varun.obsidian.core.utils.countLabel(allOnlinePlaylists.size, "online collection") else "Online collections"
                                 )
                             }
                         }
@@ -473,7 +473,7 @@ private fun LibraryScreenContent(
                                 SectionHeader(
                                     title = "Local",
                                     subtitle = if (uiState.hasStoragePermission || importedLocalPlaylists.isNotEmpty()) {
-                                        "$localItemCount folders on device"
+                                        "${com.varun.obsidian.core.utils.countLabel(localItemCount, "folder")} on device"
                                     } else {
                                         "Folders in phone's local memory"
                                     }
@@ -1941,7 +1941,7 @@ private fun LocalFolderRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "${folder.songCount} songs • On device",
+                text = "${com.varun.obsidian.core.utils.countLabel(folder.songCount, "song")} • On device",
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                 color = MaterialTheme.obsidian.textSecondary,
                 maxLines = 1,

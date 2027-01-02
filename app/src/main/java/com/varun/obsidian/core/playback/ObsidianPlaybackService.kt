@@ -1934,14 +1934,7 @@ class ObsidianPlaybackService : MediaLibraryService() {
                 decoderReuse: androidx.media3.exoplayer.DecoderReuseEvaluation?
             ) {
                 val activePlayer = activePlayerOrNull() ?: playerA
-                val currentMediaId = activePlayer.currentMediaItem?.mediaId
-                NerdStats.onAudioInputFormatChanged(format, currentMediaId)
-                if (currentMediaId != null &&
-                    NerdStats.isKnownLossyMime(format.sampleMimeType) &&
-                    audioQualityStore.qualityFor(currentMediaId)?.lossless == true
-                ) {
-                    audioQualityStore.clear(currentMediaId)
-                }
+                publishDecoderInputFormat(format, activePlayer.currentMediaItem?.mediaId)
             }
         }
         playerA.addAnalyticsListener(telemetryListener)
@@ -2060,34 +2053,12 @@ class ObsidianPlaybackService : MediaLibraryService() {
                         )
                     }
                 }
-                val uri = mediaItem?.localConfiguration?.uri?.toString()
-                if (uri != null && (uri.startsWith("file:") || uri.startsWith("content:"))) {
-                    val mediaId = mediaItem.mediaId
-                    val inferred = inferLocalStreamFormat(uri, mediaItem.localConfiguration?.mimeType)
-                    NerdStats.recordSource(mediaId, "Downloaded File")
-                    if (inferred != null) {
-                        NerdStats.onSourceStream(mediaId, inferred, "Downloaded File")
-                    }
-                    if (inferred?.isLossless == true) {
-                        val badgeLabel = NerdStats.codecLabel(inferred.codec)
-                            ?: inferred.codec?.uppercase(java.util.Locale.ROOT)
-                            ?: "FLAC"
-                        audioQualityStore.publish(
-                            mediaId,
-                            com.varun.obsidian.core.audio.AudioQuality(
-                                codec = badgeLabel,
-                                lossless = true,
-                                bitDepth = inferred.bitDepth ?: 16,
-                                sampleRateHz = inferred.sampleRateHz ?: 44100,
-                                channels = inferred.channels ?: 2,
-                                sourceName = "Downloaded File"
-                            )
-                        )
-                        android.util.Log.i("ObsidianAudioPath",
-                            "LOSSLESS_MEDIA_ITEM_CREATED mediaId=" + mediaId +
-                                " uri=" + uri.substringAfterLast('/') + " ($badgeLabel via Media3)")
-                    } else {
-                        audioQualityStore.clear(mediaId)
+                publishLocalFileQuality(mediaItem)
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    // Gapless playback opens the next track's decoder ahead of time, so its format was
+                    // reported while the previous track was still current. Attribute it to this track.
+                    (activeForTransition as? ExoPlayer)?.audioFormat?.let {
+                        publishDecoderInputFormat(it, mediaItem?.mediaId)
                     }
                 }
                 updateAudioEffectSession()
@@ -2978,6 +2949,50 @@ class ObsidianPlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun publishDecoderInputFormat(format: Format, mediaId: String?) {
+        NerdStats.onAudioInputFormatChanged(format, mediaId)
+        if (mediaId != null &&
+            NerdStats.isKnownLossyMime(format.sampleMimeType) &&
+            audioQualityStore.qualityFor(mediaId)?.lossless == true
+        ) {
+            audioQualityStore.clear(mediaId)
+        }
+    }
+
+    /** Local files never pass through stream resolution, so their real format is published when they become active. */
+    private fun publishLocalFileQuality(mediaItem: MediaItem?) {
+        val uri = mediaItem?.localConfiguration?.uri?.toString()
+        if (uri != null && (uri.startsWith("file:") || uri.startsWith("content:"))) {
+            val mediaId = mediaItem.mediaId
+            val inferred = inferLocalStreamFormat(uri, mediaItem.localConfiguration?.mimeType)
+            NerdStats.recordSource(mediaId, "Downloaded File")
+            if (inferred != null) {
+                NerdStats.onSourceStream(mediaId, inferred, "Downloaded File")
+            }
+            if (inferred?.isLossless == true) {
+                val badgeLabel = NerdStats.codecLabel(inferred.codec)
+                    ?: inferred.codec?.uppercase(java.util.Locale.ROOT)
+                    ?: "FLAC"
+                audioQualityStore.publish(
+                    mediaId,
+                    com.varun.obsidian.core.audio.AudioQuality(
+                        codec = badgeLabel,
+                        lossless = true,
+                        bitDepth = inferred.bitDepth ?: 16,
+                        sampleRateHz = inferred.sampleRateHz ?: 44100,
+                        channels = inferred.channels ?: 2,
+                        sourceName = "Downloaded File"
+                    )
+                )
+                android.util.Log.i("ObsidianAudioPath",
+                    "LOSSLESS_MEDIA_ITEM_CREATED mediaId=" + mediaId +
+                        " uri=" + uri.substringAfterLast('/') + " ($badgeLabel via Media3)")
+            } else {
+                audioQualityStore.clear(mediaId)
+            }
+        }
+    }
+
     private fun onPlayerSwapped(newActive: ExoPlayer, oldActive: ExoPlayer) {
         errorRecoveryJob?.cancel()
         bufferingWatchdogJob?.cancel()
@@ -2986,6 +3001,10 @@ class ObsidianPlaybackService : MediaLibraryService() {
         newActive.addListener(playerListener)
         transferActiveAnalyticsListeners(oldActive, newActive)
         NerdStats.setActiveMediaId(newActive.currentMediaItem?.mediaId)
+        // The swapped-in player loaded its item and opened its decoder while on standby, before these
+        // listeners were attached. Replay both events or the quality badge falls back to "Standard".
+        publishLocalFileQuality(newActive.currentMediaItem)
+        newActive.audioFormat?.let { publishDecoderInputFormat(it, newActive.currentMediaItem?.mediaId) }
         val currentId = newActive.currentMediaItem?.mediaId
         lastObservedMediaId = currentId
         // A prepared standby can predate a late radio append. Preserve the new tail on handoff.

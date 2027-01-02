@@ -114,6 +114,8 @@ class TrackTransitionPreferenceTest {
                 "getBoolean" -> backing[args[0] as String] as? Boolean ?: (args[1] as Boolean)
                 "getString" -> backing[args[0] as String] as? String ?: (args[1] as? String)
                 "getInt" -> backing[args[0] as String] as? Int ?: (args[1] as Int)
+                "getFloat" -> backing[args[0] as String] as? Float ?: (args[1] as Float)
+                "getLong" -> backing[args[0] as String] as? Long ?: (args[1] as Long)
                 "getStringSet" -> backing[args[0] as String] as? Set<String> ?: (args[1] as? Set<String>)
                 "contains" -> backing.containsKey(args[0] as String)
                 "edit" -> editorProxy

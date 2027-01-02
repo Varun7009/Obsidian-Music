@@ -15,8 +15,9 @@ import androidx.core.content.ContextCompat
 import com.varun.obsidian.core.data.repository.DownloadRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.File
 
 data class LocalFolderItem(
     val folderName: String,
@@ -31,6 +32,8 @@ object LocalFolderScanner {
 
     private val audioExtensions = setOf("mp3", "m4a", "flac", "ogg", "opus", "wav", "aac", "webm")
     internal const val MEDIA_STORE_PAGE_SIZE = 250
+    private const val CLOUD_LISTING_ATTEMPTS = 20
+    private const val CLOUD_LISTING_RETRY_MS = 500L
 
     internal fun shouldAdvancePage(cursorCount: Int, pageSize: Int): Boolean =
         cursorCount == pageSize && pageSize > 0
@@ -84,6 +87,13 @@ object LocalFolderScanner {
             }
             offset += pageSize
         }
+    }
+
+    /** Identity of the folder a track sits in directly; listing and opening a folder must agree on it. */
+    internal fun folderPathOf(relativePath: String?, data: String): String = when {
+        !relativePath.isNullOrBlank() -> relativePath.trimEnd('/')
+        data.isNotBlank() -> data.replace('\\', '/').substringBeforeLast('/', "").ifBlank { "Unknown" }
+        else -> "Music"
     }
 
     fun hasStoragePermission(context: Context): Boolean {
@@ -168,11 +178,7 @@ object LocalFolderScanner {
                 val data = cursor.getString(dataCol) ?: ""
                 val relPath = if (relPathCol >= 0) cursor.getString(relPathCol) else null
 
-                val folderPath = when {
-                    !relPath.isNullOrBlank() -> relPath.trimEnd('/')
-                    data.isNotBlank() -> File(data).parentFile?.absolutePath ?: "Unknown"
-                    else -> "Music"
-                }
+                val folderPath = folderPathOf(relPath, data)
 
                 if (folderPath.isNotBlank()) {
                     folderMap.getOrPut(folderPath) { mutableListOf() }.add(
@@ -211,14 +217,15 @@ object LocalFolderScanner {
         if (!hasStoragePermission(context)) return@withContext emptyList()
 
         val results = mutableListOf<SearchResult>()
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.DATA,
-            MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.DURATION
-        )
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.DATA)
+            add(MediaStore.Audio.Media.ALBUM_ID)
+            add(MediaStore.Audio.Media.DURATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add(MediaStore.Audio.Media.RELATIVE_PATH)
+        }.toTypedArray()
 
         val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
 
@@ -227,10 +234,11 @@ object LocalFolderScanner {
             val selection: String
             val selectionArgs: Array<String>
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.DATA} LIKE ?"
+                selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND " +
+                    "(${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.DATA} LIKE ?)"
                 selectionArgs = arrayOf("%$folderPath%", "%$folderPath%")
             } else {
-                selection = "${MediaStore.Audio.Media.DATA} LIKE ?"
+                selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DATA} LIKE ?"
                 selectionArgs = arrayOf("%$folderPath%")
             }
 
@@ -239,6 +247,7 @@ object LocalFolderScanner {
             var artistCol = -1
             var dataCol = -1
             var albumIdCol = -1
+            var relPathCol = -1
             queryPagedAudio(
                 context = context,
                 projection = projection,
@@ -252,9 +261,16 @@ object LocalFolderScanner {
                     artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                     dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
                     albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+                    relPathCol = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                 }
                 val id = cursor.getLong(idCol)
                 if (!seenTrackIds.add(id)) return@queryPagedAudio
+                // The LIKE query is only a prefilter: it also matches subfolders and similarly named folders.
+                val rowFolder = folderPathOf(
+                    if (relPathCol >= 0) cursor.getString(relPathCol) else null,
+                    cursor.getString(dataCol).orEmpty(),
+                )
+                if (rowFolder != folderPath) return@queryPagedAudio
                 val title = cursor.getString(titleCol)?.takeUnless { it.isBlank() } ?: "Track $id"
                 val artist = cursor.getString(artistCol)?.takeUnless { it.isNullOrBlank() || it == "<unknown>" } ?: "Local Music"
                 val data = cursor.getString(dataCol) ?: ""
@@ -282,6 +298,38 @@ object LocalFolderScanner {
         results
     }
 
+    private data class TreeChild(val id: String, val name: String, val mime: String)
+
+    /** Cloud providers may return a partial cursor flagged EXTRA_LOADING first; wait briefly for the full listing. */
+    private suspend fun queryTreeChildren(context: Context, treeUri: Uri, parentId: String): List<TreeChild> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        var children = emptyList<TreeChild>()
+        for (attempt in 0 until CLOUD_LISTING_ATTEMPTS) {
+            var loading = false
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                loading = cursor.extras?.getBoolean(DocumentsContract.EXTRA_LOADING, false) == true
+                val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                children = buildList {
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(idCol) ?: continue
+                        val name = cursor.getString(nameCol) ?: continue
+                        add(TreeChild(id, name, cursor.getString(mimeCol).orEmpty()))
+                    }
+                }
+            }
+            if (!loading) break
+            delay(CLOUD_LISTING_RETRY_MS)
+        }
+        return children
+    }
+
     suspend fun scanDocumentTree(context: Context, treeUri: Uri): Pair<String, List<SearchResult>> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<SearchResult>()
         var folderName = "Local Folder"
@@ -289,43 +337,36 @@ object LocalFolderScanner {
         runCatching {
             val docId = DocumentsContract.getTreeDocumentId(treeUri)
             folderName = docId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Imported Folder" }
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-
-            val projection = arrayOf(
-                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE
-            )
-
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-
-                while (cursor.moveToNext()) {
-                    val childDocId = cursor.getString(idCol)
-                    val displayName = cursor.getString(nameCol) ?: continue
-                    val mime = cursor.getString(mimeCol) ?: ""
-
-                    val ext = displayName.substringAfterLast('.', "").lowercase()
-                    val isAudio = mime.startsWith("audio/") || ext in audioExtensions
-
-                    if (isAudio) {
-                        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId).toString()
-                        val trackTitle = displayName.substringBeforeLast('.')
-                        val artUri = DownloadRepository.instance
-                            ?.resolveLocalArtworkByMetadataSuspend(trackTitle, folderName, fileUri)
-                            ?: fileUri
-                        songs.add(
-                            SearchResult(
-                                videoId = fileUri,
-                                title = trackTitle,
-                                uploader = folderName,
-                                thumbnailUrl = artUri,
-                                type = "song"
-                            )
-                        )
+            val pending = ArrayDeque(listOf(docId))
+            val visited = hashSetOf(docId)
+            while (pending.isNotEmpty()) {
+                ensureActive()
+                val parentId = pending.removeFirst()
+                // One unreadable subfolder must not discard the songs already found.
+                val children = runCatching { queryTreeChildren(context, treeUri, parentId) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrDefault(emptyList())
+                for (child in children) {
+                    if (child.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (visited.add(child.id)) pending.addLast(child.id)
+                        continue
                     }
+                    val ext = child.name.substringAfterLast('.', "").lowercase()
+                    if (!child.mime.startsWith("audio/") && ext !in audioExtensions) continue
+                    val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.id).toString()
+                    val trackTitle = child.name.substringBeforeLast('.')
+                    val artUri = DownloadRepository.instance
+                        ?.resolveLocalArtworkByMetadataSuspend(trackTitle, folderName, fileUri)
+                        ?: fileUri
+                    songs.add(
+                        SearchResult(
+                            videoId = fileUri,
+                            title = trackTitle,
+                            uploader = folderName,
+                            thumbnailUrl = artUri,
+                            type = "song"
+                        )
+                    )
                 }
             }
         }.onFailure { if (it is CancellationException) throw it }
