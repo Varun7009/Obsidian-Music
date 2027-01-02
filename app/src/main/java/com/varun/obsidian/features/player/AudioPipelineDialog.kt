@@ -77,10 +77,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 fun AudioPipelineDialog(
     userPreferencesManager: UserPreferencesManager,
     crossfadeCoordinator: CrossfadeCoordinator,
+    dspManager: JadooDspManager,
     onDismiss: () -> Unit,
     trackAudioQuality: AudioQuality? = null,
-    mediaId: String? = null,
-    dspManager: JadooDspManager? = null
+    mediaId: String? = null
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -204,18 +204,34 @@ fun AudioPipelineDialog(
     val automixEnabled = userPreferencesManager.automixEnabled
     val pcmMode = userPreferencesManager.outputPcmMode
 
-    val isDspActive = dspManager?.masterEnabled?.value ?: false
-    val dspPreset = dspManager?.selectedPresetName?.value ?: "Flat"
-    val dbfbMode = dspManager?.dbfbMode?.value ?: DbfbMode.Off
-    val analogBass = dspManager?.analogBassEnabled?.value ?: false
+    val masterEnabled by dspManager.masterEnabled.collectAsStateWithLifecycle()
+    val dspAttached by dspManager.isAttached.collectAsStateWithLifecycle()
+    val dspAttachError by dspManager.attachError.collectAsStateWithLifecycle()
+    val dspPreset by dspManager.selectedPresetName.collectAsStateWithLifecycle()
+    val dbfbMode by dspManager.dbfbMode.collectAsStateWithLifecycle()
+    val analogBass by dspManager.analogBassEnabled.collectAsStateWithLifecycle()
+    val peqEnabled by dspManager.peqEnabled.collectAsStateWithLifecycle()
+    val peqBands by dspManager.peqBandStates.collectAsStateWithLifecycle()
 
-    val effectiveDspActive = !bitPerfectMode && isDspActive
+    val dspStatus = PipelineDspStatus(
+        bitPerfect = bitPerfectMode,
+        masterEnabled = masterEnabled,
+        attached = dspAttached,
+        attachFailed = dspAttachError != null,
+        presetName = dspPreset,
+        peqEnabled = peqEnabled,
+        peqBandsOn = peqBands.count { it.isEnabled },
+    )
+    val effectiveDspActive = dspStatus.isActive
     val effectiveSpatialEnabled = !bitPerfectMode && spatialEnabled
 
-    val isBitExact = isLossless && !effectiveSpatialEnabled && !spatial8dReverb.isActive &&
-        !crossfadeState.isCrossfading &&
-        (audioOutputStatus.outputExact || bitPerfectMode) &&
-        (!effectiveDspActive || (dspPreset == "Flat" && dbfbMode == DbfbMode.Off && !analogBass))
+    val otherEffectsActive = effectiveSpatialEnabled || spatial8dReverb.isActive || crossfadeState.isCrossfading
+    val isBitExact = isPipelineBitExact(
+        lossless = isLossless,
+        outputExact = audioOutputStatus.outputExact,
+        dsp = dspStatus,
+        otherEffectsActive = otherEffectsActive,
+    )
 
     val pulseAnim = remember { Animatable(0.4f) }
     LaunchedEffect(isStillRacing) {
@@ -383,12 +399,9 @@ fun AudioPipelineDialog(
                             title = "JadOO DSP & Effects Chain",
                             accentColor = ObsidianChrome.neutral(Color(0xFFFFB74D), Color(0xFF855214))
                         ) {
-                            PipelineRow("Master DSP", when {
-                                bitPerfectMode -> "Bypassed (Bit-Perfect)"
-                                effectiveDspActive -> "Active (Studio Dynamics)"
-                                else -> "Bypassed (Direct)"
-                            })
-                            PipelineRow("Equalizer Profile", if (effectiveDspActive) "$dspPreset (15-Band)" else "Bypassed")
+                            PipelineRow("Master DSP", dspStatus.masterLabel)
+                            PipelineRow("Equalizer Profile", dspStatus.equalizerLabel)
+                            PipelineRow("Parametric EQ", dspStatus.parametricLabel)
                             PipelineRow("Dynamic Bass (DBFB)", if (effectiveDspActive && dbfbMode != DbfbMode.Off) "$dbfbMode (Dual MBC)" else "Disabled")
                             PipelineRow("Analog Bass / Pultec", if (effectiveDspActive && analogBass) "Active (Tube Drive & Warmth)" else "Disabled")
                             PipelineRow("Spatial Audio", when {
@@ -405,11 +418,13 @@ fun AudioPipelineDialog(
                                 else -> "Disabled"
                             })
                             PipelineRow("AutoMix Transition", if (crossfadeState.isCrossfading) "Active (Mixing Streams)" else if (automixEnabled) "Standby" else "Disabled")
-                            PipelineRow("DSP Bit-Exactness", when {
-                                isBitExact -> "Bit-Exact (Unaltered PCM)"
-                                spatial8dReverb.isActive && !effectiveDspActive -> "Enhanced (32-bit Float 8D/Reverb)"
-                                else -> "Enhanced (32-bit Float JadOO DSP)"
-                            })
+                            PipelineRow("DSP Bit-Exactness", bitExactnessLabel(
+                                bitExact = isBitExact,
+                                lossless = isLossless,
+                                dspActive = effectiveDspActive,
+                                fx8dReverbActive = spatial8dReverb.isActive,
+                                otherEffectsActive = otherEffectsActive,
+                            ))
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))

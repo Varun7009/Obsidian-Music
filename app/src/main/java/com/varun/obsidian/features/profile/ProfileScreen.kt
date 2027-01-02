@@ -129,6 +129,7 @@ import com.varun.obsidian.features.auth.YouTubeLoginDialog
 fun ProfileScreen(
     hazeState: dev.chrisbanes.haze.HazeState? = null,
     spotifyViewModel: SpotifyIntegrationViewModel = hiltViewModel(),
+    dspManager: com.varun.obsidian.core.audio.dsp.JadooDspManager,
     onNavigateToAbout: () -> Unit,
     onNavigateToSources: () -> Unit = {},
     onNavigateToCheckUpdate: () -> Unit = {},
@@ -2174,6 +2175,7 @@ fun ProfileScreen(
             com.varun.obsidian.features.player.AudioPipelineDialog(
                 userPreferencesManager = spotifyViewModel.userPreferencesManager,
                 crossfadeCoordinator = spotifyViewModel.playbackController.crossfadeCoordinatorInstance,
+                dspManager = dspManager,
                 onDismiss = { showAudioPipelineDialog = false }
             )
         }
